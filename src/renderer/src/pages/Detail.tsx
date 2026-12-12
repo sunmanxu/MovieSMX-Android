@@ -28,6 +28,7 @@ export function Detail(): JSX.Element {
   const [loading, setLoading] = useState(true)
   const [lineIndex, setLineIndex] = useState(0)
   const [showFull, setShowFull] = useState(false)
+  const [crewMore, setCrewMore] = useState(false)
   const [meta, setMeta] = useState<FilmMeta | null>(null)
   const [metaLoading, setMetaLoading] = useState(false)
   const [cmtOpen, setCmtOpen] = useState(false)
@@ -152,8 +153,8 @@ export function Detail(): JSX.Element {
     <div className="page detail-page">
       <div className="detail-bg" style={{ backgroundImage: imgCss(bg) }} />
 
-      <button type="button" className="back-link" onClick={() => navigate(-1)}>
-        <Icon name="left" size={15} /> 返回
+      <button type="button" className="back-link" onClick={() => navigate(-1)} aria-label="返回">
+        <Icon name="left" size={18} />
       </button>
 
       <div className="detail-hero">
@@ -166,18 +167,16 @@ export function Detail(): JSX.Element {
           noBadge
         />
         <div className="detail-copy">
-          <h1 className="detail-title">
-            {detail.name}
-            {db?.originalTitle && db.originalTitle !== detail.name ? (
-              <span className="detail-en">{db.originalTitle}</span>
-            ) : null}
-            {loading ? (
-              <span className="detail-loading">
-                <span className="dl-spin" />
-                正在读取影片信息
-              </span>
-            ) : null}
-          </h1>
+          <h1 className="detail-title">{detail.name}</h1>
+          {db?.originalTitle && db.originalTitle !== detail.name ? (
+            <div className="detail-en">{db.originalTitle}</div>
+          ) : null}
+
+          {/* 一行副信息：年份 · 地区 · 类型 · 片长，放不下的省略，不再堆一排标签 */}
+          <div className="detail-sub">
+            {[year, countries, genres, runtime].filter(Boolean).join(' · ') || '信息读取中…'}
+            {detail.remarks ? <span className="detail-remarks">{detail.remarks}</span> : null}
+          </div>
 
           {hasRating ? (
             <div className="rating-bar">
@@ -224,110 +223,131 @@ export function Detail(): JSX.Element {
               <span className="dl-spin" />
               <span className="muted fs-12">{loading ? '豆瓣评分稍后补上' : '正在匹配豆瓣评分…'}</span>
             </div>
-          ) : null}
-          <div className="detail-meta">
-            {year ? <span className="tag">{year}</span> : null}
-            {countries ? <span className="tag">{countries}</span> : null}
-            {genres ? <span className="tag">{genres}</span> : null}
-            {runtime ? <span className="tag">{runtime}</span> : null}
-            {db?.pubdate ? <span className="tag">{db.pubdate} 上映</span> : null}
-            {detail.remarks ? <span className="tag tag-accent">{detail.remarks}</span> : null}
-            {!db && detail.score && Number(detail.score) > 0 ? (
-              <span className="score">{Number(detail.score).toFixed(1)}</span>
-            ) : null}
-          </div>
-
-          {db?.directors?.length ? (
-            <div className="detail-crew">导演 {db.directors.map((d) => d.name).join(' / ')}</div>
-          ) : detail.director ? (
-            <div className="detail-crew">导演 {detail.director}</div>
-          ) : null}
-          {db?.actors?.length ? (
-            <div className="detail-crew">主演 {db.actors.slice(0, 6).map((a) => a.name).join(' / ')}</div>
-          ) : detail.actor ? (
-            <div className="detail-crew">主演 {detail.actor}</div>
-          ) : null}
-
-          {loading && !intro ? (
-            <div className="desc-skel" aria-hidden>
-              <span />
-              <span />
-              <span />
+          ) : !db && detail.score && Number(detail.score) > 0 ? (
+            <div className="rating-bar">
+              <span className="rt-item db">
+                <span className="rt-score">{Number(detail.score).toFixed(1)}</span>
+                <span className="rt-body">
+                  <span className="rt-sub">站点评分</span>
+                </span>
+              </span>
             </div>
-          ) : (
-            <p className={`detail-desc${showFull ? ' full' : ''}`}>{intro || '这个站点没给简介。'}</p>
-          )}
-          {!loading && intro.length > 120 ? (
-            <button type="button" className="link-btn" onClick={() => setShowFull((v) => !v)}>
-              {showFull ? '收起' : '展开'}
-            </button>
           ) : null}
 
-          <div className="detail-actions">
-            <button
-              type="button"
-              className="btn btn-primary btn-lg"
-              disabled={!line}
-              onClick={() => {
-                if (saved && saved.lineIndex < lines.length) {
-                  playFrom(saved.lineIndex, saved.epIndex)
-                } else {
-                  playFrom(0, 0)
-                }
-              }}
-            >
-              <Icon name="play" size={16} />
-              {saved ? `继续播放 · ${saved.epName || `第 ${saved.epIndex + 1} 集`}` : '立即播放'}
-            </button>
-            <button
-              type="button"
-              className={`btn btn-lg${faved ? ' btn-soft' : ''}`}
-              onClick={() =>
-                void toggleFavorite({
-                  siteId,
-                  siteName: detail.siteName,
-                  vodId,
-                  name: detail.name,
-                  pic: detail.pic,
-                  remarks: detail.remarks,
-                  score: detail.score
-                })
-              }
-            >
-              <Icon name="star" size={16} /> {faved ? '已收藏' : '收藏'}
-            </button>
-            {db?.id ? (
-              <button type="button" className="btn btn-lg" onClick={() => setCmtOpen(true)}>
-                <Icon name="chat" size={16} /> 短评 {comments.length ? comments.length : ''}
-              </button>
-            ) : (
-              // 豆瓣没匹配上（大多是没填登录 Cookie 被 403）：别把入口藏了，直接把人送到豆瓣
-              <button
-                type="button"
-                className="btn btn-lg"
-                title="豆瓣需要登录 Cookie 才能在本页显示短评，这里直接打开豆瓣"
-                onClick={() => {
-                  toast('豆瓣没匹配到这部，已在浏览器打开搜索')
-                  void window.api.openExternal(
-                    `https://www.douban.com/search?q=${encodeURIComponent(detail.name)}`
-                  )
-                }}
-              >
-                <Icon name="chat" size={16} /> 豆瓣短评
-              </button>
-            )}
-            <span className="muted fs-12">
-              {metaLine([`${lines.length} 条线路`, `${line?.episodes.length ?? 0} 集`, detail.siteName])}
+          {loading ? (
+            <span className="detail-loading">
+              <span className="dl-spin" />
+              正在读取影片信息
             </span>
-          </div>
+          ) : null}
         </div>
+      </div>
+
+      <div className="detail-body">
+        {db?.directors?.length || detail.director ? (
+          <div className={`detail-crew${crewMore ? ' expanded' : ''}`}>
+            <span className="crew-key">导演</span>
+            {db?.directors?.length
+              ? db.directors.map((d) => d.name).join(' / ')
+              : detail.director?.split(',').join(' / ')}
+          </div>
+        ) : null}
+        {db?.actors?.length || detail.actor ? (
+          <div className={`detail-crew${crewMore ? ' expanded' : ''}`}>
+            <span className="crew-key">主演</span>
+            {db?.actors?.length
+              ? db.actors.map((a) => a.name).join(' / ')
+              : detail.actor?.split(',').join(' / ')}
+          </div>
+        ) : null}
+        {(db?.actors?.length ?? 0) + (db?.directors?.length ?? 0) > 6 ||
+        (detail.actor?.length ?? 0) > 40 ? (
+          <button type="button" className="link-btn crew-more" onClick={() => setCrewMore((v) => !v)}>
+            {crewMore ? '收起' : '全部演职员'}
+          </button>
+        ) : null}
+
+        {loading && !intro ? (
+          <div className="desc-skel" aria-hidden>
+            <span />
+            <span />
+            <span />
+          </div>
+        ) : (
+          <p className={`detail-desc${showFull ? ' full' : ''}`}>{intro || '这个站点没给简介。'}</p>
+        )}
+        {!loading && intro.length > 60 ? (
+          <button type="button" className="link-btn desc-more" onClick={() => setShowFull((v) => !v)}>
+            {showFull ? '收起' : '展开全部'}
+          </button>
+        ) : null}
+      </div>
+
+      {/* 手机上的主操作放底部常驻条：拇指够得着，滚到哪都在 */}
+      <div className="detail-bar">
+        <button
+          type="button"
+          className="detail-play"
+          disabled={!line}
+          onClick={() => {
+            if (saved && saved.lineIndex < lines.length) {
+              playFrom(saved.lineIndex, saved.epIndex)
+            } else {
+              playFrom(0, 0)
+            }
+          }}
+        >
+          <Icon name="play" size={16} />
+          {saved ? `继续播放 · ${saved.epName || `第 ${saved.epIndex + 1} 集`}` : '立即播放'}
+        </button>
+        <button
+          type="button"
+          className={`detail-ico${faved ? ' on' : ''}`}
+          aria-label={faved ? '取消收藏' : '收藏'}
+          onClick={() =>
+            void toggleFavorite({
+              siteId,
+              siteName: detail.siteName,
+              vodId,
+              name: detail.name,
+              pic: detail.pic,
+              remarks: detail.remarks,
+              score: detail.score
+            })
+          }
+        >
+          <Icon name="star" size={19} />
+          <span>{faved ? '已收藏' : '收藏'}</span>
+        </button>
+        <button
+          type="button"
+          className="detail-ico"
+          aria-label="豆瓣短评"
+          onClick={() => {
+            if (db?.id) {
+              setCmtOpen(true)
+              document.querySelector('.detail-comments')?.scrollIntoView({ behavior: 'smooth' })
+              return
+            }
+            // 豆瓣没匹配上（大多是没填登录 Cookie 被 403）：别把入口藏了，直接把人送到豆瓣
+            toast('豆瓣没匹配到这部，已在浏览器打开搜索')
+            void window.api.openExternal(
+              `https://www.douban.com/search?q=${encodeURIComponent(detail.name)}`
+            )
+          }}
+        >
+          <Icon name="chat" size={19} />
+          <span>短评</span>
+        </button>
       </div>
 
       <section className="section">
         <div className="section-head">
           <h3 className="section-title">选集</h3>
           <span className="section-more muted">
-            {line ? `${lineLabel(line.name, lineIndex)} · ${line.episodes.length} 集` : ''}
+            {line
+              ? metaLine([lineLabel(line.name, lineIndex), `${line.episodes.length} 集`, detail.siteName])
+              : ''}
           </span>
         </div>
 
@@ -429,7 +449,7 @@ export function Detail(): JSX.Element {
       ) : null}
 
       {db ? (
-        <section className="section">
+        <section className="section detail-comments">
           <div className="section-head">
             <h3 className="section-title">豆瓣短评</h3>
             <div className="section-actions">

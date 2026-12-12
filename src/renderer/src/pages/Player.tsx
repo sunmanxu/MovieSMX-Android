@@ -9,6 +9,7 @@ import { Danmaku } from '@/components/Danmaku'
 import { fmtTime, lineLabel } from '@/lib/format'
 import { dmAreaPct } from '@/lib/danmaku'
 import { makeNativeLoader } from '@/lib/hlsLoader'
+import { useSwipeDismiss } from '@/lib/swipe'
 import { recordHistory, updateSettings, useStore } from '@/store'
 
 /**
@@ -270,6 +271,18 @@ export function Player(): JSX.Element {
   const [drawer, setDrawer] = useState(false)
   const [tab, setTab] = useState<'ep' | 'src'>('ep')
   const [dmPanel, setDmPanel] = useState(false)
+  /** 选集 / 弹幕设置两个底部浮层的下滑关闭：只认顶部标题条那一条，不抢内容区的滚动 */
+  const sheetRef = useRef<HTMLElement | null>(null)
+  const sheetGrabRef = useRef<HTMLDivElement | null>(null)
+  const dmPanelRef = useRef<HTMLDivElement | null>(null)
+  const dmGrabRef = useRef<HTMLDivElement | null>(null)
+  useSwipeDismiss(sheetRef, () => setDrawer(false), { axis: 'y', handle: sheetGrabRef })
+  useSwipeDismiss(dmPanelRef, () => setDmPanel(false), {
+    axis: 'y',
+    handle: dmGrabRef,
+    animateOut: true,
+    active: dmPanel
+  })
   const [dmTab, setDmTab] = useState<'look' | 'play'>('look')
   /** 片名对不上时的手动搜索弹窗 */
   const [dmFind, setDmFind] = useState(false)
@@ -1264,7 +1277,10 @@ export function Player(): JSX.Element {
       ) : null}
 
       {dmPanel ? (
-        <div className="dmx-panel" role="dialog" aria-label="弹幕设置">
+        <div className="dmx-panel" role="dialog" aria-label="弹幕设置" ref={dmPanelRef}>
+          <div className="sheet-grab" ref={dmGrabRef} aria-hidden>
+            <span />
+          </div>
           <div className="dmx-head">
             <span>弹幕设置</span>
             <button type="button" className="dmx-close" onClick={() => setDmPanel(false)} title="关闭">
@@ -1426,7 +1442,10 @@ export function Player(): JSX.Element {
         </div>
       ) : null}
 
-      <aside className={`drawer${drawer ? ' open' : ''}`}>
+      <aside className={`drawer${drawer ? ' open' : ''}`} ref={sheetRef}>
+        <div className="sheet-grab" ref={sheetGrabRef} aria-hidden>
+          <span />
+        </div>
         <div className="drawer-tabs">
           <button
             type="button"

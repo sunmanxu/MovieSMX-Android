@@ -1,5 +1,7 @@
+import { useRef } from 'react'
 import { NavLink, useLocation } from 'react-router-dom'
 import { useStore } from '@/store'
+import { useSwipeDismiss } from '@/lib/swipe'
 import { Icon } from './Icon'
 import logo64 from '@/assets/logo-64.png'
 import logo128 from '@/assets/logo-128.png'
@@ -34,11 +36,19 @@ export function Sidebar({ open, onClose }: Props): JSX.Element {
   const favorites = useStore((s) => s.favorites)
   const path = useLocation().pathname
   const siteCount = subs.filter((s) => s.enabled).reduce((n, s) => n + s.sites.length, 0)
+  const asideRef = useRef<HTMLElement | null>(null)
+
+  // 抽屉往左滑回去：跟手、松手按距离+速度决定收起还是回弹
+  useSwipeDismiss(asideRef, onClose, { axis: 'x' })
 
   return (
     <>
       <div className={`drawer-scrim${open ? ' is-open' : ''}`} onClick={onClose} aria-hidden />
-      <aside className={`sidebar${open ? ' is-open' : ''}`} aria-hidden={!open}>
+      <aside
+        className={`sidebar${open ? ' is-open' : ''}`}
+        aria-hidden={!open}
+        ref={asideRef}
+      >
         <div className="sidebar-brand">
           <button
             type="button"

@@ -48,10 +48,16 @@ function Layout(): JSX.Element {
     })
   }, [navigate])
 
+  /**
+   * 详情页不要顶栏：上面那条搜索框在手机上会把背板顶下去一截，
+   * 留出整屏给海报和简介，返回键自己浮在背板上（爱奇艺 / 豆瓣都是这个做法）。
+   */
+  const inDetail = location.pathname.startsWith('/detail')
+
   return (
-    <div className={`app${inPlayer ? ' app-player' : ''}`}>
+    <div className={`app${inPlayer ? ' app-player' : ''}${inDetail ? ' app-detail' : ''}`}>
       <main className="app-main">
-        {!inPlayer ? <TopBar onMenu={() => setDrawer(true)} /> : null}
+        {!inPlayer && !inDetail ? <TopBar onMenu={() => setDrawer(true)} /> : null}
         <div className="app-content">
           <ErrorBoundary resetKey={location.pathname + location.search}>
             <Routes>
