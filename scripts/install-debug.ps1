@@ -51,8 +51,11 @@ $proc = Start-Process -FilePath 'adb' -ArgumentList @('install', '-r', $apk) `
 for ($i = 0; $i -lt 30; $i++) {
   Start-Sleep -Milliseconds 1200
   if ($proc.HasExited) { break }
-  adb shell uiautomator dump /sdcard/smx-ui.xml 2>$null | Out-Null
-  adb pull /sdcard/smx-ui.xml (Join-Path $env:TEMP 'smx-ui.xml') 2>$null | Out-Null
+  # adb 往 stderr 写进度，$ErrorActionPreference=Stop 下会被当异常，包一层吞掉
+  try {
+    adb shell uiautomator dump /sdcard/smx-ui.xml 2>$null | Out-Null
+    adb pull /sdcard/smx-ui.xml (Join-Path $env:TEMP 'smx-ui.xml') 2>$null | Out-Null
+  } catch { continue }
   $uiFile = Join-Path $env:TEMP 'smx-ui.xml'
   if (-not (Test-Path $uiFile)) { continue }
   $xml = Get-Content $uiFile -Raw -Encoding utf8

@@ -405,6 +405,16 @@ textarea {
   justify-content: flex-end;
 }
 
+/* 小节标题旁的说明文字：手机上跟标题挤一行会被裁掉，允许换到下一行整行显示 */
+.section-head {
+  flex-wrap: wrap;
+}
+
+.section-more {
+  flex: 1 1 100%;
+  line-height: 1.5;
+}
+
 /* 键盘快捷键在手机上没有对应硬件，整行隐藏 */
 .kv-keys {
   display: none !important;
