@@ -63,6 +63,32 @@ public class MainActivity extends BridgeActivity {
         for (int i = 0; i < 5; i++) {
             decor.postDelayed(this::repushInsets, 400L * (i + 1));
         }
+
+        // 返回键：Capacitor 8 / AppCompat 把返回键接管在 androidx 的 OnBackPressedDispatcher 上，
+        // Activity.onBackPressed() 和 OnBackInvokedDispatcher 都轮不到我们，必须往这个 dispatcher 里加回调。
+        // 最后注册的优先，所以这里注册的一定先拿到返回键。
+        try {
+            getOnBackPressedDispatcher().addCallback(this,
+                    new androidx.activity.OnBackPressedCallback(true) {
+                        @Override
+                        public void handleOnBackPressed() {
+                            handleBack();
+                        }
+                    });
+            android.util.Log.i("MovieSMX", "back callback installed");
+        } catch (Throwable t) {
+            android.util.Log.w("MovieSMX", "install back callback failed", t);
+        }
+
+        // 兜底：万一某个系统版本还是走老通道
+        if (Build.VERSION.SDK_INT >= 33) {
+            try {
+                getOnBackInvokedDispatcher().registerOnBackInvokedCallback(
+                        android.window.OnBackInvokedDispatcher.PRIORITY_DEFAULT, this::handleBack);
+            } catch (Throwable t) {
+                android.util.Log.w("MovieSMX", "registerOnBackInvokedCallback failed", t);
+            }
+        }
     }
 
     /** 让内容铺满整屏（含状态栏 / 导航栏区域），系统栏本身画成透明 */
@@ -197,5 +223,38 @@ public class MainActivity extends BridgeActivity {
         final View decor = getWindow().getDecorView();
         decor.postDelayed(this::repushInsets, 200);
         decor.postDelayed(this::repushInsets, 900);
+    }
+
+    /**
+     * 返回键：先问网页，网页处理掉了（关抽屉 / 关浮层 / 退一层页面）就什么都不做，
+     * 网页说没得退了（返回 "0"）才真的 finish。
+     *
+     * targetSdk 36 + Android 15 以上走 OnBackInvokedDispatcher，
+     * 老的 onBackPressed() 根本不会被调用；所以两个入口都接上，谁生效算谁。
+     */
+    @Override
+    public void onBackPressed() {
+        handleBack();
+    }
+
+    @Override
+    protected void attachBaseContext(android.content.Context base) {
+        super.attachBaseContext(base);
+    }
+
+    private void handleBack() {
+        android.util.Log.i("MovieSMX", "handleBack()");
+        WebView web = null;
+        try {
+            web = getBridge() == null ? null : getBridge().getWebView();
+        } catch (Throwable ignore) {}
+        if (web == null) {
+            finish();
+            return;
+        }
+        web.evaluateJavascript("(window.__mxBack && window.__mxBack()) || '0'", value -> {
+            android.util.Log.i("MovieSMX", "handleBack js=" + value);
+            if (value == null || !value.contains("1")) runOnUiThread(this::finish);
+        });
     }
 }

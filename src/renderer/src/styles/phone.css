@@ -685,6 +685,68 @@ textarea {
   text-wrap: balance;
 }
 
+/*
+ * 详情页没有顶栏，往下滚的时候片名会一路钻到状态栏图标底下（黑底黑字还好，
+ * 背板一上来就是一团糊）。压一层固定在顶部的渐变把它兜住，
+ * 层级压在内容之上、返回键之下。
+ */
+.app-detail::after {
+  content: '';
+  position: fixed;
+  top: 0;
+  left: 0;
+  right: 0;
+  height: calc(var(--inset-top) + 26px);
+  background: linear-gradient(
+    180deg,
+    rgba(8, 9, 12, 0.96) 0,
+    rgba(8, 9, 12, 0.78) 62%,
+    rgba(8, 9, 12, 0) 100%
+  );
+  pointer-events: none;
+  z-index: 2;
+}
+
+/* 返回键跟着手指走：详情页滚下去以后它不能跟着跑出去，钉在左上角 */
+.app-detail .detail-page > .back-link {
+  position: fixed;
+  z-index: 4;
+}
+
+/* 搜索页空态：最近搜过什么，一条一条列出来，点一下直接再搜 */
+.search-recent {
+  margin-top: 4px;
+}
+
+.search-recent-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin-bottom: 10px;
+  font-size: 12px;
+  color: var(--text-3);
+}
+
+.search-recent-head .link-btn {
+  padding: 0;
+  height: auto;
+  background: none;
+  color: var(--text-3);
+  font-size: 12px;
+  text-decoration: none;
+}
+
+.search-recent .chip-row {
+  gap: 8px;
+}
+
+.search-recent .chip {
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
 
 /* ---------------------------------------------------------------- 播放页 */
 

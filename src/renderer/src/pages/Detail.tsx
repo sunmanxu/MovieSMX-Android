@@ -360,7 +360,8 @@ export function Detail(): JSX.Element {
                   className={`chip${i === lineIndex ? ' active' : ''}`}
                   onClick={() => setLineIndex(i)}
                 >
-                  {lineLabel(l.name, i)} <span className="chip-count">{l.episodes.length}</span>
+                  {lineLabel(l.name, i)}
+                  {l.episodes.length > 1 ? <span className="chip-count">{l.episodes.length}</span> : null}
                 </button>
               ))
             : loading

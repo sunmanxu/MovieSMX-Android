@@ -283,6 +283,7 @@ export function Player(): JSX.Element {
     animateOut: true,
     active: dmPanel
   })
+
   const [dmTab, setDmTab] = useState<'look' | 'play'>('look')
   /** 片名对不上时的手动搜索弹窗 */
   const [dmFind, setDmFind] = useState(false)
@@ -300,6 +301,28 @@ export function Player(): JSX.Element {
 
   /** 起播看门狗：12 秒没画面就换源 */
   const watchdogRef = useRef(0)
+
+  // 安卓返回键先关掉这一页的浮层，都关干净了才让 App 去退页面
+  useEffect(() => {
+    const onBack = (e: Event): void => {
+      if (dmFind) {
+        e.preventDefault()
+        setDmFind(false)
+        return
+      }
+      if (dmPanel) {
+        e.preventDefault()
+        setDmPanel(false)
+        return
+      }
+      if (drawer) {
+        e.preventDefault()
+        setDrawer(false)
+      }
+    }
+    window.addEventListener('mx:back', onBack)
+    return () => window.removeEventListener('mx:back', onBack)
+  }, [dmFind, dmPanel, drawer])
 
   /**
    * 播放页 = 沉浸全屏：进来收起系统栏（状态栏 + 任务栏 / 手势条），

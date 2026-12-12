@@ -174,7 +174,9 @@ adb forward tcp:9333 localabstract:webview_devtools_remote_$appPid
 ### 详情页（参照豆瓣 / 爱奇艺手机版）
 
 - **顶部不留顶栏**：`App.tsx` 里 `/detail` 不渲染 `TopBar`，背板从状态栏底下开始铺满整屏，
-  返回键是浮在背板左上角的 34px 半透明圆形按钮（`--inset-top + 8px`）。
+  返回键是**固定在**左上角的 34px 半透明圆形按钮（`position: fixed`，`--inset-top + 8px`），
+  页面往下滚它不跟着跑；顶上再压一层 `.app-detail::after` 的固定渐变（高度 `--inset-top + 26px`），
+  否则滚起来片名会钻到状态栏图标底下，糊成一团。
 - **背板 + 叠层海报**：`.detail-bg` 铺满宽度、高 360px，`.detail-page::before` 用渐变收进页面底色
   （不然正文压在花画面上看不清）；海报 96×144 压在背板下沿，标题/副信息/评分贴在海报右边。
 - **一行副信息**：`年份 · 地区 · 类型 · 片长`，放不下就两行截断；更新状态（TC / 第22集）做成小胶囊跟在后面。
@@ -195,6 +197,32 @@ adb forward tcp:9333 localabstract:webview_devtools_remote_$appPid
 试过，做不了：安卓全面屏手势把屏幕左右边缘都归系统（左侧边缘 = 返回），
 WebView 在边缘那十几像素收不到 `touchstart`，实机一划就是直接退出应用。
 所以抽屉只保留**往左滑收起**，打开靠左上角汉堡按钮 / 系统返回键。
+
+### 返回键（Android 15+ 的坑，已解决）
+
+手机上按返回键必须是「先关抽屉 → 再关浮层 → 再退一层页面 → 最后才退出应用」。
+走了不少弯路，结论写在这儿，别再踩：
+
+- `@capacitor/app` 的 `backButton` 事件在这套 Android 17 / targetSdk 36 上**根本不触发**，
+  logcat 里连 `backButton` 都不会出现，只有 `No listeners found for event pause/appStateChange`。
+- 在 `MainActivity` 里 `@Override onBackPressed()` 也**收不到**；用
+  `getOnBackInvokedDispatcher().registerOnBackInvokedCallback(...)` 注册同样收不到。
+- 真正接住返回键的是 **androidx 的 `OnBackPressedDispatcher`**（Capacitor 8 / AppCompat 已经把返回键
+  接管到这儿，最后注册的回调优先）：
+
+  ```java
+  getOnBackPressedDispatcher().addCallback(this,
+      new androidx.activity.OnBackPressedCallback(true) {
+          @Override public void handleOnBackPressed() { handleBack(); }
+      });
+  ```
+
+- `handleBack()` 只做一件事：把决定权交给网页——
+  `evaluateJavascript("(window.__mxBack && window.__mxBack()) || '0'")`，
+  网页返回 `"1"` 表示它处理掉了（关抽屉 / 关底部抽屉 / 退一层路由），返回 `"0"` 才 `finish()`。
+- 网页侧 `App.tsx` 里挂 `window.__mxBack`：先 `dispatchEvent(new CustomEvent('mx:back', { cancelable: true }))`
+  让当前页（播放页）有机会 `preventDefault()` 关掉自己的浮层，再依次看抽屉开没开、`history.state.idx > 0`。
+- 顺手把 `AndroidManifest.xml` 里试过的 `android:enableOnBackInvokedCallback="false"` 删了，不用它。
 
 
 ## 弹幕从哪来
@@ -233,8 +261,11 @@ danmu-api 搜一集的时候会同时给出 B站 / 爱奇艺 / 腾讯 / 360 / �
 自动换源、继续观看、收藏、设置里的订阅管理、启动自动检查新版本、
 漫威 / DC 分类与内置封面池、播放器控制条与桌面版对齐、弹幕接入（含控制条统计与手动搜弹幕）。
 
-手机端布局已重做并装机验证：抽屉导航、3 列海报墙、详情页竖排、播放页控制条重排、
-沉浸全屏修黑边、设置 / 直播 / 继续观看 / 收藏 / 豆瓣 / 选集抽屉 / 弹幕设置面板逐页核对。
+手机端布局已重做并装机验证：抽屉导航（左滑收起）、3 列海报墙、详情页竖排（固定返回键 + 顶部压暗）、
+播放页控制条重排、播放页浮层改底部抽屉、沉浸全屏修黑边、
+设置 / 直播 / 继续观看 / 收藏 / 豆瓣 / 选集抽屉 / 弹幕设置面板逐页核对；
+返回键接上 androidx `OnBackPressedDispatcher`，能逐层关浮层、退页面，最后才退出应用；
+搜索页空态会列「最近搜索」（localStorage 存最近 8 条，可一键清空）。
 
 未做：豆瓣登录与评分同步、电视直播真正点开播放的回归、搜索页真机键盘输入流程、
-横屏下的控制条核对、屏幕常亮、返回键逐层退。
+横屏下的控制条核对、屏幕常亮、发版打包（APK / tag / Release）。

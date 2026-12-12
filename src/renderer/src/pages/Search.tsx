@@ -1,21 +1,61 @@
 import { useEffect, useState } from 'react'
-import { Link, useSearchParams } from 'react-router-dom'
+import { Link, useNavigate, useSearchParams } from 'react-router-dom'
 import type { VodBundle } from '@shared/types'
 import { Poster } from '@/components/Poster'
 import { Icon } from '@/components/Icon'
 import { primeRatings } from '@/store'
 
+const RECENT_KEY = 'mx.recentSearch'
+const RECENT_MAX = 8
+
+function readRecent(): string[] {
+  try {
+    const raw = JSON.parse(localStorage.getItem(RECENT_KEY) ?? '[]') as unknown
+    return Array.isArray(raw) ? raw.filter((x): x is string => typeof x === 'string').slice(0, RECENT_MAX) : []
+  } catch {
+    return []
+  }
+}
+
 export function Search(): JSX.Element {
   const [params] = useSearchParams()
+  const navigate = useNavigate()
   const wd = params.get('wd') ?? ''
   const [items, setItems] = useState<VodBundle[]>([])
   const [loading, setLoading] = useState(false)
   const [error, setError] = useState('')
+  const [recent, setRecent] = useState<string[]>(readRecent)
+
+  // 搜过一次就记下来，下次空着进来能点回去
+  useEffect(() => {
+    const q = wd.trim()
+    if (!q) return
+    setRecent((prev) => {
+      const next = [q, ...prev.filter((x) => x !== q)].slice(0, RECENT_MAX)
+      try {
+        localStorage.setItem(RECENT_KEY, JSON.stringify(next))
+      } catch {
+        /* 存储满了就算了，不打断搜索 */
+      }
+      return next
+    })
+  }, [wd])
+
+  const clearRecent = (): void => {
+    try {
+      localStorage.removeItem(RECENT_KEY)
+    } catch {
+      /* ignore */
+    }
+    setRecent([])
+  }
 
   useEffect(() => {
     let alive = true
     if (!wd.trim()) {
       setItems([])
+      setLoading(false)
+      setError('')
       return
     }
     setLoading(true)
@@ -68,6 +108,30 @@ export function Search(): JSX.Element {
       </div>
 
       {error ? <div className="notice error">搜索失败：{error}</div> : null}
+
+      {!wd && recent.length ? (
+        <div className="search-recent">
+          <div className="search-recent-head">
+            <span>最近搜索</span>
+            <button type="button" className="link-btn" onClick={clearRecent}>
+              清空
+            </button>
+          </div>
+          <div className="chip-row">
+            {recent.map((q) => (
+              <button
+                type="button"
+                className="chip"
+                key={q}
+                title={q}
+                onClick={() => navigate(`/search?wd=${encodeURIComponent(q)}`)}
+              >
+                {q}
+              </button>
+            ))}
+          </div>
+        </div>
+      ) : null}
 
       {!loading && !items.length && wd ? (
         <div className="empty">

@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { HashRouter, Route, Routes, useLocation, useNavigate } from 'react-router-dom'
 import { Sidebar } from '@/components/Sidebar'
 import { TopBar } from '@/components/TopBar'
@@ -33,6 +33,46 @@ function Layout(): JSX.Element {
   useEffect(() => {
     warmCategoryFeeds()
   }, [])
+
+  /**
+   * 安卓返回键：原生 MainActivity 会把返回键转成 `window.__mxBack()` 调用，
+   * 说 "1" 就是网页处理掉了（关抽屉 / 关浮层 / 退一层页面），说 "0" 原生活动才 finish。
+   *
+   * 为什么不用 Capacitor 的 backButton 监听：targetSdk 36 在 Android 15+ 上走
+   * OnBackInvokedDispatcher，Activity 的 onBackPressed 压根不被调用，
+   * Capacitor 那套监听也就收不到，返回键会直接退出应用。
+   */
+  const drawerRef = useRef(drawer)
+  drawerRef.current = drawer
+  const pathRef = useRef(location.pathname)
+  pathRef.current = location.pathname
+  useEffect(() => {
+    const back = (): string => {
+      const ev = new CustomEvent('mx:back', { cancelable: true })
+      window.dispatchEvent(ev)
+      if (ev.defaultPrevented) return '1'
+      if (drawerRef.current) {
+        setDrawer(false)
+        return '1'
+      }
+      const idx = Number((window.history.state as { idx?: number } | null)?.idx ?? 0)
+      if (idx > 0) {
+        navigate(-1)
+        return '1'
+      }
+      // 从外部深链直接进到播放页 / 详情页时 history 里没有上一页，
+      // 这时候退到首页，别让返回键把应用直接关掉
+      if (/^\/(play|detail)\//.test(pathRef.current)) {
+        navigate('/', { replace: true })
+        return '1'
+      }
+      return '0'
+    }
+    ;(window as unknown as { __mxBack?: () => string }).__mxBack = back
+    return () => {
+      delete (window as unknown as { __mxBack?: () => string }).__mxBack
+    }
+  }, [navigate])
 
   // 鼠标侧键：上侧键后退、下侧键前进。
   // 首页时 history.state.idx 是 0，后退直接忽略，不会退到空白页；
