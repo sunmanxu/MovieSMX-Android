@@ -1,0 +1,241 @@
+import { useCallback, useEffect, useState } from 'react'
+import { useNavigate } from 'react-router-dom'
+import { Icon } from '@/components/Icon'
+import { imgUrl } from '@/lib/img'
+import { toast } from '@/store'
+import type { DoubanInterest, Vod, VodBundle } from '@shared/types'
+
+type Status = 'done' | 'wish'
+
+const TABS: { key: Status; label: string; hint: string }[] = [
+  { key: 'done', label: '看过', hint: '点一张卡，直接去站内搜同名片' },
+  { key: 'wish', label: '想看', hint: '想看的先攒着，点开就是站内同名片' }
+]
+
+interface State {
+  items: DoubanInterest[]
+  total: number
+  loading: boolean
+  error?: string
+}
+
+const EMPTY: State = { items: [], total: 0, loading: true }
+
+export function Douban(): JSX.Element {
+  const navigate = useNavigate()
+  const [tab, setTab] = useState<Status>('done')
+  const [data, setData] = useState<Record<Status, State>>({
+    done: EMPTY,
+    wish: { ...EMPTY }
+  })
+  const [busy, setBusy] = useState('')
+
+  const load = useCallback(async (status: Status, force = false): Promise<void> => {
+    setData((d) => ({ ...d, [status]: { ...d[status], loading: true, error: undefined } }))
+    const r = await window.api.doubanInterests(status, force)
+    setData((d) => ({
+      ...d,
+      [status]: { items: r.items, total: r.total, loading: false, error: r.ok ? undefined : r.error }
+    }))
+  }, [])
+
+  // 两栏串行拉：第一次真去豆瓣敲一次门，第二次是内存里分桶，几毫秒就回来
+  useEffect(() => {
+    let alive = true
+    void (async () => {
+      await load('done')
+      if (alive) await load('wish')
+    })()
+    return () => {
+      alive = false
+    }
+  }, [load])
+
+  const cur = data[tab]
+
+  /** 切栏：列表整块重挂（带淡入），顺手回到顶部，别让人以为没变 */
+  const pickTab = (k: Status): void => {
+    setTab(k)
+    document.querySelector('.app-content')?.scrollTo({ top: 0 })
+  }
+
+  /** 从一堆同名候选里挑最像的那部：先同年同名，再同名；loose 时才允许兜底取第一个 */
+  const pick = (list: VodBundle[], it: DoubanInterest, loose: boolean): Vod | null => {
+    const ok = list.filter((b) => b.items.length)
+    if (!ok.length) return null
+    const norm = (s: string): string => s.replace(/[\s·・:：\-—()（）.]/g, '').toLowerCase()
+    const t = norm(it.title)
+    const sameYear = it.year ? ok.filter((b) => (b.year || '').startsWith(it.year)) : []
+    const find = (arr: VodBundle[]): VodBundle | undefined =>
+      arr.find((b) => norm(b.name) === t) ??
+      arr.find((b) => {
+        const n = norm(b.name)
+        return n.length > 2 && (n.includes(t) || t.includes(n))
+      })
+    const best = find(sameYear) ?? find(ok) ?? (loose ? sameYear[0] ?? ok[0] : undefined)
+    return best ? best.items[0] : null
+  }
+
+  /*
+   * 点一张卡就搜片：搜索是流式的，哪个站点先回来先算，
+   * 一般一两秒就能跳详情，不用干等所有站点都查完。
+   */
+  const open = async (it: DoubanInterest): Promise<void> => {
+    if (busy) return
+    setBusy(it.id)
+    toast(`正在站内找《${it.title}》…`)
+    const streamId = `${Date.now()}-${Math.random()}`
+    let done = false
+    let off = (): void => undefined
+    const go = (vod: Vod): void => {
+      if (done) return
+      done = true
+      off()
+      navigate(`/detail/${encodeURIComponent(vod.siteId)}/${encodeURIComponent(vod.vodId)}`, {
+        state: vod
+      })
+    }
+    off = window.api.onSearchChunk((sid, list) => {
+      if (sid !== streamId) return
+      const hit = pick(list as VodBundle[], it, false)
+      if (hit) go(hit)
+    })
+    try {
+      const all = (await window.api.search(it.title, streamId)) as VodBundle[]
+      if (!done) {
+        const hit = pick(all, it, true)
+        if (hit) go(hit)
+        else toast(`站内没搜到《${it.title}》`)
+      }
+    } catch {
+      if (!done) toast('搜索出错了，稍后再试')
+    } finally {
+      off()
+      setBusy('')
+    }
+  }
+
+  const login = async (): Promise<void> => {
+    const r = await window.api.doubanLogin()
+    if (r.ok) {
+      toast('豆瓣已登录，正在拉取片单…')
+      void load('done', true)
+      void load('wish', true)
+    } else if (r.error) {
+      toast(r.error)
+    }
+  }
+
+  return (
+    <div className="page db-page">
+      <div className="cat-bar">
+        <h2 className="page-title">豆瓣</h2>
+        <div className="cat-tools">
+          <span className="cat-count">
+            看过 {data.done.total || data.done.items.length} · 想看 {data.wish.total || data.wish.items.length}
+          </span>
+          <div className="seg seg-sm" role="group" aria-label="片单">
+            {TABS.map((t) => {
+              const n = data[t.key].total || data[t.key].items.length
+              return (
+                <button
+                  type="button"
+                  key={t.key}
+                  className={tab === t.key ? 'on' : ''}
+                  onClick={() => pickTab(t.key)}
+                >
+                  {t.label}
+                  {n > 0 ? <span className="seg-n">{n}</span> : null}
+                </button>
+              )
+            })}
+          </div>
+          <button
+            type="button"
+            className="btn btn-sm"
+            title="重新从豆瓣拉一次"
+            disabled={cur.loading}
+            onClick={() => void load(tab, true)}
+          >
+            <Icon name="refresh" size={13} /> 刷新
+          </button>
+        </div>
+      </div>
+
+      <p className="db-hint">{TABS.find((t) => t.key === tab)?.hint}</p>
+
+      {cur.loading && !cur.items.length ? (
+        <div className="db-grid">
+          {Array.from({ length: 18 }).map((_, i) => (
+            <div className="db-card db-skel" key={i}>
+              <span className="sk-poster skeleton" />
+              <span className="db-title"> </span>
+            </div>
+          ))}
+        </div>
+      ) : null}
+
+      {!cur.loading && cur.error ? (
+        <div className="empty">
+          <Icon name="star" size={24} />
+          <p>{cur.error}</p>
+          <button type="button" className="btn btn-primary" onClick={() => void login()}>
+            登录豆瓣
+          </button>
+        </div>
+      ) : null}
+
+      {!cur.loading && !cur.error && !cur.items.length ? (
+        <div className="empty">
+          <Icon name="star" size={24} />
+          <p>豆瓣里这一栏还是空的。</p>
+        </div>
+      ) : null}
+
+      {cur.items.length ? (
+        <div className="db-grid" key={tab}>
+          {cur.items.map((it) => (
+            <button
+              type="button"
+              className="db-card"
+              key={`${it.id}-${it.createTime ?? ''}`}
+              title={`${it.title}${it.year ? ` (${it.year})` : ''}`}
+              onClick={() => void open(it)}
+            >
+              <span className="db-poster">
+                <span className="db-noimg">{it.title.slice(0, 1)}</span>
+                {it.pic ? (
+                  // 豆瓣图床没 Referer 直接 418，走 smximg 缓存协议让主进程带 referer 下，顺便落盘
+                  <img
+                    src={imgUrl(it.pic, 'https://movie.douban.com/')}
+                    alt={it.title}
+                    loading="lazy"
+                    referrerPolicy="no-referrer"
+                    onError={(e) => {
+                      e.currentTarget.style.display = 'none'
+                    }}
+                  />
+                ) : null}
+                {it.rating > 0 ? <span className="db-rate">{it.rating.toFixed(1)}</span> : null}
+                {it.myRating > 0 ? <span className="db-mine">★{it.myRating}</span> : null}
+                {busy === it.id ? (
+                  <span className="db-busy">
+                    <span className="db-spin" />
+                  </span>
+                ) : null}
+              </span>
+              <span className="db-title">{it.title}</span>
+              <span className="db-year">{it.year || '—'}</span>
+            </button>
+          ))}
+        </div>
+      ) : null}
+
+      {cur.items.length ? (
+        <p className="db-foot">
+          共 {cur.total || cur.items.length} 部，来自你自己的豆瓣账号；点卡片会在站内自动找同名片。
+        </p>
+      ) : null}
+    </div>
+  )
+}

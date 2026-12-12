@@ -1,0 +1,1516 @@
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import type { CSSProperties } from 'react'
+import { useLocation, useNavigate, useParams } from 'react-router-dom'
+import Artplayer from 'artplayer'
+import Hls from 'hls.js'
+import type { DanmakuHit, DanmakuResult, PlayPayload, Vod } from '@shared/types'
+import { Icon } from '@/components/Icon'
+import { Danmaku } from '@/components/Danmaku'
+import { fmtTime, lineLabel } from '@/lib/format'
+import { dmAreaPct } from '@/lib/danmaku'
+import { makeNativeLoader } from '@/lib/hlsLoader'
+import { recordHistory, updateSettings, useStore } from '@/store'
+
+/**
+ * 平板端在 window.api 上多给了两个方法（桌面版没有）：
+ * check 预检线路能不能播，pick 从候选里实测挑一个能播的。
+ * 用可选调用，桌面端跑也不会炸。
+ */
+interface ExtraApi {
+  check?: (url: string, referer?: string) => Promise<{ ok: boolean; error?: string; blocked?: boolean }>
+  pick?: (
+    cands: Vod[],
+    lineIndex: number,
+    epIndex: number
+  ) => Promise<{
+    siteId: string
+    vodId: string
+    siteName: string
+    lineIndex: number
+    epIndex: number
+  } | null>
+}
+
+function extraApi(): ExtraApi {
+  return window.api as unknown as ExtraApi
+}
+
+/** m3u8 走 hls.js，并带上 Referer（不少 CDN 会校验来源） */
+function hlsLoader(referer?: string, onFatal?: (reason: string) => void) {
+  return function play(video: HTMLVideoElement, url: string, art: Artplayer): void {
+    const host = art as Artplayer & { __hls?: Hls }
+    if (host.__hls) {
+      host.__hls.destroy()
+      host.__hls = undefined
+    }
+    if (!Hls.isSupported()) {
+      if (video.canPlayType('application/vnd.apple.mpegurl')) video.src = url
+      else art.notice.show = '这个环境不支持 HLS'
+      return
+    }
+    const hls = new Hls({
+      maxBufferLength: 30,
+      // 进来之前已经实测过分片，能播就快；播不动就少重试、赶紧换源，别让用户干等
+      manifestLoadingTimeOut: 12000,
+      manifestLoadingMaxRetry: 1,
+      levelLoadingMaxRetry: 1,
+      fragLoadingMaxRetry: 2,
+      abrEwmaDefaultEstimate: 4_000_000,
+      // 安卓端走原生 HTTP，绕开 WebView 的 CORS / 防盗链（Referer 由加载器自己带）
+      loader: makeNativeLoader(referer),
+      xhrSetup: referer
+        ? (xhr): void => {
+            try {
+              xhr.setRequestHeader('Referer', referer)
+            } catch {
+              /* 某些环境禁止设置，忽略 */
+            }
+          }
+        : undefined
+    })
+    hls.loadSource(url)
+    hls.attachMedia(video)
+    host.__hls = hls
+
+    // 多档清晰度直接挑最高的那档起播
+    hls.on(Hls.Events.MANIFEST_PARSED, (_e, data) => {
+      if (data.levels.length < 2) return
+      let best = 0
+      let score = -1
+      data.levels.forEach((lv, i) => {
+        const s = (lv.height ?? 0) * 1e6 + (lv.bitrate ?? 0)
+        if (s > score) {
+          score = s
+          best = i
+        }
+      })
+      hls.nextLevel = best
+    })
+
+    let recovered = 0
+    hls.on(Hls.Events.ERROR, (_e, data) => {
+      if (!data.fatal) return
+      if (recovered < 2) {
+        if (data.type === Hls.ErrorTypes.NETWORK_ERROR) {
+          recovered++
+          hls.startLoad()
+          return
+        }
+        if (data.type === Hls.ErrorTypes.MEDIA_ERROR) {
+          recovered++
+          hls.recoverMediaError()
+          return
+        }
+      }
+      art.notice.show = `播放出错：${data.details}`
+      console.error(`[hls] ${data.type}/${data.details}`, data.error ?? '')
+      onFatal?.(`这条线路播放中断（${data.details}）`)
+    })
+
+    art.on('destroy', () => hls.destroy())
+  }
+}
+
+/** 控制条图标：和 Icon 组件同一套 24 网格线性风格，直接内联成字符串给 Artplayer */
+const ICON_PATH = {
+  left: '<path d="m14 5-7 7 7 7"/>',
+  right: '<path d="m10 5 7 7-7 7"/>',
+  /** 上一集：竖线 + 双左三角（skip back） */
+  skipPrev: '<path d="M6 5v14"/><path d="M18 6.5 9.5 12l8.5 5.5z"/>',
+  /** 下一集：右三角 + 竖线（skip next） */
+  skipNext: '<path d="M18 5v14"/><path d="M6 6.5 14.5 12 6 17.5z"/>',
+  /** 小窗：左上大框 + 右下小框，两个错开（经典浮窗符号） */
+  windowMini:
+    '<rect x="2.6" y="3.2" width="12.6" height="9.4" rx="2.2"/><rect x="9.4" y="11.8" width="12" height="9" rx="2.2"/>',
+  layers: '<path d="m12 3 8 4.5-8 4.5-8-4.5z"/><path d="m4 12 8 4.5 8-4.5M4 16.5 12 21l8-4.5"/>'
+} as const
+
+function ctlHtml(icon: keyof typeof ICON_PATH, label: string): string {
+  const svg = `<svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round">${ICON_PATH[icon]}</svg>`
+  return `<span class="mx-ctl">${svg}<span class="mx-ctl-txt">${label}</span></span>`
+}
+
+/** 只有图标的按钮（上一集 / 下一集） */
+function ctlIcon(icon: keyof typeof ICON_PATH): string {
+  const svg = `<svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">${ICON_PATH[icon]}</svg>`
+  return `<span class="mx-ctl mx-ctl-ico">${svg}</span>`
+}
+
+/** 齿轮角标（设置按钮右下角）：实心齿轮，缩到 12.5px 也读得出是齿轮 */
+const GEAR =
+  'M19.14 12.94c.04-.3.06-.61.06-.94 0-.32-.02-.64-.07-.94l2.03-1.58c.18-.14.23-.41.12-.61l-1.92-3.32c-.12-.22-.37-.29-.59-.22l-2.39.96c-.5-.38-1.03-.7-1.62-.94l-.36-2.54c-.04-.24-.24-.41-.48-.41h-3.84c-.24 0-.43.17-.47.41l-.36 2.54c-.59.24-1.13.57-1.62.94l-2.39-.96c-.22-.08-.47 0-.59.22L2.74 8.87c-.12.21-.08.47.12.61l2.03 1.58c-.05.3-.09.63-.09.94s.02.64.07.94l-2.03 1.58c-.18.14-.23.41-.12.61l1.92 3.32c.12.22.37.29.59.22l2.39-.96c.5.38 1.03.7 1.62.94l.36 2.54c.05.24.24.41.48.41h3.84c.24 0 .44-.17.47-.41l.36-2.54c.59-.24 1.13-.56 1.62-.94l2.39.96c.22.08.47 0 .59-.22l1.92-3.32c.12-.22.07-.47-.12-.61l-2.01-1.58zM12 15.6c-1.98 0-3.6-1.62-3.6-3.6s1.62-3.6 3.6-3.6 3.6 1.62 3.6 3.6-1.62 3.6-3.6 3.6z'
+const DM_CHECK = '<path d="m5 12.5 4.5 4.5L19 7"/>'
+
+/** 开关按钮右下角的小标记：开着才挂对勾，关着干脆不渲染角标 */
+function dmFlagSvg(): string {
+  return `<svg viewBox="0 0 24 24" width="10" height="10" fill="none" stroke="currentColor" stroke-width="3.8" stroke-linecap="round" stroke-linejoin="round">${DM_CHECK}</svg>`
+}
+
+/**
+ * 弹幕按钮：一个「弹」字，右下角压一枚小圆徽章区分身份——
+ * 开关只在开启时挂蓝底对勾（关掉整个角标不渲染），设置挂深灰底实心齿轮。
+ */
+function dmCtlHtml(kind: 'switch' | 'gear', on: boolean): string {
+  const mark =
+    kind === 'gear'
+      ? `<em class="mx-dm-flag gear"><svg viewBox="0 0 24 24" width="12.5" height="12.5" fill="currentColor" stroke="none"><path d="${GEAR}"/></svg></em>`
+      : `<em class="mx-dm-flag switch">${on ? dmFlagSvg() : ''}</em>`
+  return `<span class="mx-ctl"><span class="mx-dm-ic${on && kind === 'switch' ? ' on' : ''}${
+    kind === 'gear' ? ' gear' : ''
+  }"><i>弹</i>${mark}</span></span>`
+}
+
+/** ctl.add 返回的是内层节点，按钮的开关态要挂在外层 .art-control 上，按名字取 */
+function ctlEl(name: string): HTMLElement | null {
+  return document.querySelector<HTMLElement>(`.art-control-${name}`)
+}
+
+/** 弹幕站点代号 → 人看的名字 */
+const DM_SOURCE_CN: Record<string, string> = {
+  bilibili: 'B站',
+  tencent: '腾讯视频',
+  youku: '优酷',
+  iqiyi: '爱奇艺',
+  imgo: '芒果TV',
+  migu: '咪咕视频',
+  sohu: '搜狐视频',
+  leshi: '乐视',
+  xigua: '西瓜视频',
+  dandan: '弹弹play',
+  animeko: 'Animeko',
+  renren: '人人视频',
+  hanjutv: '韩剧TV',
+  douban: '豆瓣',
+  maiduidui: '埋堆堆',
+  aiyifan: '爱壹帆',
+  hongguo: '红果'
+}
+
+function escHtml(s: string): string {
+  return s.replace(/[&<>"']/g, (c) =>
+    c === '&' ? '&amp;' : c === '<' ? '&lt;' : c === '>' ? '&gt;' : c === '"' ? '&quot;' : '&#39;'
+  )
+}
+
+/**
+ * 弹幕按钮左边那行小字：本集共有 N 条弹幕（来源为 xx）。
+ * 拿不到就说明卡在哪，别把 0 条当成"这集没人发"。
+ */
+function dmInfoHtml(dm: DanmakuResult | null, dmOn: boolean): string {
+  if (!dm) return '<span class="mx-dm-info dim">弹幕加载中…</span>'
+  if (!dm.ok) {
+    return `<span class="mx-dm-info dim">${escHtml(dm.error || '暂无弹幕')}</span>`
+  }
+  const list = dm.sources?.length ? dm.sources : dm.source ? [dm.source] : []
+  const names = list.map((s) => escHtml(DM_SOURCE_CN[s] ?? s))
+  const src = names.length
+    ? `（来源为 ${names.slice(0, 2).join(' + ')}${names.length > 2 ? ` 等 ${names.length} 个站` : ''}）`
+    : ''
+  return `<span class="mx-dm-info${dmOn ? '' : ' off'}">本集共有 ${dm.count} 条弹幕${src}</span>`
+}
+
+/** 面板里的一条滑杆设置 */
+function DmxSlider(props: {
+  label: string
+  value: number
+  min: number
+  max: number
+  step?: number
+  unit?: string
+  onChange: (v: number) => void
+}): JSX.Element {
+  const pct = ((props.value - props.min) / Math.max(1, props.max - props.min)) * 100
+  return (
+    <div className="dmx-card">
+      <div className="dmx-card-head">
+        <span>{props.label}</span>
+        <b className="dmx-pill">
+          {props.value}
+          {props.unit ?? ''}
+        </b>
+      </div>
+      <div className="dmx-slider">
+        <div className="dmx-ticks" />
+        <input
+          type="range"
+          min={props.min}
+          max={props.max}
+          step={props.step ?? 1}
+          value={props.value}
+          style={{ '--pct': `${pct}%` } as CSSProperties}
+          onChange={(e) => props.onChange(Number(e.target.value))}
+        />
+      </div>
+    </div>
+  )
+}
+
+export function Player(): JSX.Element {
+  const { siteId = '', vodId = '', line = '0', ep = '0' } = useParams()
+  const lineIndex = Number(line) || 0
+  const epIndex = Number(ep) || 0
+  const navigate = useNavigate()
+  /** 片名可以从 URL 带过来：源站整个挂了也有名字去别的站找 */
+  const nameFromUrl = new URLSearchParams(useLocation().search).get('n') ?? ''
+
+  const history = useStore((s) => s.history)
+  const settings = useStore((s) => s.settings)
+  const autoNext = settings.autoNext
+  const dmOn = settings.danmaku
+
+  const [payload, setPayload] = useState<PlayPayload | null>(null)
+  const [others, setOthers] = useState<Vod[]>([])
+  const [art, setArt] = useState<Artplayer | null>(null)
+  const [dm, setDm] = useState<DanmakuResult | null>(null)
+  const [error, setError] = useState('')
+  const [retryTick, setRetryTick] = useState(0)
+  const [hint, setHint] = useState('')
+  /** 自动换源时给 loading 页一句人话，别让人对着黑屏猜 */
+  const [swapNote, setSwapNote] = useState('')
+  const [drawer, setDrawer] = useState(false)
+  const [tab, setTab] = useState<'ep' | 'src'>('ep')
+  const [dmPanel, setDmPanel] = useState(false)
+  const [dmTab, setDmTab] = useState<'look' | 'play'>('look')
+  /** 片名对不上时的手动搜索弹窗 */
+  const [dmFind, setDmFind] = useState(false)
+  const [findKw, setFindKw] = useState('')
+  const [findHits, setFindHits] = useState<DanmakuHit[] | null>(null)
+  const [findBusy, setFindBusy] = useState(false)
+  const [findErr, setFindErr] = useState('')
+  const [miniOn, setMiniOn] = useState(false)
+  /** 画面出第一帧之前一直盖着「正在加载此片源」，别对着黑屏发呆 */
+  const [started, setStarted] = useState(false)
+  /** 起播等了多久（秒），超过几秒才显示出来让人有底 */
+  const [waited, setWaited] = useState(0)
+  /** 控制条那行弹幕统计：控件比 React 生命周期长，重建控件时要从这里拿最新值 */
+  const dmRef = useRef<DanmakuResult | null>(null)
+
+  /** 起播看门狗：12 秒没画面就换源 */
+  const watchdogRef = useRef(0)
+
+  /**
+   * 播放页 = 沉浸全屏：进来收起系统栏（状态栏 + 任务栏 / 手势条），
+   * 退出恢复。桌面版没有这个桥，可选调用即可。
+   */
+  useEffect(() => {
+    const fn = (window as unknown as { __setImmersive?: (on: boolean) => void }).__setImmersive
+    fn?.(true)
+    return () => fn?.(false)
+  }, [])
+  const stageRef = useRef<HTMLDivElement>(null)
+  const artRef = useRef<Artplayer | null>(null)
+  const lastSaveRef = useRef(0)
+  /** 注入到 Artplayer 控制条里的四个按钮 */
+  const ctlRef = useRef<Record<string, HTMLElement | undefined>>({})
+
+  const detail = payload?.detail ?? null
+  const lines = detail?.lines ?? []
+  const currentLine = lines[lineIndex]
+  const episode = currentLine?.episodes[epIndex]
+  const prev = epIndex > 0 ? epIndex - 1 : -1
+  const next = currentLine && epIndex < currentLine.episodes.length - 1 ? epIndex + 1 : -1
+
+  /** 按钮的回调要读最新状态，闭包存不住 */
+  const live = useRef({ prev: -1, next: -1, dmOn, dm, drawer })
+  live.current = { prev, next, dmOn, dm, drawer }
+
+  /** 小窗开关状态：ref 给回调读，state 给界面用 */
+  const miniState = useRef(false)
+  const paintMini = (on: boolean): void => {
+    miniState.current = on
+    ctlEl('mxMini')?.classList.toggle('mx-on', on)
+    setMiniOn(on)
+  }
+
+  /*
+   * 鼠标停一会儿就只留画面：上边（返回键、剧集名、置顶/最小化/最大化/关闭）和下边
+   * （播放、下一集、弹幕、设置这些）必须同一帧一起走，所以两边的计时都收在这儿一份。
+   * 鼠标压在控制条或顶栏上就不收，免得正要按的那一下没了。
+   */
+  useEffect(() => {
+    let timer = 0
+    let lastX = -1
+    let lastY = -1
+    const IDLE = 2800
+    const overUi = (): boolean => {
+      if (lastX < 0) return false
+      const el = document.elementFromPoint(lastX, lastY)
+      return Boolean(
+        el?.closest('.art-bottom, .player-top, .win-bar, .art-settings, .art-contextmenus, .dmx-panel, .drawer')
+      )
+    }
+    const hide = (): void => {
+      const v = document.querySelector('video')
+      // 手还在按钮上、或者正暂停着，就先不收
+      if ((v && v.paused) || overUi()) {
+        timer = window.setTimeout(hide, 800)
+        return
+      }
+      document.body.classList.add('mx-idle')
+    }
+    const wake = (e?: MouseEvent): void => {
+      if (e && e.clientX >= 0) {
+        lastX = e.clientX
+        lastY = e.clientY
+      }
+      document.body.classList.remove('mx-idle')
+      window.clearTimeout(timer)
+      timer = window.setTimeout(hide, IDLE)
+    }
+    wake()
+    const onMove = (e: Event): void => wake(e as MouseEvent)
+    const onAny = (): void => wake()
+    window.addEventListener('mousemove', onMove)
+    window.addEventListener('pointerdown', onAny)
+    window.addEventListener('wheel', onAny, { passive: true })
+    window.addEventListener('keydown', onAny)
+    // 暂停/继续要立刻反映到界面：暂停就亮出来，继续再重新计时
+    document.addEventListener('play', onAny, true)
+    document.addEventListener('pause', onAny, true)
+    return () => {
+      window.clearTimeout(timer)
+      document.body.classList.remove('mx-idle')
+      window.removeEventListener('mousemove', onMove)
+      window.removeEventListener('pointerdown', onAny)
+      window.removeEventListener('wheel', onAny)
+      window.removeEventListener('keydown', onAny)
+      document.removeEventListener('play', onAny, true)
+      document.removeEventListener('pause', onAny, true)
+    }
+  }, [])
+
+  // 这次的进度记录（同一站点/影片/线路/集）
+  const saved = useMemo(() => {
+    for (const g of history) {
+      const hit = g.items.find(
+        (i) => i.siteId === siteId && i.vodId === vodId && i.lineIndex === lineIndex && i.epIndex === epIndex
+      )
+      if (hit) return hit
+    }
+    return null
+  }, [history, siteId, vodId, lineIndex, epIndex])
+
+  /* ---------------- 自动换源 ----------------
+   * 片源挂着不动是最难受的体验：进来先黑屏、等半天、再手动点重试、再手动去「换片源」。
+   * 这里改成播不了就自己往后找：本机已经知道哪些站有这部片（others），
+   * 逐个试过去，全部试完才把错误摆到脸上。
+   */
+  const triedRef = useRef<Set<string>>(new Set())
+  const swapLock = useRef(false)
+  /** 换源前记下播到第几秒，新源接着播 */
+  const carryRef = useRef(0)
+  const swapMeta = useRef({
+    others: [] as Vod[],
+    siteId,
+    vodId,
+    lineIndex,
+    epIndex,
+    name: '',
+    navigate
+  })
+  swapMeta.current = {
+    others,
+    siteId,
+    vodId,
+    lineIndex,
+    epIndex,
+    name: detail?.name ?? saved?.name ?? nameFromUrl,
+    navigate
+  }
+
+  const tryAutoSwap = async (reason: string): Promise<boolean> => {
+    if (swapLock.current) return false
+    const m = swapMeta.current
+    swapLock.current = true
+    triedRef.current.add(m.siteId)
+    try {
+      carryRef.current = Math.floor(artRef.current?.currentTime ?? 0)
+      let list = m.others
+      // 详情都没拿到（站整个挂了）时 others 是空的，这里拿历史里的片名现查一遍
+      if (!list.length && m.name) {
+        try {
+          list = await window.api.others(m.siteId, m.vodId, m.name)
+        } catch {
+          list = []
+        }
+      }
+      const pool = list.filter((o) => !triedRef.current.has(o.siteId))
+      if (!pool.length) return false
+      pool.forEach((o) => triedRef.current.add(o.siteId))
+      setError('')
+      setSwapNote(`${reason}，正在找能播的线路…`)
+
+      // 平板端：先实测谁能播，别一个个跳页试；桌面端没有 pick，退回原来的顺序跳
+      const picker = extraApi().pick
+      if (picker) {
+        const picked = await picker(pool.slice(0, 12), m.lineIndex, m.epIndex)
+        if (!picked) {
+          setSwapNote('')
+          return false
+        }
+        setSwapNote(`已切到「${picked.siteName}」`)
+        const q = m.name ? `?n=${encodeURIComponent(m.name)}` : ''
+        m.navigate(
+          `/play/${encodeURIComponent(picked.siteId)}/${encodeURIComponent(picked.vodId)}/${picked.lineIndex}/${picked.epIndex}${q}`,
+          { replace: true }
+        )
+        return true
+      }
+
+      const cand = pool[0]
+      setSwapNote(`${reason}，正在自动切到「${cand.siteName || cand.siteId}」`)
+      const q = m.name ? `?n=${encodeURIComponent(m.name)}` : ''
+      m.navigate(
+        `/play/${encodeURIComponent(cand.siteId)}/${encodeURIComponent(cand.vodId)}/${m.lineIndex}/${m.epIndex}${q}`,
+        { replace: true }
+      )
+      return true
+    } catch {
+      return false
+    } finally {
+      swapLock.current = false
+    }
+  }
+
+  /* 取详情 + 同名片源 */
+  useEffect(() => {
+    let alive = true
+    setPayload(null)
+    setOthers([])
+    setDm(null)
+    setError('')
+    // 主进程那边有 8 秒超时，这里再兜一层：万一 IPC 卡住，页面也别一直转圈
+    const guard = new Promise<never>((_, reject) => {
+      window.setTimeout(() => reject(new Error('片源久久没响应，换个片源试试')), 12000)
+    })
+    Promise.race([window.api.play(siteId, vodId), guard])
+      .then((p) => {
+        if (!alive) return
+        setPayload(p)
+        if (p.error) {
+          void tryAutoSwap(p.error).then((swapped) => {
+            if (!swapped && alive) setError(p.error ?? '片源没响应')
+          })
+        }
+        if (p.detail?.name) {
+          void window.api.others(siteId, vodId, p.detail.name).then((list) => {
+            if (alive) setOthers(list)
+          })
+        }
+      })
+      .catch((e: Error) => {
+        if (!alive) return
+        const msg = e.message || '片源没响应'
+        void tryAutoSwap(msg).then((swapped) => {
+          if (!swapped && alive) setError(msg)
+        })
+      })
+    return () => {
+      alive = false
+    }
+  }, [siteId, vodId, retryTick])
+
+  /* 换片源过来时集数可能对不上（对面只有 12 集），越界就落到最后一集 */
+  useEffect(() => {
+    if (!detail) return
+    if (lineIndex >= lines.length) {
+      navigate(`/play/${encodeURIComponent(siteId)}/${encodeURIComponent(vodId)}/0/0`, { replace: true })
+      return
+    }
+    const n = currentLine?.episodes.length ?? 0
+    if (n && epIndex >= n) {
+      navigate(`/play/${encodeURIComponent(siteId)}/${encodeURIComponent(vodId)}/${lineIndex}/${n - 1}`, {
+        replace: true
+      })
+    }
+  }, [detail, lines.length, lineIndex, currentLine, epIndex, navigate, siteId, vodId])
+
+  /* 弹幕：跟着片名 + 集数去本机弹幕库找 */
+  useEffect(() => {
+    const name = detail?.name
+    const epLabel = episode?.name
+    if (!name || !epLabel) return
+    let alive = true
+    let timer = 0
+    let tries = 0
+    setDm(null)
+
+    /**
+     * 刚开软件那一会儿弹幕服务还在起，第一次请求经常落空；
+     * 落空就退几秒重来，最多 3 轮，别让新装机的人一进来就以为没弹幕。
+     */
+    const pull = (): void => {
+      window.api
+        .danmaku(name, epLabel, epIndex)
+        .then((r) => {
+          if (!alive) return
+          if (r.ok) {
+            setDm(r)
+            return
+          }
+          if (tries < 3) {
+            tries += 1
+            timer = window.setTimeout(pull, 3000 * tries)
+            return
+          }
+          setDm(r)
+          // 开着弹幕却啥也没拿到时给一句人话，别让人以为是软件坏了
+          if (dmOn) {
+            setHint(`没取到弹幕：${r.error ?? '弹幕库里没这部'}`)
+            window.setTimeout(() => setHint(''), 5000)
+          }
+        })
+        .catch((e: Error) => {
+          if (!alive) return
+          if (tries < 3) {
+            tries += 1
+            timer = window.setTimeout(pull, 3000 * tries)
+            return
+          }
+          setDm({ ok: false, count: 0, comments: [], error: e.message || '弹幕服务没响应' })
+          if (dmOn) {
+            setHint(`没取到弹幕：${e.message || '弹幕服务没响应'}`)
+            window.setTimeout(() => setHint(''), 5000)
+          }
+        })
+    }
+
+    pull()
+    return () => {
+      alive = false
+      window.clearTimeout(timer)
+    }
+    // dmOn 只是给提示用的，不参与请求，别因为开关弹幕就重新拉一次
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [detail?.name, episode?.name, epIndex])
+
+  /* 切集之后把滚动位置拉回顶部并收起抽屉 */
+  useEffect(() => {
+    setDrawer(false)
+    document.body.classList.add('cinema')
+    return () => document.body.classList.remove('cinema')
+  }, [lineIndex, epIndex])
+
+  /* 控制条那行弹幕统计：dm 回来了就地改 DOM，不必重建控件 */
+  useEffect(() => {
+    dmRef.current = dm
+    const el = ctlEl('mxDmInfo')
+    if (el) el.innerHTML = dmInfoHtml(dm, dmOn)
+  }, [dm, dmOn])
+
+  /* Esc：先退出小窗，再收弹幕设置，再收抽屉，最后退回上一页 */
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent): void => {
+      if (e.key !== 'Escape') return
+      if (document.fullscreenElement) return
+      if (miniOn) {
+        void window.api.win.mini().then(setMiniOn)
+        return
+      }
+      if (dmPanel) {
+        setDmPanel(false)
+        return
+      }
+      if (drawer) {
+        setDrawer(false)
+        return
+      }
+      navigate(-1)
+    }
+    window.addEventListener('keydown', onKey)
+    return () => window.removeEventListener('keydown', onKey)
+  }, [dmPanel, drawer, navigate, miniOn])
+
+  /* 小窗状态跟着主进程走；离开播放页时一定收回正常窗口，否则按钮没了就卡在小窗里 */
+  useEffect(() => window.api.win.onMini(paintMini), [])
+  const miniRef = useRef(false)
+  miniRef.current = miniOn
+  useEffect(
+    () => () => {
+      if (miniRef.current) void window.api.win.mini()
+    },
+    []
+  )
+
+  /* 点空白处收掉弹幕设置 */
+  useEffect(() => {
+    if (!dmPanel) return
+    const onDown = (e: MouseEvent): void => {
+      const el = e.target as HTMLElement
+      if (el.closest('.dmx-panel') || el.closest('.art-control')) return
+      setDmPanel(false)
+    }
+    window.addEventListener('mousedown', onDown)
+    return () => window.removeEventListener('mousedown', onDown)
+  }, [dmPanel])
+
+  const goTo = useCallback(
+    (li: number, ei: number): void => {
+      navigate(
+        `/play/${encodeURIComponent(siteId)}/${encodeURIComponent(vodId)}/${li}/${ei}`
+      )
+    },
+    [navigate, siteId, vodId]
+  )
+
+  /* 起播计时：只是给浮层写一句「已等 N 秒」，画面一出来就归零 */
+  useEffect(() => {
+    setWaited(0)
+    if (started || error || !episode) return
+    const t = window.setInterval(() => setWaited((n) => n + 1), 1000)
+    return () => window.clearInterval(t)
+  }, [started, error, episode?.url])
+
+  /*
+   * 起播浮层上的备选源：同站别的线路 + 别的站点。
+   * 用户不用退出去重新搜片，在这儿点一下就地换。
+   */
+  const quickSources = ((): { key: string; name: string; sub: string; go: () => void }[] => {
+    const arr: { key: string; name: string; sub: string; go: () => void }[] = []
+    lines.forEach((l, i) => {
+      if (i === lineIndex || !l.episodes.length) return
+      const ei = Math.min(epIndex, Math.max(0, l.episodes.length - 1))
+      arr.push({
+        key: `l${i}`,
+        name: lineLabel(l.name, i),
+        sub: `同一站点 · 第 ${ei + 1} 集`,
+        go: () => goTo(i, ei)
+      })
+    })
+    const nm = detail?.name || nameFromUrl
+    others.forEach((o) => {
+      arr.push({
+        key: `s${o.siteId}`,
+        name: o.siteName || o.siteId,
+        sub: o.remarks || '换这个站点',
+        go: () =>
+          navigate(
+            `/play/${encodeURIComponent(o.siteId)}/${encodeURIComponent(o.vodId)}/0/${epIndex}${
+              nm ? `?n=${encodeURIComponent(nm)}` : ''
+            }`,
+            { replace: true }
+          )
+      })
+    })
+    return arr.slice(0, 5)
+  })()
+
+  /* 控制条按钮的开关态：首/末集变暗，选集开着时高亮，弹幕开关换角标 */
+  useEffect(() => {
+    const mark = (el: HTMLElement | null, on: boolean, off: boolean): void => {
+      if (!el) return
+      el.classList.toggle('mx-on', on)
+      el.classList.toggle('mx-off', off)
+    }
+    mark(ctlEl('mxPrev'), false, prev < 0)
+    mark(ctlEl('mxNext'), false, next < 0)
+    mark(ctlEl('mxEp'), drawer, false)
+    mark(ctlEl('mxMini'), miniOn, false)
+    // 弹幕开关关掉时只变淡，不能变成不可点
+    const dmHost = ctlEl('mxDm')
+    dmHost?.classList.remove('mx-on', 'mx-off')
+    dmHost?.classList.toggle('mx-dm-off', !dmOn)
+    // 控件节点可能被 Artplayer 重建过，按名字现取，别用旧引用
+    dmHost?.querySelector('.mx-dm-ic')?.classList.toggle('on', dmOn)
+    const flag = dmHost?.querySelector('.mx-dm-flag')
+    // 关掉时把角标整个清空，交给 .mx-dm-flag:empty 隐藏，别留灰勾或斜杠
+    if (flag) flag.innerHTML = dmOn ? dmFlagSvg() : ''
+  }, [art, prev, next, dmOn, drawer, miniOn])
+
+  /* 接着上次的进度播：历史是异步来的，等它到了再 seek */
+  const seekedRef = useRef(false)
+  useEffect(() => {
+    seekedRef.current = false
+  }, [siteId, vodId, lineIndex, epIndex])
+
+  useEffect(() => {
+    if (!art || seekedRef.current) return
+    // 有历史就用历史进度；刚换过源没有历史，就接着上一个源播到的位置
+    const pos = saved?.position || carryRef.current
+    if (!pos || pos <= 5) return
+    const trySeek = (): boolean => {
+      const d = art.video.duration
+      if (!Number.isFinite(d) || d <= 0) return false
+      if (pos >= d - 15) return true // 已经看到尾巴了，从头放
+      art.currentTime = pos
+      seekedRef.current = true
+      carryRef.current = 0
+      setHint(`已从 ${fmtTime(pos)} 继续播放`)
+      window.setTimeout(() => setHint(''), 4000)
+      return true
+    }
+    if (trySeek()) return
+    const onMeta = (): void => {
+      if (trySeek()) art.off('video:loadedmetadata', onMeta)
+    }
+    art.on('video:loadedmetadata', onMeta)
+    const timer = window.setTimeout(onMeta, 3000)
+    return () => {
+      art.off('video:loadedmetadata', onMeta)
+      window.clearTimeout(timer)
+    }
+  }, [art, saved])
+
+  /* 起播放器 */
+  useEffect(() => {
+    if (!episode || !stageRef.current) return
+    const stage = stageRef.current
+    let alive = true
+    let art: Artplayer | null = null
+    /** 慢源宽限只给一次，别一直等下去 */
+    let watchdogGrace = false
+    setError('')
+    setHint('')
+    setSwapNote('')
+    setStarted(false)
+
+    const referer = (() => {
+      const api = payload?.siteApi ?? ''
+      try {
+        return api ? `${new URL(api).origin}/` : undefined
+      } catch {
+        return undefined
+      }
+    })()
+
+    const save = (force = false): void => {
+      if (!art) return
+      const { currentTime, duration } = art.video
+      // 元数据还没来、或者还停在第 0 秒，别把之前的进度覆盖成 0
+      if (!Number.isFinite(currentTime) || !Number.isFinite(duration) || duration <= 0) return
+      if (currentTime < 1) return
+      const now = Date.now()
+      if (!force && now - lastSaveRef.current < 5000) return
+      lastSaveRef.current = now
+      void recordHistory({
+        siteId,
+        siteName: detail?.siteName ?? '',
+        vodId,
+        name: detail?.name ?? '',
+        pic: detail?.pic ?? '',
+        lineIndex,
+        epIndex,
+        epName: episode.name,
+        position: Math.floor(currentTime),
+        duration: Number.isFinite(duration) ? Math.floor(duration) : 0,
+        updatedAt: now
+      })
+    }
+
+    const mount = (url: string): void => {
+      const isHls = /\.m3u8(\?|$)/i.test(url)
+      art = new Artplayer({
+        container: stage,
+        url,
+        ...(isHls
+          ? {
+              type: 'm3u8' as const,
+              customType: {
+                m3u8: hlsLoader(referer, (reason) => {
+                  void tryAutoSwap(reason)
+                })
+              }
+            }
+          : {}),
+        autoplay: true,
+        volume: Number(localStorage.getItem('smx.volume') ?? 0.8) || 0.8,
+        pip: false,
+        /*
+         * 平板关掉全屏：Artplayer 双击画面就是切全屏（它自己的 dblclick 处理），
+         * 在 WebView 里一进全屏画面就会跳一下，看着像「按钮缩放」。
+         * 播放页本来就铺满整屏，全屏按钮也没意义，这里一并关掉。
+         */
+        fullscreen: false,
+        fullscreenWeb: false,
+        setting: true,
+        hotkey: true,
+        playbackRate: true,
+        aspectRatio: true,
+        miniProgressBar: true,
+        theme: '#3b82f6',
+        lang: 'zh-CN',
+        moreVideoAttr: referer ? { crossOrigin: 'anonymous' } : {}
+      })
+      artRef.current = art
+      setArt(art)
+
+      /*
+       * 底部按钮全部挂进 Artplayer 自己的控制条，高度自动跟播放键一致，也会
+       * 跟着控制条一起淡出。样式见 .mx-ctl / .mx-dm-ic：透明底，只有图标和字形。
+       *
+       * 左区：上一集(5) 播放(10) 下一集(15) 音量(20) 时间(30)
+       * 右区：弹幕统计(9) 弹幕开关(10) 弹幕设置(11) 设置(30) 选集(40)
+       */
+      const ctl = art.controls
+      ctlRef.current = {}
+      const mountCtl = (
+        name: string,
+        index: number,
+        position: 'left' | 'right',
+        html: string,
+        tooltip: string,
+        onClick: () => void
+      ): void => {
+        const el = ctl.add({
+          name,
+          position,
+          index,
+          html,
+          tooltip,
+          click: () => onClick()
+        })
+        if (el) ctlRef.current[name] = el
+      }
+      mountCtl('mxPrev', 5, 'left', ctlIcon('skipPrev'), '上一集', () => {
+        if (live.current.prev >= 0) goTo(lineIndex, live.current.prev)
+      })
+      mountCtl('mxNext', 15, 'left', ctlIcon('skipNext'), '下一集', () => {
+        if (live.current.next >= 0) goTo(lineIndex, live.current.next)
+      })
+      // 选集放最右：index 越大越靠右，设置是 30，所以给它 40
+      // 手机屏幕上选集抽屉几乎铺满，跟弹幕设置面板会互相盖住，开一个就收另一个
+      mountCtl('mxEp', 40, 'right', ctlHtml('layers', '选集'), '选集', () => {
+        setDmPanel(false)
+        setDrawer((v) => !v)
+      })
+      // 弹幕按钮左边一行小字：本集共有 N 条弹幕（来源为 xx），点它等于打开弹幕设置
+      mountCtl('mxDmInfo', 9, 'right', dmInfoHtml(dmRef.current, live.current.dmOn), '', () => {
+        setDrawer(false)
+        setDmPanel(true)
+      })
+      mountCtl('mxDm', 10, 'right', dmCtlHtml('switch', live.current.dmOn), '弹幕开关', () => {
+        updateSettings({ danmaku: !live.current.dmOn })
+      })
+      mountCtl('mxDmSet', 11, 'right', dmCtlHtml('gear', false), '弹幕设置', () => {
+        setDrawer(false)
+        setDmPanel((v) => !v)
+      })
+      // 平板上去掉「小窗」和「全屏」：小窗是 Electron 的窗口缩小，安卓没有对应动作；
+      // 全屏的 WebView requestFullscreen 也不生效，播放页本来就铺满整屏。
+
+      // 两个弹幕按钮都吃右键：开关右键直接跳设置面板
+      const bindCtx = (name: string, fn: () => void): void => {
+        // 绑在内层节点上，别让 Artplayer 自己的右键菜单先吃掉
+        const el = ctlRef.current[name] ?? ctlEl(name)?.querySelector<HTMLElement>('.mx-ctl')
+        if (!el) return
+        el.addEventListener('contextmenu', (e) => {
+          e.preventDefault()
+          e.stopPropagation()
+          fn()
+        })
+      }
+      bindCtx('mxDmSet', () => setDmPanel((v) => !v))
+      bindCtx('mxDm', () => setDmPanel(true))
+
+      art.on('video:timeupdate', () => save())
+      art.on('video:pause', () => save(true))
+      art.on('video:error', () => {
+        void tryAutoSwap('本集视频加载失败').then((swapped) => {
+          if (!swapped) setError('视频加载失败：地址可能失效、需要 Referer，或者需要解析接口')
+        })
+      })
+      art.on('volumeChange', () => {
+        try {
+          localStorage.setItem('smx.volume', String(art?.volume ?? 0.8))
+        } catch {
+          /* ignore */
+        }
+      })
+      art.on('video:ended', () => {
+        save(true)
+        if (autoNext && next >= 0) {
+          setHint('本集播完，2 秒后自动下一集')
+          window.setTimeout(() => {
+            if (alive) goTo(lineIndex, next)
+          }, 2000)
+        }
+      })
+
+      /*
+       * 最难处理的一种「卡」不是报错，是一直转圈：
+       * 地址解析出来了、播放器也挂上了，但读不出数据，界面就永远停在加载动画上。
+       * 给它 12 秒，还没有一帧画面就换下一个源。
+       *
+       * 但「慢」和「死」要分开：metadata 已经读到（readyState ≥ 1）说明地址是活的，
+       * 只是分片慢，这时候再宽限一轮，否则会把能播的源一个个换掉，永远起不来。
+       */
+      const stopWatchdog = (): void => {
+        if (watchdogRef.current) {
+          window.clearTimeout(watchdogRef.current)
+          watchdogRef.current = 0
+        }
+      }
+      const armWatchdog = (): void => {
+        stopWatchdog()
+        watchdogRef.current = window.setTimeout(() => {
+          watchdogRef.current = 0
+          const v = art?.video
+          if (!v || v.readyState >= 3 || v.currentTime > 0.5) return
+          if (!watchdogGrace && v.readyState >= 1) {
+            watchdogGrace = true
+            armWatchdog()
+            return
+          }
+          void tryAutoSwap('片源一直转圈出不来画面').then((swapped) => {
+            if (!swapped && alive) setError('这个源一直加载不出画面，换个片源试试')
+          })
+        }, 12000)
+      }
+      /*
+       * Artplayer 的转圈经常赖着不走：HLS 流常停在 readyState 2，
+       * 它就一直认为还在加载，画面明明已经在放了，中间还挂个圈。
+       * 播起来就在根元素上打个标记，CSS 里把那个圈压掉；暂停再放开。
+       */
+      const markPlaying = (): void => {
+        stage.querySelector('.art-video-player')?.classList.add('mx-playing')
+      }
+      const unmarkPlaying = (): void => {
+        stage.querySelector('.art-video-player')?.classList.remove('mx-playing')
+      }
+
+      art.on('video:playing', () => {
+        watchdogGrace = false
+        stopWatchdog()
+        markPlaying()
+        setStarted(true)
+      })
+      art.on('video:timeupdate', () => {
+        stopWatchdog()
+        markPlaying()
+        setStarted(true)
+      })
+      // 有画面了就直接上屏，不用等 playing 事件（有的源第一帧来了不给事件）
+      art.on('video:canplay', () => {
+        stopWatchdog()
+        if ((art?.video.readyState ?? 0) >= 3) setStarted(true)
+      })
+      art.on('video:pause', unmarkPlaying)
+      armWatchdog()
+    }
+
+    window.api
+      .resolve(episode.url, referer)
+      .then(async (r) => {
+        if (!alive) return
+        if (!r.ok || !r.url) {
+          const msg = r.error ?? '这个地址没能解析出可播地址'
+          void tryAutoSwap(msg).then((swapped) => {
+            if (!swapped && alive) setError(msg)
+          })
+          return
+        }
+        // 平板端：先拉一次播放列表，确认这条线路没被 CDN 按区域拒掉，再交给播放器
+        const check = extraApi().check
+        if (check) {
+          const c = await check(r.url, referer)
+          if (!alive) return
+          if (!c.ok) {
+            const msg = c.blocked
+              ? '这条线路在本机网络下被封了（换片源可解决）'
+              : `这条线路连不上（${c.error ?? '网络异常'}）`
+            void tryAutoSwap(msg).then((swapped) => {
+              if (!swapped && alive) setError(msg)
+            })
+            return
+          }
+        }
+        mount(r.url)
+      })
+      .catch((err: Error) => {
+        if (!alive) return
+        void tryAutoSwap(err.message || '播放地址解析失败').then((swapped) => {
+          if (!swapped && alive) setError(err.message)
+        })
+      })
+
+    return () => {
+      alive = false
+      if (watchdogRef.current) {
+        window.clearTimeout(watchdogRef.current)
+        watchdogRef.current = 0
+      }
+      save(true)
+      artRef.current = null
+      setArt(null)
+      if (art) {
+        try {
+          art.destroy()
+        } catch {
+          /* 已经销毁过 */
+        }
+      }
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [episode?.url])
+
+  /*
+   * 还在等详情（从继续观看点进来就是这条路）也照样是播放页的样子，
+   * 只在中间摆一张小卡片；不再整页丢一句「正在准备播放…」。
+   */
+  const preparing = !started && !error && (!payload || Boolean(episode))
+  const loadTitle = swapNote || (payload ? '正在加载此片源…' : '正在准备播放…')
+  const loadSub = [
+    detail?.siteName,
+    episode?.name,
+    !payload ? nameFromUrl : '',
+    waited >= 3 ? `已等 ${waited} 秒` : ''
+  ]
+    .filter(Boolean)
+    .join(' · ')
+
+  /* 手动搜弹幕：先按名字搜候选，用户挑一个就直接用它的弹幕，并把选择记住 */
+  const doFind = useCallback(async (): Promise<void> => {
+    const kw = findKw.trim()
+    if (!kw) return
+    setFindBusy(true)
+    setFindErr('')
+    setFindHits(null)
+    try {
+      setFindHits(await window.api.danmakuSearch(kw))
+    } catch (e) {
+      setFindErr(`搜索失败：${(e as Error).message}`)
+    } finally {
+      setFindBusy(false)
+    }
+  }, [findKw])
+
+  const doPick = useCallback(
+    async (hit: DanmakuHit): Promise<void> => {
+      setFindBusy(true)
+      setFindErr('')
+      try {
+        const r = await window.api.danmakuPick(
+          hit.animeId,
+          detail?.name ?? '',
+          hit.animeTitle,
+          episode?.name ?? '正片',
+          epIndex
+        )
+        if (r.ok) {
+          setDm(r)
+          setDmFind(false)
+          setHint(`已换成「${hit.animeTitle}」的弹幕，共 ${r.count} 条，以后这部片自动用它`)
+          window.setTimeout(() => setHint(''), 4500)
+        } else {
+          setFindErr(r.error ?? '这个条目没取到弹幕')
+        }
+      } catch (e) {
+        setFindErr(`取弹幕失败：${(e as Error).message}`)
+      } finally {
+        setFindBusy(false)
+      }
+    },
+    [detail?.name, episode?.name, epIndex]
+  )
+
+  /* 撤销手动指定，回到按片名自动匹配 */
+  const doForget = useCallback(async (): Promise<void> => {
+    const name = detail?.name ?? ''
+    if (!name) return
+    setFindBusy(true)
+    try {
+      await window.api.danmakuForget(name)
+      const r = await window.api.danmaku(name, episode?.name ?? '正片', epIndex)
+      if (r.ok) {
+        setDm(r)
+        setHint(`已恢复自动匹配，当前 ${r.count} 条弹幕`)
+      } else {
+        // 自动匹配这步没结果就别把屏幕上现有的弹幕一起清掉，看着像点坏了
+        setHint('已恢复自动匹配，但这部片没匹配到弹幕')
+      }
+      window.setTimeout(() => setHint(''), 4000)
+    } finally {
+      setFindBusy(false)
+    }
+  }, [detail?.name, episode?.name, epIndex])
+
+  return (
+    <div className="player-page">
+      <div className="player-stage" ref={stageRef} />
+
+      {/*
+       * 起播浮层：解析完地址、播放器挂上了，但还没出画面的那几秒原来是纯黑的。
+       * 盖一张小卡片说清楚在等哪个源、等了几秒，顺手把别的线路/站点摆出来。
+       */}
+      {preparing ? (
+        <div className="stage-load">
+          <div className="sl-card">
+            <div className="sl-head">
+              <span className="sl-spin" />
+              <div className="sl-text">
+                <div className="sl-title">{loadTitle}</div>
+                <div className="sl-sub">{loadSub}</div>
+              </div>
+            </div>
+            {quickSources.length ? (
+              <>
+                <div className="sl-label">不想等就换一个：</div>
+                <div className="sl-list">
+                  {quickSources.map((q) => (
+                    <button type="button" key={q.key} className="sl-item" onClick={q.go} title={q.sub}>
+                      <span className="sl-item-name">{q.name}</span>
+                      <span className="sl-item-sub">{q.sub}</span>
+                    </button>
+                  ))}
+                </div>
+              </>
+            ) : null}
+            {payload ? <div className="sl-foot">太久没画面会自动换源，不用退出去重新找片</div> : null}
+          </div>
+        </div>
+      ) : null}
+      <Danmaku
+        art={art}
+        items={dm?.comments ?? []}
+        enabled={dmOn && Boolean(dm?.ok)}
+        opacity={settings.danmakuOpacity ?? 0.85}
+        area={settings.danmakuArea ?? 0.5}
+        fontSize={settings.danmakuFontSize ?? 25}
+        lineGap={settings.danmakuLineGap ?? 1.6}
+        speed={settings.danmakuSpeed ?? 150}
+        noOverlap={settings.danmakuNoOverlap ?? true}
+      />
+
+      <div className="player-top">
+        <button type="button" className="player-back" title="返回（Esc）" onClick={() => navigate(-1)}>
+          <Icon name="left" size={20} />
+        </button>
+        <div className="player-title">
+          <span className="pt-name">{detail?.name ?? nameFromUrl ?? (error ? '加载失败' : '加载中')}</span>
+          <span className="pt-sub">{episode?.name ?? ''}</span>
+        </div>
+      </div>
+
+      {dmFind ? (
+        <div
+          className="dms-mask"
+          onMouseDown={(e) => {
+            if (e.target === e.currentTarget) setDmFind(false)
+          }}
+        >
+          <div className="dms-panel" role="dialog" aria-label="手动搜索弹幕">
+            <div className="dms-head">
+              <span>手动找弹幕</span>
+              <button type="button" className="dms-x" onClick={() => setDmFind(false)} title="关闭">
+                <Icon name="close" size={13} />
+              </button>
+            </div>
+            <div className="dms-body">
+              <div className="dms-tip">片名打错字、或者弹幕库里叫法不一样时，填个准确名字再搜一次。</div>
+              <div className="dms-row">
+                <input
+                  className="dms-input"
+                  value={findKw}
+                  placeholder="片名，比如 超人：钢铁之躯"
+                  onChange={(e) => setFindKw(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter') void doFind()
+                  }}
+                />
+                <button
+                  type="button"
+                  className="btn btn-sm dms-go"
+                  disabled={findBusy || !findKw.trim()}
+                  onClick={() => void doFind()}
+                >
+                  {findBusy ? '搜索中…' : '搜索'}
+                </button>
+              </div>
+              <div className="dms-ep">
+                正在看：{detail?.name ?? ''}
+                {episode?.name ? ` · ${episode.name}` : ''}
+              </div>
+              {dm?.picked ? (
+                <div className="dms-picked">
+                  <span>当前手动指定：{dm.picked}</span>
+                  <button
+                    type="button"
+                    className="dms-clear"
+                    disabled={findBusy}
+                    onClick={() => void doForget()}
+                  >
+                    恢复自动匹配
+                  </button>
+                </div>
+              ) : null}
+              {findErr ? <div className="dms-err">{findErr}</div> : null}
+              {findHits ? (
+                findHits.length ? (
+                  <div className="dms-list">
+                    {findHits.map((h) => (
+                      <button
+                        type="button"
+                        key={h.animeId}
+                        className="dms-item"
+                        disabled={findBusy}
+                        onClick={() => void doPick(h)}
+                      >
+                        <span className="dms-item-name">{h.animeTitle}</span>
+                        <span className="dms-item-sub">
+                          {[h.typeDescription, h.episodeCount ? `${h.episodeCount} 集` : '', h.source]
+                            .filter(Boolean)
+                            .join(' · ')}
+                        </span>
+                      </button>
+                    ))}
+                  </div>
+                ) : (
+                  <div className="dms-empty">没搜到，换个写法再试（比如去掉副标题、只留主名）</div>
+                )
+              ) : null}
+            </div>
+          </div>
+        </div>
+      ) : null}
+
+      {dmPanel ? (
+        <div className="dmx-panel" role="dialog" aria-label="弹幕设置">
+          <div className="dmx-head">
+            <span>弹幕设置</span>
+            <button type="button" className="dmx-close" onClick={() => setDmPanel(false)} title="关闭">
+              <Icon name="close" size={13} />
+            </button>
+          </div>
+
+          <div className="dmx-tabs" role="tablist">
+            <button
+              type="button"
+              role="tab"
+              className={dmTab === 'look' ? 'on' : ''}
+              aria-selected={dmTab === 'look'}
+              onClick={() => setDmTab('look')}
+            >
+              外观
+            </button>
+            <button
+              type="button"
+              role="tab"
+              className={dmTab === 'play' ? 'on' : ''}
+              aria-selected={dmTab === 'play'}
+              onClick={() => setDmTab('play')}
+            >
+              播放
+            </button>
+          </div>
+
+          {dmTab === 'look' ? (
+            <>
+              <div className="dmx-label">显示效果</div>
+              <DmxSlider
+                label="字体大小"
+                value={settings.danmakuFontSize ?? 25}
+                min={16}
+                max={40}
+                unit="px"
+                onChange={(v) => updateSettings({ danmakuFontSize: v })}
+              />
+              <DmxSlider
+                label="不透明度"
+                value={Math.round((settings.danmakuOpacity ?? 0.85) * 100)}
+                min={20}
+                max={100}
+                step={5}
+                unit="%"
+                onChange={(v) => updateSettings({ danmakuOpacity: v / 100 })}
+              />
+              <DmxSlider
+                label="显示区域"
+                value={dmAreaPct(settings.danmakuArea)}
+                min={25}
+                max={100}
+                step={5}
+                unit="%"
+                onChange={(v) => updateSettings({ danmakuArea: v / 100 })}
+              />
+              <DmxSlider
+                label="行间距"
+                value={Number((settings.danmakuLineGap ?? 1.6).toFixed(1))}
+                min={1.2}
+                max={3}
+                step={0.1}
+                onChange={(v) => updateSettings({ danmakuLineGap: v })}
+              />
+            </>
+          ) : (
+            <>
+              <div className="dmx-label">播放</div>
+              <div className="dmx-card dmx-row">
+                <span>显示弹幕</span>
+                <button
+                  type="button"
+                  className={`toggle${dmOn ? ' on' : ''}`}
+                  onClick={() => updateSettings({ danmaku: !dmOn })}
+                  aria-pressed={dmOn}
+                >
+                  <span />
+                </button>
+              </div>
+              <div className="dmx-card dmx-row">
+                <span>
+                  防止重叠
+                  <i className="dmx-hint">没空位就等一等，不让字叠在一起</i>
+                </span>
+                <button
+                  type="button"
+                  className={`toggle${(settings.danmakuNoOverlap ?? true) ? ' on' : ''}`}
+                  onClick={() =>
+                    updateSettings({ danmakuNoOverlap: !(settings.danmakuNoOverlap ?? true) })
+                  }
+                  aria-pressed={settings.danmakuNoOverlap ?? true}
+                >
+                  <span />
+                </button>
+              </div>
+              <DmxSlider
+                label="滚动速度"
+                value={settings.danmakuSpeed ?? 150}
+                min={60}
+                max={300}
+                step={10}
+                onChange={(v) => updateSettings({ danmakuSpeed: v })}
+              />
+              <div className="dmx-note">
+                {dm ? (dm.ok ? `本集共 ${dm.count} 条弹幕` : dm.error || '这一集没找到弹幕') : '弹幕加载中…'}
+              </div>
+              <button
+                type="button"
+                className="dmx-find"
+                onClick={() => {
+                  setFindKw((v) => v || detail?.name || '')
+                  setFindErr('')
+                  setFindHits([])
+                  setDmPanel(false)
+                  setDmFind(true)
+                }}
+              >
+                <Icon name="search" size={13} />
+                片名对不上？手动搜一次弹幕
+              </button>
+            </>
+          )}
+        </div>
+      ) : null}
+
+      {hint ? <div className="player-hint">{hint}</div> : null}
+      {error ? (
+        <div className="player-error">
+          <span className="pe-row">
+            <span>{error}</span>
+            <button
+              type="button"
+              className="pe-retry"
+              onClick={() => {
+                // 手动重试等于把自动换源的次数重新算一遍
+                triedRef.current.clear()
+                setRetryTick((n) => n + 1)
+              }}
+            >
+              重试
+            </button>
+            {others.length > 1 ? (
+              <button
+                type="button"
+                className="pe-retry"
+                onClick={() => {
+                  setTab('src')
+                  setDrawer(true)
+                }}
+              >
+                换片源
+              </button>
+            ) : null}
+          </span>
+          {triedRef.current.size > 1 ? (
+            <span className="pe-note">已经自动试过 {triedRef.current.size} 个片源</span>
+          ) : null}
+        </div>
+      ) : null}
+
+      <aside className={`drawer${drawer ? ' open' : ''}`}>
+        <div className="drawer-tabs">
+          <button
+            type="button"
+            className={tab === 'ep' ? 'on' : ''}
+            onClick={() => setTab('ep')}
+          >
+            选集
+          </button>
+          <button
+            type="button"
+            className={tab === 'src' ? 'on' : ''}
+            onClick={() => setTab('src')}
+          >
+            换片源
+          </button>
+        </div>
+
+        {tab === 'ep' ? (
+          <div className="drawer-body">
+            <div className="drawer-label">线路</div>
+            <div className="chip-row">
+              {lines.map((l, i) => (
+                <button
+                  type="button"
+                  key={`${l.name}-${i}`}
+                  className={`chip${i === lineIndex ? ' active' : ''}`}
+                  onClick={() => goTo(i, 0)}
+                >
+                  {lineLabel(l.name, i)}
+                </button>
+              ))}
+            </div>
+            <div className="drawer-label">共 {currentLine?.episodes.length ?? 0} 集</div>
+            <div className="episode-grid">
+              {currentLine?.episodes.map((e, i) => (
+                <button
+                  type="button"
+                  key={`${e.url}-${i}`}
+                  className={`episode${i === epIndex ? ' active' : ''}`}
+                  onClick={() => goTo(lineIndex, i)}
+                >
+                  {e.name}
+                </button>
+              ))}
+            </div>
+          </div>
+        ) : (
+          <div className="drawer-body">
+            <div className="drawer-label">同一部片 · {1 + others.length} 个站点</div>
+            <div className="source-list">
+              <div className="source-item active">
+                <div>
+                  <div className="source-name">{detail?.siteName}</div>
+                  <div className="source-sub">当前正在播</div>
+                </div>
+                <Icon name="check" size={15} />
+              </div>
+              {others.map((o) => (
+                <button
+                  type="button"
+                  className="source-item"
+                  key={`${o.siteId}-${o.vodId}`}
+                  onClick={() =>
+                    navigate(
+                      `/play/${encodeURIComponent(o.siteId)}/${encodeURIComponent(o.vodId)}/0/${epIndex}`
+                    )
+                  }
+                >
+                  <div>
+                    <div className="source-name">{o.siteName}</div>
+                    <div className="source-sub">{o.remarks || '换这个站点播'}</div>
+                  </div>
+                  <Icon name="right" size={15} />
+                </button>
+              ))}
+            </div>
+            <p className="muted fs-12" style={{ marginTop: 14 }}>
+              换源会尽量停在同一集；每个站点的进度分开记，换过去播过的集数接着播。
+            </p>
+          </div>
+        )}
+      </aside>
+
+      {drawer ? <div className="drawer-mask" onClick={() => setDrawer(false)} /> : null}
+    </div>
+  )
+}

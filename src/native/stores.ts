@@ -1,0 +1,54 @@
+import type { AppSettings, FavoriteItem, HistoryItem, Subscription } from '@shared/types'
+import { JsonFile, dataDirPath } from './store'
+import { APP_VERSION } from './version'
+
+/** 片库结构，与桌面版 library.json 完全一致，方便以后互通 */
+export interface Library {
+  history: HistoryItem[]
+  favorites: FavoriteItem[]
+  migratedAt?: number
+}
+
+export const DEFAULT_SETTINGS: AppSettings = {
+  accent: '#3b82f6',
+  homeLimit: 18,
+  autoNext: true,
+  danmaku: true,
+  /* 弹幕默认值按实际看起来舒服的一套来：大字不满屏、压到上半场、半透 */
+  danmakuOpacity: 0.5,
+  danmakuArea: 0.25,
+  danmakuFontSize: 20,
+  danmakuLineGap: 2,
+  danmakuSpeed: 150,
+  danmakuNoOverlap: true
+}
+
+export const settingsStore = new JsonFile<AppSettings>('settings.json', DEFAULT_SETTINGS)
+export const subsStore = new JsonFile<Subscription[]>('subs.json', [])
+export const libStore = new JsonFile<Library>('library.json', { history: [], favorites: [] })
+
+export async function bootStores(): Promise<void> {
+  await Promise.all([
+    settingsStore.load(DEFAULT_SETTINGS),
+    subsStore.load([]),
+    libStore.load({ history: [], favorites: [] })
+  ])
+}
+
+export function getSettings(): AppSettings {
+  return settingsStore.get()
+}
+
+export function setSettings(patch: Partial<AppSettings>): AppSettings {
+  const next = { ...settingsStore.get(), ...patch }
+  settingsStore.set(next)
+  return next
+}
+
+export async function appInfo(): Promise<{ version: string; userData: string; platform: string }> {
+  return { version: APP_VERSION, userData: await dataDirPath(), platform: 'android' }
+}
+
+export function newId(prefix: string): string {
+  return `${prefix}${Date.now().toString(36)}${Math.random().toString(36).slice(2, 6)}`
+}

@@ -1,0 +1,391 @@
+/** 全局类型：主进程、预加载、渲染层共用 */
+
+/** 订阅里的一个采集站点（苹果CMS v10 的 provide/vod JSON 接口） */
+export interface Site {
+  /** 本地生成的稳定 id（订阅更新时按 api 保留） */
+  id: string
+  name: string
+  /** 接口地址，例：https://xx.com/api.php/provide/vod/ */
+  api: string
+  enabled: boolean
+  /** 上次同步时间 */
+  syncedAt?: number
+}
+
+/** 一个订阅（可以是一个 URL，也可以是本地文件） */
+export interface Subscription {
+  id: string
+  name: string
+  /** 远程 URL 或本地绝对路径 */
+  url: string
+  enabled: boolean
+  sites: Site[]
+  live: { name: string; url: string }[]
+  syncedAt?: number
+  error?: string
+}
+
+/** 站点返回的一条影片 */
+export interface Vod {
+  siteId: string
+  siteName: string
+  vodId: string
+  name: string
+  /** 别名（采集站 vod_sub 里常有英文原名，烂番茄要靠它搜） */
+  sub?: string
+  /** 漫威/DC 归属（只有这两个分类里才有） */
+  ip?: import('./ipdb').IpTag
+  pic: string
+  remarks: string
+  year: string
+  area: string
+  lang: string
+  actor: string
+  director: string
+  content: string
+  score: string
+  typeName: string
+}
+
+export interface Episode {
+  name: string
+  url: string
+}
+
+/** 一条播放线路（站点里叫「线路一」「线路二」） */
+export interface PlayLine {
+  name: string
+  episodes: Episode[]
+}
+
+export interface VodDetail extends Vod {
+  lines: PlayLine[]
+}
+
+/* ------------------------------------------------------- 豆瓣 / 烂番茄资料 */
+
+export interface Credit {
+  name: string
+  avatar?: string
+  role?: string
+}
+
+export interface DoubanMeta {
+  id: string
+  title: string
+  year: string
+  rating: number
+  ratingCount: number
+  stars: number
+  genres: string[]
+  countries: string[]
+  durations: string[]
+  pubdate: string
+  languages: string[]
+  directors: Credit[]
+  actors: Credit[]
+  intro: string
+  aka: string[]
+  originalTitle: string
+  isTv: boolean
+  url: string
+  pic: string
+}
+
+export interface TomatoMeta {
+  title: string
+  year: string
+  critics: number
+  url: string
+}
+
+export interface FilmMeta {
+  key: string
+  name: string
+  year: string
+  douban?: DoubanMeta
+  tomato?: TomatoMeta
+  /** 抓详情时顺手存下的热门短评 */
+  comments?: DoubanComment[]
+  at: number
+}
+
+/** 海报角标用的轻量评分 */
+export interface RatingHint {
+  key: string
+  douban?: number
+  doubanCount?: number
+  tomato?: number
+}
+
+export interface DoubanComment {
+  user: string
+  avatar: string
+  rating: number
+  text: string
+  votes: number
+  at: string
+}
+
+/** 同名影片在各站点的分布，用于「换片源」 */
+export interface VodBundle {
+  name: string
+  pic: string
+  remarks: string
+  year: string
+  items: Vod[]
+}
+
+export interface HistoryItem {
+  siteId: string
+  siteName: string
+  vodId: string
+  name: string
+  pic: string
+  lineIndex: number
+  epIndex: number
+  epName: string
+  /** 秒 */
+  position: number
+  /** 秒，0 表示未知 */
+  duration: number
+  updatedAt: number
+}
+
+export interface HistoryGroup {
+  key: string
+  name: string
+  pic: string
+  items: HistoryItem[]
+}
+
+export interface FavoriteItem {
+  siteId: string
+  siteName: string
+  vodId: string
+  name: string
+  pic: string
+  remarks: string
+  score: string
+  addedAt: number
+}
+
+export interface LiveChannel {
+  name: string
+  url: string
+}
+
+export interface LiveGroup {
+  name: string
+  channels: LiveChannel[]
+}
+
+/** 片源大类；marvel / dc 是本地规则表认出来的宇宙分类，不走站点分类接口 */
+export type CatKey = 'movie' | 'tv' | 'show' | 'anime' | 'doc' | 'marvel' | 'dc'
+
+/** 站点分类接口只认这几个 */
+export type SiteCatKey = 'movie' | 'tv' | 'show' | 'anime' | 'doc'
+
+export interface CatFeed {
+  items: Vod[]
+  hasMore: boolean
+}
+
+export interface HomeSection {
+  key: string
+  title: string
+  /** 副标题，一般是来源站点名 */
+  sub?: string
+  items: Vod[]
+  error?: string
+}
+
+/** 一条弹幕 */
+export interface DanmakuItem {  /** 视频里的出现时间（秒） */
+  time: number
+  text: string
+  /** #rrggbb，空串表示白色 */
+  color: string
+  /** 1 滚动 4 底部 5 顶部 */
+  mode: number
+}
+
+export interface DanmakuResult {
+  ok: boolean
+  count: number
+  comments: DanmakuItem[]
+  episodeTitle?: string
+  animeTitle?: string
+  /** 这条弹幕来自哪个站（bilibili / tencent / dandan…），给控制条那行小字用 */
+  source?: string
+  /** 合并了多个站时列出来（弹幕太少会跨站补），只显示一个站时跟 source 一致 */
+  sources?: string[]
+  /** 有值说明这条是用户自己手动指定的条目，可以在弹窗里撤销 */
+  picked?: string
+  error?: string
+}
+
+/** 手动搜弹幕时列出来的一个候选条目 */
+export interface DanmakuHit {
+  animeId: number
+  animeTitle: string
+  /** 电影 / 电视剧 / 动漫… */
+  typeDescription?: string
+  episodeCount?: number
+  /** tencent / youku / bilibili… */
+  source?: string
+}
+
+/** 豆瓣「看过 / 想看」里的一条 */
+export interface DoubanInterest {
+  /** 豆瓣条目 id */
+  id: string
+  title: string
+  year: string
+  pic: string
+  /** 豆瓣公共评分，0 表示还没出分 */
+  rating: number
+  /** 自己打的星，0 表示没打分 */
+  myRating: number
+  /** 豆瓣条目地址 */
+  url: string
+  createTime?: string
+}
+
+export interface DoubanInterestPage {
+  ok: boolean
+  total: number
+  items: DoubanInterest[]
+  error?: string
+}
+
+export interface AppSettings {
+  /** 播放器主色 */
+  accent: string
+  /** 首页每个分区取多少条 */
+  homeLimit: number
+  /** 播放完自动下一集 */
+  autoNext: boolean
+  /** 显示弹幕 */
+  danmaku: boolean
+  /** 弹幕不透明度 0~1 */
+  danmakuOpacity: number
+  /** 弹幕占画面高度比例 0.25~1（老存档可能是 'full'|'half'|'quarter'，读取时归一） */
+  danmakuArea: number
+  /** 弹幕字号 px（默认 25） */
+  danmakuFontSize: number
+  /** 弹幕行间距倍数（默认 1.6） */
+  danmakuLineGap: number
+  /** 弹幕滚动速度 px/s（默认 150，越大越快） */
+  danmakuSpeed: number
+  /** 防止弹幕重叠：没空轨道就等一等，默认开 */
+  danmakuNoOverlap: boolean
+  /** 豆瓣登录 Cookie（可选）：豆瓣对未登录 IP 一律 403 error 004，填了才抓得到评分 */
+  doubanCookie?: string
+}
+
+export interface AppInfo {
+  version: string
+  userData: string
+  platform: string
+}
+
+/** 解析出来的可播地址 */
+export interface ResolveResult {
+  ok: boolean
+  url?: string
+  /** true 表示原地址本身就是直链 */
+  direct?: boolean
+  error?: string
+}
+
+/** 播放页需要的全部信息，一次 IPC 拿齐，少来回 */
+export interface PlayPayload {
+  detail: VodDetail | null
+  /** 同名的其它站点版本，用于换片源 */
+  others: Vod[]
+  /** 这个站点的接口地址，播放页拿它拼 Referer */
+  siteApi?: string
+  error?: string
+}
+
+/** 更新检查结果 */
+export interface UpdateInfo {
+  ok: boolean
+  current: string
+  latest?: string
+  hasUpdate?: boolean
+  notes?: string
+  publishedAt?: string
+  size?: number
+  assetName?: string
+  assetUrl?: string
+  error?: string
+}
+
+/** 下载进度 */
+export interface UpdateProgress {
+  downloaded: number
+  total: number
+  percent: number
+}
+
+export const IPC = {
+  info: 'app:info',
+  metaTouch: 'meta:touch',
+  metaHints: 'meta:hints',
+  metaWarm: 'meta:warm',
+  metaDetail: 'meta:detail',
+  metaComments: 'meta:comments',
+  metaRating: 'meta:rating',
+  ipFeed: 'ip:feed',
+  updateCheck: 'update:check',
+  updateDownload: 'update:download',
+  updateInstall: 'update:install',
+  updateProgress: 'update:progress',
+  settingsGet: 'settings:get',
+  settingsSet: 'settings:set',
+  subsList: 'subs:list',
+  subsAdd: 'subs:add',
+  subsRemove: 'subs:remove',
+  subsToggle: 'subs:toggle',
+  subsSync: 'subs:sync',
+  subsSyncAll: 'subs:sync-all',
+  home: 'home:load',
+  homeCached: 'home:cached',
+  categoryFeed: 'cat:feed',
+  search: 'search:query',
+  searchChunk: 'search:chunk',
+  detail: 'detail:get',
+  play: 'play:payload',
+  others: 'play:others',
+  danmaku: 'danmaku:get',
+  danmakuSearch: 'danmaku:search',
+  danmakuPick: 'danmaku:pick',
+  danmakuForget: 'danmaku:forget',
+  resolve: 'play:resolve',
+  historyList: 'library:history',
+  historyRecord: 'library:record',
+  historyRemove: 'library:history-remove',
+  historyClear: 'library:history-clear',
+  favList: 'library:favs',
+  favAdd: 'library:fav-add',
+  favRemove: 'library:fav-remove',
+  live: 'live:load',
+  liveRefresh: 'live:refresh',
+  winMin: 'win:min',
+  winMax: 'win:max',
+  winClose: 'win:close',
+  winState: 'win:state',
+  winStateChanged: 'win:state-changed',
+  winCloseRequest: 'win:close-request',
+  winCloseAnswer: 'win:close-answer',
+  /** 鼠标侧键：上侧键=后退，下侧键=前进 */
+  navMouse: 'nav:mouse',
+  winMini: 'win:mini',
+  winMiniChanged: 'win:mini-changed',
+  winPin: 'win:pin',
+  doubanLogin: 'douban:login',
+  doubanInterests: 'douban:interests',
+  openExternal: 'app:open-external'
+} as const

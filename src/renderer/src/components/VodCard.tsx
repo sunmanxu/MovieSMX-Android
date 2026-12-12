@@ -1,0 +1,24 @@
+import { Link } from 'react-router-dom'
+import type { Vod } from '@shared/types'
+import { Poster } from './Poster'
+
+export function VodCard({ vod }: { vod: Vod }): JSX.Element {
+  const to = `/detail/${encodeURIComponent(vod.siteId)}/${encodeURIComponent(vod.vodId)}`
+  // 顺带把这张卡的资料带到详情页，先铺版面再去补简介/选集
+  return (
+    <Link className="vod-card" to={to} state={vod} title={vod.name}>
+      <Poster
+        src={vod.pic}
+        name={vod.name}
+        year={vod.year}
+        sub={vod.sub}
+        siteId={vod.siteId}
+        vodId={vod.vodId}
+      />
+      <div className="vod-card-body">
+        <div className="vod-card-name">{vod.name}</div>
+        <div className="vod-card-sub">{vod.remarks || vod.year || vod.siteName}</div>
+      </div>
+    </Link>
+  )
+}

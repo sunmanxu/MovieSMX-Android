@@ -1,0 +1,612 @@
+/*
+ * 手机端专属覆盖（小米 15：1200×2670 物理 / dpr 520 → 视口约 369×822 CSS px，竖屏为主）。
+ *
+ * 桌面版 app.css 原样保留，这一层只处理三件事：
+ *   1. 触摸与安全区（edge-to-edge、刘海、手势条）
+ *   2. 布局形态（176px 侧栏 → 抽屉、顶栏压缩、海报墙列数、详情页竖排）
+ *   3. 播放页控制条在窄屏下的重排
+ */
+
+html,
+body {
+  height: 100%;
+  overflow: hidden;
+  overscroll-behavior: none;
+  -webkit-user-select: none;
+  user-select: none;
+  -webkit-tap-highlight-color: transparent;
+  touch-action: manipulation;
+}
+
+#root {
+  height: 100%;
+}
+
+/* 输入框仍然要能选中、能长按 */
+input,
+textarea {
+  -webkit-user-select: text;
+  user-select: text;
+}
+
+/*
+ * 系统栏安全区。
+ *
+ * targetSdk 35+ 强制 edge-to-edge，WebView 铺到屏幕最边上，状态栏 / 手势条会压在界面上。
+ * MainActivity 把真实 insets 换算成 CSS 像素写进这四个变量，这里留出对应空白。
+ */
+:root {
+  --inset-top: 0px;
+  --inset-bottom: 0px;
+  --inset-left: 0px;
+  --inset-right: 0px;
+  /* 手机顶栏 / 播放页顶栏高度，抽屉与页面共用 */
+  --phone-topbar: 52px;
+}
+
+/*
+ * 系统栏约定（沿用平板版，别改成给 .app 加 padding）：
+ * 原生侧系统栏透明、关掉对比度遮罩，WebView 铺满整屏；
+ * 背景一路铺到屏幕边，只在顶栏、抽屉、内容区这些容器内部留白。
+ */
+.app {
+  box-sizing: border-box;
+  height: 100dvh;
+}
+
+/* ---------------------------------------------------------------- 顶栏 */
+
+.topbar {
+  height: calc(var(--phone-topbar) + var(--inset-top));
+  flex: 0 0 calc(var(--phone-topbar) + var(--inset-top));
+  padding: var(--inset-top) 10px 0 6px;
+  gap: 6px;
+}
+
+.menu-btn {
+  width: 38px;
+  height: 38px;
+  flex: 0 0 38px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border: 0;
+  border-radius: 10px;
+  background: transparent;
+  color: var(--text-2);
+}
+
+.menu-btn:active {
+  background: rgba(255, 255, 255, 0.08);
+  color: var(--text);
+}
+
+/* 搜索框吃满中间剩下的宽度，别写死 min(420px, 36vw) */
+.search-box {
+  width: auto;
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+.search-box input {
+  height: 34px;
+  padding-right: 10px;
+  font-size: 13px;
+}
+
+/* 版本号、更新按钮的文字在 369px 宽里会竖排溢出，只留一个图标 */
+.ver-tag {
+  display: none;
+}
+
+.upd-btn {
+  width: 34px;
+  height: 34px;
+  flex: 0 0 34px;
+  padding: 0;
+  justify-content: center;
+  gap: 0;
+  font-size: 11px;
+}
+
+.upd-btn span {
+  display: none;
+}
+
+/* ---------------------------------------------------------------- 抽屉导航 */
+
+.drawer-scrim {
+  position: fixed;
+  inset: 0;
+  z-index: 88;
+  background: rgba(0, 0, 0, 0.52);
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 220ms var(--ease);
+}
+
+.drawer-scrim.is-open {
+  opacity: 1;
+  pointer-events: auto;
+}
+
+.sidebar {
+  position: fixed;
+  top: 0;
+  bottom: 0;
+  left: 0;
+  width: min(86vw, 340px);
+  z-index: 90;
+  padding: calc(10px + var(--inset-top)) 10px calc(10px + var(--inset-bottom));
+  border-right: 1px solid var(--line);
+  box-shadow: 18px 0 48px rgba(0, 0, 0, 0.6);
+  overflow-y: auto;
+  transform: translateX(-102%);
+  transition: transform 260ms var(--ease-out);
+  will-change: transform;
+}
+
+.sidebar.is-open {
+  transform: translateX(0);
+}
+
+.sidebar-brand {
+  padding: 2px 2px 14px;
+  gap: 10px;
+}
+
+.brand-name {
+  font-size: 17px;
+}
+
+.brand-sub {
+  font-size: 11.5px;
+}
+
+.drawer-close {
+  margin-left: auto;
+  width: 34px;
+  height: 34px;
+  flex: 0 0 34px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: transparent;
+  color: var(--text-3);
+}
+
+.drawer-close:active {
+  background: rgba(255, 255, 255, 0.08);
+  color: var(--text);
+}
+
+/* 抽屉里导航项大一点：拇指点的目标别小于 44dp */
+.sidebar-nav {
+  gap: 4px;
+}
+
+.nav-item {
+  height: 46px;
+  padding: 0 12px;
+  font-size: 14.5px;
+  border-radius: 11px;
+}
+
+.nav-item span:not(.nav-count) {
+  font-size: 14.5px;
+}
+
+.sidebar-foot {
+  font-size: 11px;
+}
+
+/* ---------------------------------------------------------------- 内容区 */
+
+.app-content {
+  padding-bottom: calc(8px + var(--inset-bottom));
+}
+
+.page {
+  padding: 14px 12px 34px;
+}
+
+.page-head {
+  margin-bottom: 14px;
+  gap: 10px;
+}
+
+.page-title {
+  font-size: 19px;
+}
+
+.page-sub {
+  font-size: 12px;
+}
+
+.section {
+  margin-bottom: 22px;
+}
+
+/* 海报墙：竖屏固定 3 列。auto-fill + 118~196px 在 369px 里只剩 1–2 列，卡片会变得巨大 */
+.home-grid,
+.poster-grid,
+.continue-grid {
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 14px 10px;
+}
+
+.result-name {
+  font-size: 12.5px;
+}
+
+.result-sub {
+  font-size: 11px;
+}
+
+/* 选集：一行 4 个，够点又不挤 */
+.episode-grid {
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 8px;
+}
+
+.episode {
+  height: 40px;
+  font-size: 12.5px;
+}
+
+.chip {
+  height: 32px;
+  font-size: 12.5px;
+}
+
+/* ---------------------------------------------------------------- 详情页 */
+
+.detail-page {
+  padding-top: 12px;
+}
+
+/* 平板是「海报左、文字右」的横排，手机竖排：海报居中一张小图，文字占满宽度 */
+.detail-hero {
+  flex-direction: column;
+  align-items: center;
+  gap: 14px;
+  margin-bottom: 22px;
+}
+
+.poster-detail {
+  width: 128px;
+  flex: 0 0 auto;
+  border-radius: 12px;
+  box-shadow: 0 14px 34px rgba(0, 0, 0, 0.5);
+}
+
+.detail-copy {
+  width: 100%;
+  min-width: 0;
+}
+
+.detail-title {
+  font-size: 19px;
+  line-height: 1.35;
+}
+
+.detail-en {
+  font-size: 12px;
+}
+
+.detail-desc {
+  font-size: 12.5px;
+  line-height: 1.6;
+}
+
+/* 主按钮独占一行，收藏 / 短评各占一半，别三个挤成一条 */
+.detail-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.detail-actions .btn-lg {
+  flex: 1 1 42%;
+  min-width: 0;
+  justify-content: center;
+  padding: 0 10px;
+  font-size: 13px;
+}
+
+.detail-actions .btn-lg.btn-primary {
+  flex: 1 1 100%;
+}
+
+.detail-actions .muted {
+  flex: 1 1 100%;
+}
+
+/* 演职员、短评这类横向长条允许换行 */
+.cat-bar,
+.chip-row,
+.cat-tools,
+.source-row,
+.rating-bar {
+  flex-wrap: wrap;
+}
+
+.cat-bar {
+  height: auto;
+  padding-top: 8px;
+  padding-bottom: 8px;
+  row-gap: 8px;
+}
+
+/* 直播页：左侧 208px 分组条竖屏放不下，改成上方可换行的分组胶囊 + 下面频道网格 */
+.live-layout {
+  flex-direction: column;
+  gap: 12px;
+}
+
+.live-groups {
+  width: 100%;
+  flex: none;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  padding: 10px;
+}
+
+.live-groups .live-search {
+  flex: 1 1 100%;
+  margin-bottom: 2px;
+}
+
+.live-group {
+  width: auto;
+  flex: 0 0 auto;
+  height: 36px;
+  padding: 0 12px;
+  gap: 6px;
+  border-radius: 10px;
+  font-size: 12.5px;
+}
+
+.live-count {
+  font-size: 10.5px;
+}
+
+.live-channels {
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+}
+
+/* ---------------------------------------------------------------- 设置页 */
+
+/* 订阅卡片：平板是一行三段（开关 / 名称+地址 / 按钮），手机上把按钮挪到第二行右对齐 */
+.sub-item {
+  flex-wrap: wrap;
+  align-items: flex-start;
+  gap: 8px 10px;
+  padding: 12px;
+}
+
+.sub-item > .switch {
+  margin-top: 1px;
+}
+
+.sub-main {
+  flex: 1 1 auto;
+}
+
+.sub-name {
+  font-size: 13px;
+}
+
+.sub-actions {
+  flex: 1 1 100%;
+  justify-content: flex-end;
+}
+
+/* 键盘快捷键在手机上没有对应硬件，整行隐藏 */
+.kv-keys {
+  display: none !important;
+}
+
+/* 开关类条目：文字在左、开关贴到最右。
+   .kv-value 本身是 flex:1 撑满剩余宽度，开关在里面默认左对齐，所以要把里面也靠右。 */
+.kv:not(.kv-col) .kv-value:has(> .switch) {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+}
+
+/* 空态文案：手机宽度窄容易折行，折完别让最后一个字单独一行 */
+.empty p {
+  text-wrap: balance;
+}
+
+
+/* ---------------------------------------------------------------- 播放页 */
+
+.player-page {
+  inset: var(--inset-top) var(--inset-right) var(--inset-bottom) var(--inset-left);
+}
+
+/* Artplayer 自身全屏（视频满屏）时同理 */
+.art-video-player.art-fullscreen,
+.art-video-player.art-fullscreen-web {
+  top: var(--inset-top) !important;
+  right: var(--inset-right) !important;
+  left: var(--inset-left) !important;
+  bottom: var(--inset-bottom) !important;
+  width: auto !important;
+  height: auto !important;
+}
+
+/*
+ * 播放页顶栏：右侧 150px 是给桌面窗口按钮留的，手机没有，收成 12px。
+ * 竖屏挖孔在顶部中间，至少留 18px，返回键不会被压住。
+ */
+.player-top {
+  height: calc(46px + max(var(--inset-top), 18px));
+  padding-top: max(var(--inset-top), 18px);
+  padding-right: 12px;
+  padding-left: 6px;
+}
+
+.player-title .pt-name {
+  font-size: 14px;
+}
+
+.player-title .pt-sub {
+  font-size: 11px;
+}
+
+/* 底部控制条：左右各留 10px（平板是 30px），按钮间距压到最小但不粘连 */
+.art-video-player .art-bottom {
+  position: relative;
+  padding: 0 10px calc(4px + var(--inset-bottom)) !important;
+}
+
+.art-video-player .art-controls {
+  height: 46px;
+}
+
+.art-video-player .art-controls .art-control {
+  padding: 0 1px;
+}
+
+.art-video-player .art-control-icon {
+  font-size: 18px;
+}
+
+.art-video-player .art-control .mx-ctl {
+  padding: 0 2px;
+  gap: 3px;
+}
+
+.art-video-player .art-control .mx-ctl-txt {
+  font-size: 12px;
+}
+
+/*
+ * 竖屏宽度不够摆下「图标 + 选集」两样：选集只留图标，文字进 tooltip。
+ * 体积按钮（音量）交给手机侧键，控制条上不占位。
+ */
+.art-video-player .art-control-mxEp .mx-ctl-txt {
+  display: none;
+}
+
+.art-video-player .art-control-volume {
+  display: none !important;
+}
+
+/*
+ * 弹幕统计「本集共有 N 条弹幕（来源为 …）」在 369px 里跟按钮抢宽度，
+ * 挪到进度条上方单独一行，右对齐，单行省略。点它仍然打开弹幕设置。
+ */
+.art-video-player .art-controls .art-control-mxDmInfo {
+  position: absolute !important;
+  right: 10px;
+  bottom: calc(100% + 3px);
+  padding: 0 !important;
+  pointer-events: auto;
+}
+
+.art-video-player .art-control .mx-dm-info {
+  max-width: calc(100vw - 40px);
+  font-size: 10.5px;
+}
+
+.art-video-player.art-mobile {
+  --art-progress-height: 4px;
+  --art-indicator-size: 13px;
+}
+
+/* ------------------------------------------------------------ 播放页动效 */
+
+/* 收起时只走位移 + 淡出，不带 scale，否则收的瞬间会「放大一下」 */
+.art-video-player .art-bottom .art-controls,
+.art-video-player .art-bottom .art-progress {
+  transform: translateY(0) !important;
+  transition: transform 240ms var(--ease) !important;
+  will-change: transform;
+}
+
+body.mx-idle .art-video-player .art-bottom .art-controls,
+body.mx-idle .art-video-player .art-bottom .art-progress {
+  transform: translateY(64px) !important;
+}
+
+.art-video-player .art-bottom {
+  transition: opacity 240ms var(--ease) !important;
+}
+
+.player-top {
+  transform: translateY(0);
+  transition: opacity 220ms var(--ease), transform 240ms var(--ease);
+  will-change: transform, opacity;
+}
+
+body.mx-idle .player-top {
+  opacity: 0;
+  transform: translateY(-100%);
+  pointer-events: none;
+}
+
+/* 点画面时正中那个播放/暂停大图标只留淡入淡出，不要缩放 */
+.art-video-player .art-mask .art-state,
+.art-video-player.art-mask-show .art-state {
+  transform: none;
+  transition: opacity var(--art-transition-duration) ease;
+}
+
+/* ------------------------------------------------------------ 桌面遗留 */
+
+/* 桌面版的窗口按钮、键盘提示在手机上都不需要 */
+.win-bar,
+.win-btn,
+.ver-ok,
+.ver-new,
+.search-kbd {
+  display: none !important;
+}
+
+/* 更新按钮（图标态）：只留颜色区分状态，无边框无底色 */
+.upd-btn {
+  border: 0 !important;
+  background: none !important;
+  opacity: 0.5;
+  transition: opacity 160ms var(--ease);
+}
+
+.upd-btn.is-new {
+  color: #f5a524;
+  opacity: 0.72;
+}
+
+.upd-btn.is-latest {
+  color: #4ade80;
+  opacity: 0.5;
+}
+
+/* ------------------------------------------------------------ 触控反馈 */
+
+@media (hover: none) {
+  button:active,
+  .vod-card:active,
+  .poster:active {
+    transform: scale(0.97);
+    transition: transform 0.08s ease;
+  }
+
+  /* 播放页按钮不吃按压缩放：双击画面时看着像整排按钮在缩 */
+  .player-page button:active,
+  .art-video-player .art-controls .art-control .art-icon:active,
+  .art-video-player .art-controls .art-control:active .mx-ctl {
+    transform: none !important;
+  }
+
+  /* 弹幕设置齿轮按下转 90°，松手转回来 */
+  .art-video-player .art-control:active .mx-dm-ic.gear .mx-dm-flag {
+    transform: rotate(90deg);
+  }
+}

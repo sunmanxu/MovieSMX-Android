@@ -1,0 +1,325 @@
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import type { CatKey, RatingHint, SiteCatKey, Vod } from '@shared/types'
+import { VodCard } from '@/components/VodCard'
+import { Icon } from '@/components/Icon'
+import { primeRatings, useStore } from '@/store'
+import { metaKeyOf } from '@/lib/rating'
+import { IpCategory } from './IpCategory'
+
+const CHIPS: { key: CatKey; label: string }[] = [
+  { key: 'movie', label: '电影' },
+  { key: 'tv', label: '剧集' },
+  { key: 'show', label: '综艺' },
+  { key: 'anime', label: '动漫' },
+  { key: 'doc', label: '纪录片' },
+  { key: 'marvel', label: '漫威' },
+  { key: 'dc', label: 'DC' }
+]
+
+/** 漫威 / DC 走本地规则表的片池，不走站点分类接口 */
+const IP_KEYS = new Set<CatKey>(['marvel', 'dc'])
+const isIp = (k: CatKey): k is 'marvel' | 'dc' => IP_KEYS.has(k)
+
+type SortKey = 'default' | 'rating' | 'yearNew' | 'yearOld'
+
+const SORTS: { key: SortKey; label: string; tip: string }[] = [
+  { key: 'default', label: '默认', tip: '按片源原本的顺序' },
+  { key: 'rating', label: '评分', tip: '豆瓣分优先，没有豆瓣就看烂番茄，评分高的在前' },
+  { key: 'yearNew', label: '新→旧', tip: '年份新的在前' },
+  { key: 'yearOld', label: '旧→新', tip: '年份老的在前' }
+]
+
+const LAST_KEY = 'moviesmx.cat'
+const SORT_KEY = 'moviesmx.catsort'
+
+/**
+ * 五个分类的首屏常驻内存：软件一开就按顺序摸一遍，
+ * 之后切分类直接出图，不用先看一屏骨架再等 IPC。
+ */
+const FEED_CACHE = new Map<CatKey, { items: Vod[]; hasMore: boolean; at: number }>()
+const FEED_TTL = 10 * 60_000
+const WARM_KEYS: CatKey[] = ['movie', 'tv', 'show', 'anime', 'doc']
+
+let warmStarted = false
+
+/** 启动预热：错开一点慢慢取，别把采集站和封面一起打满 */
+export function warmCategoryFeeds(): void {
+  if (warmStarted) return
+  warmStarted = true
+  WARM_KEYS.forEach((key, i) => {
+    window.setTimeout(() => {
+      const hit = FEED_CACHE.get(key)
+      if (hit && Date.now() - hit.at < FEED_TTL) return
+      void window.api
+        .categoryFeed(key as SiteCatKey, 0)
+        .then((res) => {
+          if (!res.items.length) return
+          FEED_CACHE.set(key, { items: res.items, hasMore: res.hasMore, at: Date.now() })
+          void primeRatings(
+            res.items.map((v) => ({ name: v.name, year: v.year ?? '', sub: v.sub ?? '' }))
+          )
+        })
+        .catch(() => {
+          /* 预热失败无所谓，切过去的时候还会再拉一次 */
+        })
+    }, 1400 + i * 900)
+  })
+}
+
+/** 年份取片名后面的四位，取不到当 0 处理 */
+function yearOf(v: Vod): number {
+  const hit = /(\d{4})/.exec(String(v.year ?? ''))
+  return hit ? Number(hit[1]) : 0
+}
+
+/**
+ * 排序只认豆瓣和烂番茄：豆瓣分优先，没有就按 10 分制折算烂番茄。
+ * 片源自带的 score 不参与——各站打分口径混乱，会把莫名其妙的片顶到前排。
+ */
+function scoreOf(v: Vod, ratings: Record<string, RatingHint>): number {
+  const h = ratings[metaKeyOf(v.name, v.year ?? '')]
+  if (!h) return -1
+  if (typeof h.douban === 'number') return h.douban
+  if (typeof h.tomato === 'number') return h.tomato / 10
+  return -1
+}
+
+export function Categories(): JSX.Element {
+  const [cat, setCat] = useState<CatKey>(() => {
+    const saved = localStorage.getItem(LAST_KEY)
+    return (CHIPS.find((c) => c.key === saved)?.key ?? 'movie') as CatKey
+  })
+  const [sort, setSort] = useState<SortKey>(() => {
+    const saved = localStorage.getItem(SORT_KEY)
+    return (SORTS.find((s) => s.key === saved)?.key ?? 'default') as SortKey
+  })
+  const [items, setItems] = useState<Vod[]>([])
+  const [loading, setLoading] = useState(false)
+  const [hasMore, setHasMore] = useState(true)
+  const [err, setErr] = useState('')
+  const ratings = useStore((s) => s.ratings)
+
+  /**
+   * 漫威 / DC 两块常驻：切换只切可见性，不卸组件。
+   * 一卸一挂封面就得从磁盘重读一遍，中间会闪一整屏灰块，看着像作品丢了。
+   * 第一次进到这两类里才挂，挂上就不拆了。
+   */
+  const [ipOn, setIpOn] = useState(false)
+  useEffect(() => {
+    if (isIp(cat)) setIpOn(true)
+  }, [cat])
+
+  const pageRef = useRef(0)
+  const seqRef = useRef(0)
+  const busyRef = useRef(false)
+  const hasMoreRef = useRef(true)
+  const catRef = useRef<CatKey>(cat)
+  const sentinel = useRef<HTMLDivElement>(null)
+
+  const load = useCallback(async (target: CatKey, next: number, reset: boolean): Promise<void> => {
+    if (isIp(target)) return
+    const siteCat = target as SiteCatKey
+    // 换分类时新请求直接顶掉旧的；同分类滚动时不允许并发
+    if (!reset && busyRef.current) return
+    if (!reset && !hasMoreRef.current) return
+    // 首屏有内存缓存：先把图铺上，再静默刷新第一页
+    if (reset) {
+      const hit = FEED_CACHE.get(target)
+      if (hit && Date.now() - hit.at < FEED_TTL && hit.items.length) {
+        setItems(hit.items)
+        hasMoreRef.current = hit.hasMore
+        setHasMore(hit.hasMore)
+        pageRef.current = 0
+      }
+    }
+    const seq = ++seqRef.current
+    busyRef.current = true
+    setLoading(true)
+    setErr('')
+    try {
+      const res = await window.api.categoryFeed(siteCat, next)
+      if (seq !== seqRef.current) return
+      if (reset && res.items.length) {
+        FEED_CACHE.set(target, { items: res.items, hasMore: res.hasMore, at: Date.now() })
+      }
+      setItems((prev) => {
+        if (reset) return res.items
+        const seen = new Set(prev.map((v) => `${v.siteId}-${v.vodId}`))
+        return [...prev, ...res.items.filter((v) => !seen.has(`${v.siteId}-${v.vodId}`))]
+      })
+      pageRef.current = next
+      hasMoreRef.current = res.hasMore
+      setHasMore(res.hasMore)
+      if (!res.items.length && reset) setErr('这个分类暂时没抓到片，换个分类试试')
+    } catch (e) {
+      if (seq !== seqRef.current) return
+      setErr(`加载失败：${(e as Error).message}`)
+    } finally {
+      if (seq === seqRef.current) {
+        busyRef.current = false
+        setLoading(false)
+      }
+    }
+  }, [])
+
+  // 换分类：有内存缓存就直接铺上（不闪骨架），没有才清空等新的一页
+  useEffect(() => {
+    catRef.current = cat
+    localStorage.setItem(LAST_KEY, cat)
+    hasMoreRef.current = true
+    pageRef.current = 0
+    const hit = FEED_CACHE.get(cat)
+    const fresh = hit && Date.now() - hit.at < FEED_TTL && hit.items.length > 0
+    setItems(fresh ? hit.items : [])
+    setHasMore(fresh ? hit.hasMore : true)
+    setErr('')
+    void load(cat, 0, true)
+  }, [cat, load])
+
+  // 片单到手先把已缓存的豆瓣/番茄角标一次点亮（只读内存，秒回）
+  useEffect(() => {
+    if (!items.length) return
+    void primeRatings(items.map((v) => ({ name: v.name, year: v.year ?? '', sub: v.sub ?? '' })))
+  }, [items])
+
+  /* 排序在本地做：评分陆续回来会自己往前挪，不用重新抓片单 */
+  const shown = useMemo(() => {
+    if (sort === 'default') return items
+    const arr = [...items]
+    if (sort === 'rating') {
+      arr.sort((a, b) => scoreOf(b, ratings) - scoreOf(a, ratings))
+    } else if (sort === 'yearNew') {
+      arr.sort((a, b) => yearOf(b) - yearOf(a))
+    } else {
+      // 年份不知道的沉到最后，别把它顶在第一排
+      arr.sort((a, b) => (yearOf(a) || 9999) - (yearOf(b) || 9999))
+    }
+    return arr
+  }, [items, sort, ratings])
+
+  /* 评分这一档里有多少已经查到分了，让「评分」排序的进度看得见 */
+  const ratedCount = useMemo(() => {
+    if (sort !== 'rating') return 0
+    return items.reduce((n, v) => n + (scoreOf(v, ratings) > 0 ? 1 : 0), 0)
+  }, [items, sort, ratings])
+
+  // 触底再拉一页
+  useEffect(() => {
+    if (isIp(cat)) return
+    const el = sentinel.current
+    if (!el) return
+    const root = document.querySelector('.app-content')
+    const io = new IntersectionObserver(
+      (entries) => {
+        if (entries.some((e) => e.isIntersecting) && !busyRef.current && hasMoreRef.current) {
+          void load(catRef.current, pageRef.current + 1, false)
+        }
+      },
+      { root, rootMargin: '600px 0px' }
+    )
+    io.observe(el)
+    return () => io.disconnect()
+  }, [load])
+
+  return (
+    <div className="page">
+      <div className="cat-bar">
+        <div className="chip-row" role="tablist" aria-label="片源分类">
+          {CHIPS.map((c) => (
+            <button
+              key={c.key}
+              type="button"
+              role="tab"
+              aria-selected={cat === c.key}
+              className={`chip${cat === c.key ? ' active' : ''}`}
+              onClick={() => {
+                if (c.key !== cat) setCat(c.key)
+              }}
+            >
+              {c.label}
+            </button>
+          ))}
+        </div>
+        <div className="cat-tools">
+          {isIp(cat) ? null : (
+            <>
+              <span className="cat-sort-label">排序</span>
+              <div className="seg seg-sm" role="group" aria-label="排序方式">
+                {SORTS.map((s) => (
+                  <button
+                    key={s.key}
+                    type="button"
+                    title={s.tip}
+                    className={sort === s.key ? 'on' : ''}
+                    onClick={() => {
+                      setSort(s.key)
+                      localStorage.setItem(SORT_KEY, s.key)
+                    }}
+                  >
+                    {s.label}
+                  </button>
+                ))}
+              </div>
+              {items.length ? (
+                <span className="cat-count">
+                  {sort === 'rating' ? `${items.length} 部 · 已评分 ${ratedCount}` : `${items.length} 部`}
+                </span>
+              ) : null}
+            </>
+          )}
+        </div>
+      </div>
+
+      {ipOn ? (
+        <div className="ip-panes">
+          {(['marvel', 'dc'] as const).map((k) => (
+            <div key={k} className={`ip-pane${cat === k ? '' : ' off'}`} aria-hidden={cat !== k}>
+              <IpCategory owner={k} />
+            </div>
+          ))}
+        </div>
+      ) : null}
+
+      {!isIp(cat) && items.length ? (
+        <div className="home-grid cat-grid">
+          {shown.map((vod) => (
+            <VodCard key={`${vod.siteId}-${vod.vodId}`} vod={vod} />
+          ))}
+        </div>
+      ) : null}
+
+      {!isIp(cat) && !items.length && loading ? (
+        <div className="home-grid cat-grid">
+          {Array.from({ length: 12 }, (_, i) => (
+            <div className="vod-card" key={i}>
+              <span className="skeleton sk-poster" />
+              <div className="vod-card-body">
+                <span className="skeleton sk-line" />
+              </div>
+            </div>
+          ))}
+        </div>
+      ) : null}
+
+      {!isIp(cat) && err ? (
+        <div className="cat-empty">
+          <Icon name="folder" size={24} />
+          <p>{err}</p>
+          <button type="button" className="btn btn-sm" onClick={() => void load(cat, 0, true)}>
+            <Icon name="refresh" size={13} /> 重试
+          </button>
+        </div>
+      ) : null}
+
+      {isIp(cat) ? null : (
+        <>
+          <div className="cat-foot">
+            {loading && items.length ? <span className="spin" /> : null}
+            {!loading && items.length && !hasMore ? <span>到底了</span> : null}
+          </div>
+          <div ref={sentinel} style={{ height: 1 }} />
+        </>
+      )}
+    </div>
+  )
+}

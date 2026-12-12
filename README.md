@@ -1,0 +1,214 @@
+# MovieSMX 安卓手机版
+
+MovieSMX 影视的安卓手机端，基于桌面版（Electron + React + TypeScript）改造，
+用 Capacitor 8 打包成原生 App。目标是一台竖屏手机上的沉浸式播放器：海报墙、聚合搜索、
+多片源自动换源、HLS 播放、弹幕。
+
+从平板版 `smx-hall-mobile`（`MovieSMX-Android-HD` 仓库）fork 出来：数据层、弹幕链路、
+系统栏处理整套复用，**只重做布局层**。两个工程包名不同，可以同时装在一台机器上。
+
+| 工程 | 包名 | 仓库 |
+| --- | --- | --- |
+| 平板版 | `cn.sunmanxu.moviesmx.tablet` | `MovieSMX-Android-HD` |
+| 手机版（本仓库） | `cn.sunmanxu.moviesmx.phone` | `MovieSMX-Android` |
+
+## 和桌面版的关系
+
+| 层 | 做法 |
+| --- | --- |
+| 渲染层 `src/renderer` | 原样复用桌面版的 React 页面，只补触摸/尺寸适配（`styles/phone.css`） |
+| 契约层 | 沿用桌面版 `window.api` 的形状，页面代码基本不用改 |
+| 数据层 `src/native` | 重写：网络走 CapacitorHttp（原生 OkHttp，绕开 WebView 的 CORS 和防盗链），存储走 Filesystem 私有目录 |
+| 桌面专属能力 | 窗口控制、应用内更新、本地文件订阅等已移除或降级 |
+
+## 环境
+
+- Node 20+、JDK 21、Android SDK（compileSdk 36、minSdk 24）
+- 手机开启「USB 调试」**和「USB 安装」**（HyperOS：开发者选项 → USB 安装，默认是关的，
+  不开会报 `INSTALL_FAILED_USER_RESTRICTED: Install canceled by user`）
+
+路径按本机习惯写在环境变量里即可：
+
+```powershell
+$env:ANDROID_HOME = "E:\AI相关\工具\android-sdk"
+$env:JAVA_HOME    = "E:\AI相关\工具\jdk-21"
+$env:Path         = "$env:JAVA_HOME\bin;$env:ANDROID_HOME\platform-tools;$env:Path"
+```
+
+## 构建与安装
+
+一条命令搞定（构建 → 同步 → 装到手机 → 冷启动）：
+
+```powershell
+.\scripts\install-debug.ps1
+```
+
+脚本会一边装一边轮询界面，HyperOS 弹出 `USB 安装提示` 时自动点「继续安装」——
+不点掉就是 `INSTALL_FAILED_USER_RESTRICTED`。手动等价步骤：
+
+```powershell
+npm install
+npx vite build                 # 产物在 www/
+npx cap sync android           # 同步到 android/app/src/main/assets/public
+cd android
+.\gradlew.bat assembleDebug    # 产物 android/app/build/outputs/apk/debug/app-debug.apk
+adb install -r app\build\outputs\apk\debug\app-debug.apk
+adb shell pm clear cn.sunmanxu.moviesmx.phone   # 界面没更新时清一次 WebView 缓存
+```
+
+包名 `cn.sunmanxu.moviesmx.phone`，应用名「MovieSMX 手机版」。
+
+> `scripts\install-debug.ps1 -SkipBuild` 只装现成 APK，**不会**重跑 `vite build` / `cap sync`：
+> 改了前端又想看到效果，别带这个参数，否则装上去的还是旧界面。
+
+## WebView 远程调试
+
+```powershell
+$appPid = (adb shell "pidof cn.sunmanxu.moviesmx.phone").Trim()
+adb forward tcp:9333 localabstract:webview_devtools_remote_$appPid
+(Invoke-WebRequest "http://127.0.0.1:9333/json").Content   # 取 webSocketDebuggerUrl
+```
+
+端口用 **9333**（9222 被桌面版 Electron 占着）。每次重启应用 forward 都会失效，必须重做。
+
+## 系统栏与横竖屏
+
+约定：**系统状态栏 / 任务栏透明沉浸覆盖在内容上，背景一路铺到屏幕最边上，只在可交互容器内部留白**
+（参照 MusicSMX 安卓版，以后所有安卓项目都按这套来）。这样不会出现一条纯色的白条 / 灰条。
+
+具体做法（`MainActivity.java`）：
+
+1. **真 edge-to-edge**：`setDecorFitsSystemWindows(false)`，状态栏和导航栏都设 `TRANSPARENT`，
+   并关掉系统的对比度遮罩（`setNavigationBarContrastEnforced(false)`、`setNavigationBarDividerColor(TRANSPARENT)`）——
+   那条灰带就是这层系统遮罩垫出来的；DecorView 和 WebView 背景也设透明，露出网页自己的底色。
+2. **让位交给网页**：DecorView 的 padding 清零（原生加 padding 就是色条的来源），
+   只把真实 insets 换算成 CSS 变量 `--inset-top / -bottom / -left / -right` 推给渲染层。
+3. **CSS 只在容器内部留白**：`.app` 不加 padding（背景铺满），insets 加在
+   `.topbar`（高度 + padding-top）、`.sidebar`（上下 padding）、`.app-content`（padding-bottom）上。
+4. **播放页收起系统栏**：`Player` 页挂载时调 `Shell.setImmersive(true)`，
+   原生 `hide(systemBars())` + `BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE`，离开时 `show()` 恢复。
+   收起后 insets 归零，播放页自然全屏；顶栏保留 `max(--inset-top, 18px)` 避开竖屏摄像头挖孔。
+
+> 手机版补的一个坑：`systemBars()` 收起后会归零，但 `displayCutout()` 不会——
+> 挖孔那条约 43px 的停靠区会一直算进 `--inset-top`，表现就是播放页顶部永远有一条黑边、画面顶不到最上沿。
+> `MainActivity` 现在记一个 `immersive` 状态，沉浸时四个 inset 一律按 0 推。
+
+方向**跟随系统不干预**（`android:screenOrientation="fullUser"`），竖屏为主：导航是左上角抽屉，
+海报墙 3 列，详情页海报居中、文字在下，播放页控制条按 369px 宽重排。
+
+## 版本检查与发版
+
+顶栏版本号左边固定显示更新状态，**每次启动自动查**（`src/native/update.ts`）：
+
+- 有更新 → 橙色「有更新版本」，点一下去 GitHub Release 页
+- 已最新 → 绿色「已最新版本」
+- 查不到（断网）→ 灰色「检查更新」，点一下重试
+
+数据源是公开仓库的 GitHub API（不用 token、不限速到 60 次/小时）：
+优先取最新 Release 的 tag，没有 Release 就退回最新 tag，跟本地 `APP_VERSION` 做语义版本比较。
+
+发版步骤（三处版本号必须一致）：
+
+1. 改 `src/native/version.ts` 的 `APP_VERSION`、`package.json`、`android/app/build.gradle`（`versionName`）
+2. `git tag vX.Y.Z` 并推送
+3. GitHub 建 Release，正文写本版改动，附件传 APK（`MovieSMX-Android-vX.Y.Z.apk`）
+4. 装老版本的手机下次打开就会显示橙色「有更新版本」
+
+## 片源可达性
+
+采集站背后的播放 CDN 会按出口 IP / 区域限制，同一个站不同片子可能挂在不同域名上。
+所以播放前会实测一次播放列表（`src/native/mediaCheck.ts`），
+播放不了就并发挑一个能播的源（`src/native/pickSource.ts`），而不是让用户对着黑屏等。
+
+`src/native/siteRank.ts` 记录了一轮实测结论，只用来排先后顺序，不做过滤。
+
+## 漫威 / DC 分类（片池与封面）
+
+漫威、DC 这两个分类不是固定作品表，而是按作品名去各采集站扫片子（`src/native/ipfeed.ts`，
+移植自桌面版同名文件，逻辑保持一致：12 小时缓存、每次扫 4 站、每站取前 6 条、
+按站权重排先后、站点拉黑、去重后按系列名归类）。所以新增片子不用改代码，扫到就出现。
+
+封面走「内置封面池」：`src/renderer/public/ipcovers/` 里放着缓存过的海报，
+`manifest.json` 记 `sha1(原图 URL) → 扩展名`。运行时算出 pa 图 URL 的 sha1 去查表，
+命中就直接用本地文件，不走网络、也不受图站挂掉影响。没命中的才回落到线上图，
+线上也没图时由 `lib/picFix.ts` 去别站捞一张，最后都没有才显示首字占位。
+
+要补封面：把图按 `sha1(URL)` 命名丢进 `public/ipcovers/`，重跑一次 manifest 生成即可。
+
+## 播放器控制条与桌面版对齐
+
+控制条右下角只有两个弹幕按钮，跟桌面版同一套画法：都是「弹」字，靠右下角一枚小圆徽章区分身份。
+
+- 开关（蓝渐变圆 `#5FA0FF→#3B82F6` + 白色对勾）：开启才挂徽章；关掉时**整个徽章不渲染**，只把按钮整体压到 42% 不透明度，仍然点得动，不出现灰勾或斜杠。
+- 设置（`#3A4150` 圆底 + `#EEF3FB` 实心齿轮）：徽章 13.5px，压在字右下角 `right -4 / bottom -3`，外面一圈 1.5px `rgba(12,13,16,0.85)` 描边不能省，否则深色画面上会糊成一坨。齿轮按下转 90°，320ms。
+- 桌面版原来第三个「搜弹幕」按钮不单独占位，功能并进设置面板「播放」标签底部的「片名对不上？手动搜一次弹幕」，点开是独立小面板，改片名重搜一次。
+- 两个弹幕按钮左边还有一行小字：`本集共有 1284 条弹幕（来源为 B站）`。字号 11.5px、不透明度 0.66，没有底色边框；点它等于打开弹幕设置。取不到时显示具体原因（弹幕库里没这部 / 连不上弹幕服务），弹幕开关关掉时降到 0.36 提示"现在没在飘"。
+
+收起动效：顶部标题栏向上滑出画面、底部控制条向下滑出画面，位移和淡出同一条曲线（240ms，只有 `translateY`，不带任何缩放）。Artplayer 原生是「控件自己下移 49.5px + 整层淡出」两段各走各的计时，收的瞬间会看着抽一下，所以平板这边把两段接管成一条，靠 `body.mx-idle` 统一控制。
+
+控制条里手机只有 369px 宽，按钮顺序是：上一集 / 暂停 / 下一集 / 时间 / 弹幕统计 / 弹✓ / 弹设 / 设置 / 选集。
+音量条和「选集」的文字标签在手机上隐藏（选集只留图标）；弹幕统计那行字绝对定位到进度条上方右侧，
+不再挤进按钮行。选集抽屉和弹幕设置面板互斥——开一个自动收另一个，否则两块浮层在手机上会互相盖住。
+
+### 手机上删掉的按钮和布局
+
+- **小窗**：Electron 的窗口缩小置顶，安卓没有对应动作，连挂载一起删了。
+- **全屏**：WebView 的 `requestFullscreen` 不生效，播放页本来就铺满整屏；`fullscreen: false` 关掉之后，Artplayer 双击画面也不会再切全屏（它原本双击就是切全屏，一进全屏控制条图标会按 `--art-control-icon-scale: 1.3` 整体变大，看着像「按钮缩放」，这是之前那个现象的根因）。
+- 左右两组按钮默认带 `-10px` 负 margin 让 hover 底色贴边，会把第一个/最后一个按钮顶出屏幕，这里归零，控制条左右各留 10~12px。
+- 进度条轨道 4px、端点半圆；`.art-progress` 原来的 `overflow: hidden` 会把播放位置的指示点裁成一条，改成 `overflow: visible`。
+- 按压缩放全部去掉（含 Artplayer 图标自带的 `scale(.8)`）：手机上点一下按钮整排缩一下，观感很差。
+
+### 手机布局怎么落的（`styles/phone.css`）
+
+| 位置 | 手机做法 |
+| --- | --- |
+| 顶栏 | 高 52px + `--inset-top`；左侧汉堡按钮开抽屉，搜索框吃剩余宽度，更新检查收成 34px 图标态 |
+| 导航 | 整页抽屉：宽 `min(86vw, 340px)`，遮罩点击关闭、右上角 ×、选中后自动收起；完整文字，不退化成图标条 |
+| 海报墙 | `repeat(3, minmax(0,1fr))`，手机竖屏只放得下 3 列 |
+| 分类 / 排序 | 胶囊换行，不再横向滚动藏内容 |
+| 详情页 | 海报 128px 居中、文字在下竖排；主按钮整行、次按钮各 42% |
+| 直播页 | 分组胶囊换行，频道 2 列 |
+| 设置页 | 订阅条目换行，按钮落到第二行右对齐；键盘快捷键那行（`.kv-keys`）隐藏 |
+| 分页容器 | `.page` padding `14 / 12 / 34`，底部给手势条留位 |
+
+## 弹幕从哪来
+
+手机自己不跑弹幕服务（没有 Node 主进程），弹幕走家里 PC 上那套 danmu-api：
+
+1. PC 上的 MovieSMX 启动时会拉起 `resources/danmu/danmu-api/danmu_api/server.js`，监听 `127.0.0.1:9321`（只绑回环）。
+2. 为了让手机能取到，在 PC 上用 netsh 把局域网 9322 转到本机 9321：
+
+   ```bat
+   netsh interface portproxy add v4tov4 listenport=9322 listenaddress=0.0.0.0 connectport=9321 connectaddress=127.0.0.1
+   ```
+
+   同时放行入站 9322（防火墙 `MovieSMX 弹幕服务（任意网络 9322）`）。
+3. 手机侧 `src/native/danmaku.ts` 直接 `fetch http://<PC-IP>:9322/api/v2/...`，逻辑和桌面版 `src/main/danmaku.ts` 一致（自动匹配、同名条目并查、手动指定记在 localStorage）；
+4. 地址在「设置 → 弹幕服务」里改，默认 `http://192.168.31.144:9322`；路由器重新分配 IP 之后在这儿改一下就行，旁边有「测试」按钮直接试连通。
+
+> **别动 danmu-api 的监听地址**（`server-listen-util.js` 里的 `127.0.0.1`）：MovieSMX 桌面版启动时会把它还原回去，
+> 改了也白改。让它继续绑回环、由 PC 侧 portproxy 对外，平板版就是在这上面绕过弯路的。
+
+### 弹幕太少时跨站补齐
+
+danmu-api 搜一集的时候会同时给出 B站 / 爱奇艺 / 腾讯 / 360 / 人人 / aiyifan / animeko / 弹弹play 等站的同名条目。手机这边的取数规则：
+
+- **先等第一个有内容的源**，够 500 条就直接用（热门片这一步就结束了，不用陪慢站等）。
+- 不到 500 条就把其它站的**同一季同一集**都拉过来，按时间轴合并去重（0.5 秒 + 文字相同算同一条），弹幕才不至于冷清。
+- 只收「同一季」：季号不同直接排除，季号相同再比剧名主干（容一个字的译名差，比如「哥谭镇 第一季」能并进「哥谭 第一季」，「哥谭 第二季」「哥谭骑士」不会串进来）。
+- 控制条那行字会写清来源：单源是「（来源为 B站）」，合并了多站就是「（来源为 B站 + 爱奇艺 等 4 个站）」。
+- 首次请求要走上游，冷门集可能要几秒；danmu-api 有 12 小时缓存，同一集再看基本是秒开。
+
+弹幕必须和 PC 在同一个 Wi-Fi 下、PC 开着 MovieSMX 才有；PC 没开机时播放页那行字会写"连不上弹幕服务"。
+
+## 当前进度（v0.1.0）
+
+已完成：首页海报墙、分类、详情页、聚合搜索、多片源列表、播放页、HLS 播放、
+自动换源、继续观看、收藏、设置里的订阅管理、启动自动检查新版本、
+漫威 / DC 分类与内置封面池、播放器控制条与桌面版对齐、弹幕接入（含控制条统计与手动搜弹幕）。
+
+手机端布局已重做并装机验证：抽屉导航、3 列海报墙、详情页竖排、播放页控制条重排、
+沉浸全屏修黑边、设置 / 直播 / 继续观看 / 收藏 / 豆瓣 / 选集抽屉 / 弹幕设置面板逐页核对。
+
+未做：豆瓣登录与评分同步、电视直播真正点开播放的回归、搜索页真机键盘输入流程、
+横屏下的控制条核对、屏幕常亮、返回键逐层退。

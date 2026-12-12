@@ -1,0 +1,16 @@
+{
+  "appId": "cn.sunmanxu.moviesmx.phone",
+  "appName": "MovieSMX 手机版",
+  "webDir": "www",
+  "server": {
+    "androidScheme": "http",
+    "cleartext": true
+  },
+  "android": {
+    "allowMixedContent": true,
+    "webContentsDebuggingEnabled": true,
+    "useLegacyBridge": false
+  },
+  "plugins": { "Nodejs": { "nodeDir": "nodejs", "startMode": "auto" } }
+}
+
