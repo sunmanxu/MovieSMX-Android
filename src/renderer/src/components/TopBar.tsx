@@ -14,8 +14,6 @@ export function TopBar({ onMenu }: { onMenu: () => void }): JSX.Element {
   const [upd, setUpd] = useState<'idle' | 'checking' | 'new' | 'latest' | 'fail'>('idle')
   const [latest, setLatest] = useState('')
   const inputRef = useRef<HTMLInputElement>(null)
-  /** 平板端：状态直接挂在按钮上，点「有更新版本」去 GitHub Release */
-  const isAndroid = info?.platform === 'android'
 
   const check = useCallback(() => {
     setUpd('checking')
@@ -64,19 +62,9 @@ export function TopBar({ onMenu }: { onMenu: () => void }): JSX.Element {
     navigate(`/search?wd=${encodeURIComponent(q)}`)
   }
 
-  const updLabel = isAndroid
-    ? upd === 'checking'
-      ? '检查中…'
-      : upd === 'new'
-        ? '有更新版本'
-        : upd === 'latest'
-          ? '已最新版本'
-          : '检查更新'
-    : upd === 'checking'
-      ? '检查中…'
-      : upd === 'new'
-        ? '有新版本'
-        : '检查更新'
+  /** 搜索框右端那颗小胶囊里的状态字：短，别把搜索框挤没 */
+  const updLabel =
+    upd === 'checking' ? '检查中' : upd === 'new' ? '有更新' : upd === 'latest' ? '已为最新' : '检查更新'
 
   /**
    * 安卓：按钮只负责打开更新弹窗（App 内下载 + 装包，不跳站外）；
@@ -113,34 +101,23 @@ export function TopBar({ onMenu }: { onMenu: () => void }): JSX.Element {
         <span className="search-kbd">/</span>
       </div>
 
-      <div className="topbar-spacer" />
-
       <button
         type="button"
-        className={`upd-btn${upd === 'new' ? ' is-new' : ''}${upd === 'latest' ? ' is-latest' : ''}`}
+        className={`upd-chip${upd === 'new' ? ' is-new' : ''}${upd === 'latest' ? ' is-latest' : ''}${
+          upd === 'fail' ? ' is-fail' : ''
+        }`}
         title={
           upd === 'new'
-            ? `发现新版本${latest ? ` v${latest}` : ''}，点开去 GitHub 下载`
+            ? `发现新版本${latest ? ` v${latest}` : ''}，点开在 App 内下载安装`
             : upd === 'latest'
               ? `已经是最新版本${info?.version ? ` v${info.version}` : ''}`
               : '检查更新（从 GitHub 查最新版本）'
         }
         onClick={onUpdClick}
       >
-        <Icon name="download" size={13} />
-        <span>{updLabel}</span>
+        <span className="upd-ver">v{info?.version ?? '1.0.0'}</span>
+        <span className="upd-state">{updLabel}</span>
       </button>
-
-      <span className="ver-tag">v{info?.version ?? '0.1.0'}</span>
-      {!isAndroid && upd === 'latest' ? (
-        <span className="ver-ok" title="已经是最新版本">
-          <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.6" strokeLinecap="round" strokeLinejoin="round" aria-hidden>
-            <path d="m5 12.5 4.5 4.5L19 7" />
-          </svg>
-          已是最新
-        </span>
-      ) : null}
-      {!isAndroid && upd === 'new' && latest ? <span className="ver-new">→ v{latest}</span> : null}
 
       {updOpen ? (
         <UpdateDialog
