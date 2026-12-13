@@ -607,10 +607,18 @@ textarea {
 
 .cat-bar {
   height: auto;
+  margin-top: 0;
   margin-bottom: 10px;
-  padding-top: 6px;
+  padding-top: 0;
   padding-bottom: 6px;
   row-gap: 6px;
+  /* 顶栏那条分隔线已经去掉，这里也不用再自己画一条，免得看着像双层条 */
+  box-shadow: none;
+}
+
+/* 顶栏与分类条之间不再留分隔线：贴成一体，上滑吸顶时也不会有一条窄带收缩 */
+.topbar {
+  border-bottom: 0;
 }
 
 /* 分类胶囊压扁一档：两行从 ~92px 收到 ~68px，省出来的全是海报的位置 */
@@ -1227,7 +1235,7 @@ body.mx-idle .player-top {
   /* 分类 / 排序条：横屏高度是硬通货，胶囊压到 28px，行距收紧 */
   .cat-bar {
     margin: 0 -16px 10px;
-    padding: 6px 16px 8px;
+    padding: 2px 16px 8px;
     row-gap: 6px;
   }
 
@@ -1597,7 +1605,7 @@ body.mx-idle .player-top {
 
   .cat-bar {
     margin: 0 calc(-16px - var(--cut-right)) 10px calc(-16px - var(--cut-left));
-    padding: 6px calc(16px + var(--cut-right)) 8px calc(16px + var(--cut-left));
+    padding: 2px calc(16px + var(--cut-right)) 8px calc(16px + var(--cut-left));
   }
 
   .detail-page {
