@@ -64,6 +64,12 @@ public class MainActivity extends BridgeActivity {
 
         applyEdgeToEdge(web);
         applyInsetsBridge(web);
+        applyBarsForOrientation();
+        // 刚进后台/旋转时窗口还没 attach，hide() 会被系统忽略，隔几拍再压一次
+        final View rootDecor = getWindow().getDecorView();
+        rootDecor.postDelayed(this::applyBarsForOrientation, 300);
+        rootDecor.postDelayed(this::applyBarsForOrientation, 900);
+        rootDecor.postDelayed(this::applyBarsForOrientation, 1800);
 
         // 页面这时可能还没加载完，补推几次，最后几次落在页面就绪之后
         final View decor = getWindow().getDecorView();
@@ -227,6 +233,8 @@ public class MainActivity extends BridgeActivity {
                     // 恢复常驻时的图标明暗：深色底 → 浅色图标
                     c.setAppearanceLightStatusBars(false);
                     c.setAppearanceLightNavigationBars(false);
+                    // 横屏常态还要把状态栏再收回去，别被 show 顶出来
+                    applyBarsForOrientation();
                 }
             } catch (Throwable t) {
                 android.util.Log.w("MovieSMX", "setImmersive failed", t);
@@ -237,11 +245,42 @@ public class MainActivity extends BridgeActivity {
         });
     }
 
+    /**
+     * 横屏常态就把系统状态栏收起来：横屏高度本来就紧，状态栏那一行时间/电量
+     * 压在搜索栏上方只会白占高度。竖屏照旧常驻。播放页的沉浸态另有 setImmersive。
+     */
+    private void applyBarsForOrientation() {
+        try {
+            final boolean land =
+                    getResources().getConfiguration().orientation == Configuration.ORIENTATION_LANDSCAPE;
+            WindowInsetsControllerCompat c =
+                    WindowCompat.getInsetsController(getWindow(), getWindow().getDecorView());
+            c.setSystemBarsBehavior(
+                    WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE);
+            c.setAppearanceLightStatusBars(false);
+            c.setAppearanceLightNavigationBars(false);
+            if (land) {
+                // FLAG_FULLSCREEN 是最硬的一道闩：只靠 hide(statusBars()) 在部分 ROM 上会被顶回来
+                getWindow().addFlags(WindowManager.LayoutParams.FLAG_FULLSCREEN);
+                c.hide(WindowInsetsCompat.Type.statusBars());
+            } else if (!immersive) {
+                getWindow().clearFlags(WindowManager.LayoutParams.FLAG_FULLSCREEN);
+                c.show(WindowInsetsCompat.Type.statusBars());
+            }
+        } catch (Throwable t) {
+            android.util.Log.w("MovieSMX", "applyBarsForOrientation failed", t);
+        }
+        final View decor = getWindow().getDecorView();
+        decor.postDelayed(this::repushInsets, 80);
+        decor.postDelayed(this::repushInsets, 480);
+    }
+
     /** 横竖屏切换 Activity 不重建（configChanges 接管了），insets 会变，重新推一遍 */
     @Override
     public void onConfigurationChanged(Configuration newConfig) {
         super.onConfigurationChanged(newConfig);
         final View decor = getWindow().getDecorView();
+        decor.postDelayed(this::applyBarsForOrientation, 120);
         decor.postDelayed(this::repushInsets, 200);
         decor.postDelayed(this::repushInsets, 900);
     }
@@ -253,6 +292,13 @@ public class MainActivity extends BridgeActivity {
      * targetSdk 36 + Android 15 以上走 OnBackInvokedDispatcher，
      * 老的 onBackPressed() 根本不会被调用；所以两个入口都接上，谁生效算谁。
      */
+    /** 从后台回来、下拉通知栏收起后，系统会把状态栏顶回来，重新压一次 */
+    @Override
+    public void onWindowFocusChanged(boolean hasFocus) {
+        super.onWindowFocusChanged(hasFocus);
+        if (hasFocus) applyBarsForOrientation();
+    }
+
     @Override
     public void onBackPressed() {
         handleBack();
