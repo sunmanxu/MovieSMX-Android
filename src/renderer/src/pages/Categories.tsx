@@ -240,7 +240,7 @@ export function Categories(): JSX.Element {
             </button>
           ))}
         </div>
-        <div className="cat-tools">
+        <div className={`cat-tools${isIp(cat) ? ' is-empty' : ''}`}>
           {isIp(cat) ? null : (
             <>
               <span className="cat-sort-label">排序</span>

@@ -201,6 +201,8 @@ export function IpCategory({ owner }: { owner: Owner }): JSX.Element {
 
   return (
     <div className="ip-wrap">
+      {/* 竖屏两行：电影/剧集+部数+重扫 / 排序铺满；横屏两行并一行 */}
+      <div className="ip-bar">
       <div className="cat-tools ip-tools">
         <div className="seg seg-sm" role="group" aria-label="子分类">
           <button
@@ -227,25 +229,6 @@ export function IpCategory({ owner }: { owner: Owner }): JSX.Element {
           </button>
         </div>
 
-        <span className="cat-sort-label">排序</span>
-        <div className="seg seg-sm" role="group" aria-label="排序方式">
-          {SORTS.map((s) => (
-            <button
-              key={s.key}
-              type="button"
-              title={s.tip}
-              className={sort === s.key ? 'on' : ''}
-              onClick={() => {
-                setSort(s.key)
-                localStorage.setItem(SORT_KEY, s.key)
-                window.dispatchEvent(new Event('moviesmx:ipsync'))
-              }}
-            >
-              {s.label}
-            </button>
-          ))}
-        </div>
-
         {!loaded ? (
           <span className="cat-count">
             <span className="spin" /> 正在读取片单…
@@ -260,20 +243,38 @@ export function IpCategory({ owner }: { owner: Owner }): JSX.Element {
           </span>
         ) : null}
 
-        {!scan.running ? (
+        <button
+          type="button"
+          className="ip-rescan"
+          title={scan.running ? '正在重扫片源' : '重新扫一遍片源'}
+          disabled={scan.running}
+          onClick={() => {
+            forceRef.current = true
+            setScan({ running: true, done: 0, total: 0, at: 0 })
+            setTick((n) => n + 1)
+          }}
+        >
+          <Icon name="refresh" size={13} />
+        </button>
+      </div>
+
+      <div className="seg seg-sm ip-sorts" role="group" aria-label="排序方式">
+        {SORTS.map((s) => (
           <button
+            key={s.key}
             type="button"
-            className="btn btn-sm ip-rescan"
-            title="重新扫一遍片源"
+            title={s.tip}
+            className={sort === s.key ? 'on' : ''}
             onClick={() => {
-              forceRef.current = true
-              setScan({ running: true, done: 0, total: 0, at: 0 })
-              setTick((n) => n + 1)
+              setSort(s.key)
+              localStorage.setItem(SORT_KEY, s.key)
+              window.dispatchEvent(new Event('moviesmx:ipsync'))
             }}
           >
-            <Icon name="refresh" size={12} /> 重扫
+            {s.label}
           </button>
-        ) : null}
+        ))}
+      </div>
       </div>
 
       {/* 系列筛选：点一个只看那一族，长列表就不用一路往下翻了 */}

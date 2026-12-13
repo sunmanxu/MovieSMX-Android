@@ -607,9 +607,104 @@ textarea {
 
 .cat-bar {
   height: auto;
-  padding-top: 8px;
-  padding-bottom: 8px;
-  row-gap: 8px;
+  margin-bottom: 10px;
+  padding-top: 6px;
+  padding-bottom: 6px;
+  row-gap: 6px;
+}
+
+/* 分类胶囊压扁一档：两行从 ~92px 收到 ~68px，省出来的全是海报的位置 */
+.cat-bar .chip-row {
+  gap: 6px;
+  margin-bottom: 0;
+  padding-bottom: 0;
+}
+
+.cat-bar .chip {
+  height: 27px;
+  padding: 0 11px;
+  font-size: 12.5px;
+}
+
+/* 首页「排序」那一排也别太高 */
+.cat-tools .seg.seg-sm button {
+  height: 25px;
+  padding: 0 9px;
+  font-size: 11.5px;
+}
+
+.cat-tools .cat-sort-label {
+  font-size: 11.5px;
+}
+
+/* 漫威 / DC 没有「排序」那一排，空的 tools 别留出一行间距 */
+.cat-bar .cat-tools.is-empty {
+  display: none;
+}
+
+/* 漫威 / DC：工具条压成两行——电影/剧集+部数+重扫一行，排序一排铺满 */
+.ip-bar {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.ip-wrap {
+  gap: 12px;
+}
+
+.ip-tools {
+  gap: 8px;
+  padding-bottom: 0;
+}
+
+.ip-tools .cat-count {
+  margin-left: 2px;
+  font-size: 11.5px;
+}
+
+.ip-rescan {
+  margin-left: auto;
+  width: 28px;
+  height: 28px;
+  flex: 0 0 28px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 0;
+  border: 1px solid var(--line);
+  border-radius: 9px;
+  background: rgba(255, 255, 255, 0.04);
+  color: var(--text-3);
+}
+
+.ip-rescan:disabled {
+  opacity: 0.45;
+}
+
+.ip-sorts {
+  width: 100%;
+  display: flex;
+  gap: 2px;
+}
+
+.ip-sorts button {
+  flex: 1 1 auto;
+  min-width: 0;
+  padding: 0 5px;
+  font-size: 11px;
+  white-space: nowrap;
+}
+
+/* 系列聚合那一排胶囊也压一档 */
+.ip-filter {
+  gap: 6px;
+}
+
+.ip-chip {
+  height: 25px;
+  padding: 0 10px;
+  font-size: 11.5px;
 }
 
 /* 直播页：左侧 208px 分组条竖屏放不下，改成上方可换行的分组胶囊 + 下面频道网格 */
@@ -1062,6 +1157,39 @@ body.mx-idle .player-top {
   .search-box {
     max-width: 260px;
     width: 260px;
+  }
+
+  /* 横屏宽度够，漫威/DC 的工具条并成一行：电影/剧集 部数 排序 重扫 */
+  .ip-bar {
+    flex-direction: row;
+    align-items: center;
+    gap: 12px;
+  }
+
+  .ip-tools {
+    display: contents;
+  }
+
+  .ip-tools .cat-count {
+    order: 1;
+  }
+
+  .ip-sorts {
+    order: 2;
+    width: auto;
+    flex: 1 1 auto;
+    margin-left: 0;
+    justify-content: center;
+  }
+
+  .ip-sorts button {
+    flex: 0 0 auto;
+    padding: 0 12px;
+  }
+
+  .ip-rescan {
+    order: 3;
+    margin-left: 0;
   }
 
   .upd-chip {
