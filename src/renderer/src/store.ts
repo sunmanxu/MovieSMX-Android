@@ -31,6 +31,7 @@ const initial: State = {
     danmaku: true,
     danmakuOpacity: 0.5,
     danmakuArea: 0.25,
+    danmakuTop: 8,
     danmakuFontSize: 20,
     danmakuLineGap: 2,
     danmakuSpeed: 150,

@@ -7,7 +7,7 @@ import type { DanmakuHit, DanmakuResult, PlayPayload, Vod } from '@shared/types'
 import { Icon } from '@/components/Icon'
 import { Danmaku } from '@/components/Danmaku'
 import { fmtTime, lineLabel } from '@/lib/format'
-import { dmAreaPct } from '@/lib/danmaku'
+import { dmAreaPct, dmTopPct } from '@/lib/danmaku'
 import { makeNativeLoader } from '@/lib/hlsLoader'
 import { useSwipeDismiss } from '@/lib/swipe'
 import { recordHistory, updateSettings, useStore } from '@/store'
@@ -1201,6 +1201,7 @@ export function Player(): JSX.Element {
         enabled={dmOn && Boolean(dm?.ok)}
         opacity={settings.danmakuOpacity ?? 0.85}
         area={settings.danmakuArea ?? 0.5}
+        top={settings.danmakuTop ?? 8}
         fontSize={settings.danmakuFontSize ?? 25}
         lineGap={settings.danmakuLineGap ?? 1.6}
         speed={settings.danmakuSpeed ?? 150}
@@ -1355,11 +1356,20 @@ export function Player(): JSX.Element {
               <DmxSlider
                 label="显示区域"
                 value={dmAreaPct(settings.danmakuArea)}
-                min={25}
+                min={10}
                 max={100}
                 step={5}
                 unit="%"
                 onChange={(v) => updateSettings({ danmakuArea: v / 100 })}
+              />
+              <DmxSlider
+                label="垂直位置"
+                value={dmTopPct(settings.danmakuTop)}
+                min={0}
+                max={40}
+                step={1}
+                unit="%"
+                onChange={(v) => updateSettings({ danmakuTop: v })}
               />
               <DmxSlider
                 label="行间距"

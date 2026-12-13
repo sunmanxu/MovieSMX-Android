@@ -270,8 +270,10 @@ export interface AppSettings {
   danmaku: boolean
   /** 弹幕不透明度 0~1 */
   danmakuOpacity: number
-  /** 弹幕占画面高度比例 0.25~1（老存档可能是 'full'|'half'|'quarter'，读取时归一） */
+  /** 弹幕占画面高度比例 0.1~1（老存档可能是 'full'|'half'|'quarter'，读取时归一） */
   danmakuArea: number
+  /** 弹幕起始位置：弹幕层顶边距画面顶部的百分比（默认 8，横屏嫌靠下就调小） */
+  danmakuTop: number
   /** 弹幕字号 px（默认 25） */
   danmakuFontSize: number
   /** 弹幕行间距倍数（默认 1.6） */

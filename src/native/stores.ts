@@ -17,6 +17,7 @@ export const DEFAULT_SETTINGS: AppSettings = {
   /* 弹幕默认值按实际看起来舒服的一套来：大字不满屏、压到上半场、半透 */
   danmakuOpacity: 0.5,
   danmakuArea: 0.25,
+  danmakuTop: 8,
   danmakuFontSize: 20,
   danmakuLineGap: 2,
   danmakuSpeed: 150,
