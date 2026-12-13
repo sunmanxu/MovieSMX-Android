@@ -62,9 +62,20 @@ export function TopBar({ onMenu }: { onMenu: () => void }): JSX.Element {
     navigate(`/search?wd=${encodeURIComponent(q)}`)
   }
 
-  /** 搜索框右端那颗小胶囊里的状态字：短，别把搜索框挤没 */
-  const updLabel =
-    upd === 'checking' ? '检查中' : upd === 'new' ? '有更新' : upd === 'latest' ? '已为最新' : '检查更新'
+  /**
+   * 顶栏右上就一行字：
+   * 最新 → 绿色 vX.Y.Z（只报版本号，不啰嗦「已为最新」）
+   * 有更新 → 橙色「有更新版本」
+   * 查不到 → 灰色「检查更新」
+   */
+  const chipText =
+    upd === 'new'
+      ? '有更新版本'
+      : upd === 'checking'
+        ? '检查中'
+        : upd === 'fail'
+          ? '检查更新'
+          : `v${info?.version ?? '1.0.0'}`
 
   /**
    * 安卓：按钮只负责打开更新弹窗（App 内下载 + 装包，不跳站外）；
@@ -115,8 +126,7 @@ export function TopBar({ onMenu }: { onMenu: () => void }): JSX.Element {
         }
         onClick={onUpdClick}
       >
-        <span className="upd-state">{updLabel}</span>
-        <span className="upd-ver">v{info?.version ?? '1.0.0'}</span>
+        <span className="upd-text">{chipText}</span>
       </button>
 
       {updOpen ? (
