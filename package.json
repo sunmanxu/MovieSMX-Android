@@ -1,6 +1,6 @@
 {
   "name": "moviesmx-phone",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "private": true,
   "type": "module",
   "description": "MovieSMX 安卓手机版 — 搜片 / 播片 / 续播",

@@ -1,18 +1,37 @@
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useRef, useState, useSyncExternalStore } from 'react'
 import { createPortal } from 'react-dom'
 import type { UpdateInfo } from '@shared/types'
+import {
+  cancelUpdate,
+  dismissDownload,
+  dlState,
+  installDownloaded,
+  isNative,
+  openInstallPermission,
+  retryWithNextLine,
+  startUpdateDownload,
+  subscribeDl
+} from '@native/appUpdate'
+import { RELEASES_URL } from '@native/update'
 import { Icon } from './Icon'
+import { fmtMb, fmtSpeed } from './UpdateBar'
 
-type Phase = 'checking' | 'latest' | 'available' | 'downloading' | 'ready' | 'error'
+type Phase = 'checking' | 'latest' | 'available' | 'running' | 'done' | 'error'
 
+/**
+ * 更新弹窗。安卓上不跳站外：点「立即更新」直接在 App 里下、下完拉起系统安装器。
+ * 关掉弹窗下载不停，底部那条进度条会接着走（见 UpdateBar）。
+ */
 export function UpdateDialog({ onClose }: { onClose: () => void }): JSX.Element {
   const [phase, setPhase] = useState<Phase>('checking')
   const [info, setInfo] = useState<UpdateInfo | null>(null)
-  const [percent, setPercent] = useState(0)
   const [msg, setMsg] = useState('')
-  const fileRef = useRef<string>('')
+  const dl = useSyncExternalStore(subscribeDl, dlState, dlState)
+  /** 本次弹窗里点过下载（或打开时正在下载）才把全局状态并进来 */
+  const started = useRef(dl.phase === 'running' || dl.phase === 'done')
 
   async function check(): Promise<void> {
+    if (started.current) return
     setPhase('checking')
     setMsg('')
     const res = (await window.api.update.check()) as UpdateInfo
@@ -26,36 +45,59 @@ export function UpdateDialog({ onClose }: { onClose: () => void }): JSX.Element 
 
   useEffect(() => {
     void check()
-    const off = window.api.update.onProgress((p) => setPercent(p.percent))
-    return off
+    return () => {
+      /* 关闭弹窗不影响下载 */
+    }
   }, [])
+
+  // 打开时如果已经在后台下载，直接接着显示进度
+  const first = useRef(true)
+  useEffect(() => {
+    if (!first.current) return
+    first.current = false
+    if (dl.phase === 'running') setPhase('running')
+    else if (dl.phase === 'done') setPhase('done')
+  }, [dl.phase])
+
+  // 下载状态跟着全局走：关掉再打开也能接上
+  useEffect(() => {
+    if (!started.current) return
+    if (dl.phase === 'running') setPhase('running')
+    else if (dl.phase === 'done') setPhase('done')
+    else if (dl.phase === 'error') {
+      setPhase('error')
+      setMsg(dl.error)
+    }
+  }, [dl.phase, dl.error])
 
   async function download(): Promise<void> {
     if (!info) return
-    setPhase('downloading')
-    setPercent(0)
-    const res = await window.api.update.download(info)
-    if (!res.ok || !res.path) {
-      setMsg(res.error ?? '下载失败')
+    if (!info.assetUrl) {
+      setMsg('这个版本没挂 APK，只能去 Release 页面拿')
       setPhase('error')
       return
     }
-    fileRef.current = res.path
-    setPhase('ready')
+    setMsg('')
+    started.current = true
+    setPhase('running')
+    await startUpdateDownload(info)
   }
 
   async function install(): Promise<void> {
-    const res = await window.api.update.install(fileRef.current)
-    if (!res.ok) {
-      setMsg(res.error ?? '安装包启动失败')
-      setPhase('error')
+    const err = await installDownloaded()
+    if (err) {
+      setMsg(err)
+      if (dl.needPermission) setPhase('error')
       return
     }
-    setMsg('安装程序已打开，点下一步覆盖安装即可；装完手动打开 MovieSMX。')
-    setPhase('ready')
+    setMsg('系统安装界面已经弹出，点安装覆盖即可；装完打开 MovieSMX 就是新版本。')
   }
 
-  const mb = info?.size ? (info.size / 1024 / 1024).toFixed(1) : '—'
+  const mb = info?.size ? (info.size / 1024 / 1024).toFixed(1) : ''
+  const speed = fmtSpeed(dl.speed)
+  const downloaded = fmtMb(dl.received)
+  const totalMb = fmtMb(dl.total || info?.size || 0)
+  const pct = dl.phase === 'done' ? 100 : dl.percent
 
   return createPortal(
     <div className="upd-mask" onClick={onClose}>
@@ -70,7 +112,7 @@ export function UpdateDialog({ onClose }: { onClose: () => void }): JSX.Element 
         {phase === 'checking' ? (
           <div className="upd-body upd-center">
             <span className="spin" />
-            <p className="muted">正在连 GitHub 查最新版本…</p>
+            <p className="muted">正在查最新版本…</p>
           </div>
         ) : null}
 
@@ -81,29 +123,74 @@ export function UpdateDialog({ onClose }: { onClose: () => void }): JSX.Element 
           </div>
         ) : null}
 
-        {(phase === 'available' || phase === 'downloading' || phase === 'ready') && info ? (
+        {(phase === 'available' || phase === 'running' || phase === 'done') && info ? (
           <div className="upd-body">
             <div className="upd-ver">
               <span>
                 v{info.current} → <b>v{(info.latest ?? '').replace(/^v/i, '')}</b>
               </span>
-              <span className="muted">安装包 {mb} MB</span>
+              <span className="muted">{mb ? `安装包 ${mb} MB` : ''}</span>
             </div>
             {info.notes ? <pre className="upd-notes">{info.notes}</pre> : null}
-            {phase === 'downloading' ? (
-              <div className="upd-progress">
-                <span style={{ width: `${Math.max(2, percent)}%` }} />
+
+            {phase === 'running' ? (
+              <div className="upd-live">
+                <div className="upd-progress">
+                  <span style={{ width: `${Math.max(2, pct)}%` }} />
+                </div>
+                <div className="upd-live-row">
+                  <span>{pct > 0 ? `${pct}%` : '连接中…'}</span>
+                  <span className="muted">
+                    {downloaded}
+                    {totalMb ? ` / ${totalMb}` : ''}
+                    {speed ? ` · ${speed}` : ''}
+                  </span>
+                </div>
+                <div className="upd-live-row">
+                  <span className="muted">线路：{dl.lineName || '—'}</span>
+                  <span className="muted">{isNative() ? '慢了自己会换下一条' : ''}</span>
+                </div>
               </div>
             ) : null}
+
+            {phase === 'done' ? (
+              <div className="upd-live">
+                <div className="upd-progress">
+                  <span style={{ width: '100%' }} />
+                </div>
+                <div className="upd-live-row">
+                  <span>下载完成 {totalMb}</span>
+                  <span className="muted">{dl.lineName}</span>
+                </div>
+              </div>
+            ) : null}
+
             {msg ? <p className="upd-msg muted">{msg}</p> : null}
           </div>
         ) : null}
 
         {phase === 'error' ? (
-          <div className="upd-body upd-center">
-            <Icon name="folder" size={22} />
-            <p className="muted">{msg}</p>
-            <p className="muted upd-tip">连不上 GitHub 时，先确认代理可用再点「重试」。</p>
+          <div className="upd-body">
+            <div className="upd-center upd-center-tight">
+              <Icon name="folder" size={22} />
+              <p className="muted">{msg || '下载失败'}</p>
+            </div>
+            <p className="muted upd-tip">
+              下载走 App 内的五条线路（GitHub 直连 + 四个镜像），哪条慢就自动换下一条；
+              也可以手动「换线路」。实在不行再点下面的「站外下载」。
+            </p>
+            {dl.needPermission ? (
+              <div className="upd-perm">
+                <span>系统还没允许 MovieSMX 安装应用。</span>
+                <button
+                  type="button"
+                  className="btn btn-primary btn-sm"
+                  onClick={() => void openInstallPermission()}
+                >
+                  去允许
+                </button>
+              </div>
+            ) : null}
           </div>
         ) : null}
 
@@ -114,35 +201,65 @@ export function UpdateDialog({ onClose }: { onClose: () => void }): JSX.Element 
                 以后再说
               </button>
               <button type="button" className="btn btn-primary" onClick={() => void download()}>
-                下载并更新
+                立即更新
               </button>
             </>
           ) : null}
-          {phase === 'downloading' ? (
-            <button type="button" className="btn" disabled>
-              下载中 {percent}%
-            </button>
-          ) : null}
-          {phase === 'ready' ? (
+
+          {phase === 'running' ? (
             <>
-              <button type="button" className="btn" onClick={onClose}>
-                关闭
+              <button type="button" className="btn" onClick={() => void cancelUpdate()}>
+                取消
+              </button>
+              <button type="button" className="btn" onClick={() => void retryWithNextLine()}>
+                换线路
+              </button>
+              <button type="button" className="btn btn-primary" onClick={onClose}>
+                后台下载
+              </button>
+            </>
+          ) : null}
+
+          {phase === 'done' ? (
+            <>
+              <button
+                type="button"
+                className="btn"
+                onClick={() => {
+                  dismissDownload()
+                  onClose()
+                }}
+              >
+                稍后
               </button>
               <button type="button" className="btn btn-primary" onClick={() => void install()}>
-                {msg ? '再次打开安装程序' : '立即安装'}
+                {dl.needPermission ? '去允许安装' : msg ? '再次安装' : '立即安装'}
               </button>
             </>
           ) : null}
+
           {phase === 'error' ? (
             <>
-              <button type="button" className="btn" onClick={onClose}>
-                关闭
+              <button
+                type="button"
+                className="btn"
+                onClick={() => void window.api.openExternal(RELEASES_URL)}
+              >
+                站外下载
               </button>
-              <button type="button" className="btn btn-primary" onClick={() => void check()}>
-                重试
+              <button type="button" className="btn" onClick={() => void check()}>
+                重新检查
+              </button>
+              <button
+                type="button"
+                className="btn btn-primary"
+                onClick={() => void retryWithNextLine()}
+              >
+                换线重试
               </button>
             </>
           ) : null}
+
           {phase === 'latest' || phase === 'checking' ? (
             <button type="button" className="btn" onClick={onClose}>
               关闭

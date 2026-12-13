@@ -5,6 +5,7 @@ import { TopBar } from '@/components/TopBar'
 import { WinBar } from '@/components/WinBar'
 import { CloseConfirm } from '@/components/CloseConfirm'
 import { ErrorBoundary } from '@/components/ErrorBoundary'
+import { UpdateBar } from '@/components/UpdateBar'
 import { Detail } from '@/pages/Detail'
 import { Douban } from '@/pages/Douban'
 import { Categories, warmCategoryFeeds } from '@/pages/Categories'
@@ -15,6 +16,7 @@ import { Player } from '@/pages/Player'
 import { Search } from '@/pages/Search'
 import { Settings } from '@/pages/Settings'
 import { init, useStore } from '@/store'
+import { restoreDownloaded } from '@native/appUpdate'
 
 function Layout(): JSX.Element {
   const location = useLocation()
@@ -32,6 +34,11 @@ function Layout(): JSX.Element {
   // 开机就把五个分类的首屏摸进内存，切过去不用等
   useEffect(() => {
     warmCategoryFeeds()
+  }, [])
+
+  // 上次下好的安装包还在的话，把底部那条「安装」挂回来
+  useEffect(() => {
+    void restoreDownloaded()
   }, [])
 
   /**
@@ -116,6 +123,7 @@ function Layout(): JSX.Element {
         </div>
       </main>
       {!inPlayer ? <Sidebar open={drawer} onClose={() => setDrawer(false)} /> : null}
+      {!inPlayer ? <UpdateBar /> : null}
       <WinBar />
       <CloseConfirm />
       {toastText ? <div className="toast">{toastText}</div> : null}

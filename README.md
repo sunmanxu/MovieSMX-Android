@@ -98,14 +98,15 @@ adb forward tcp:9333 localabstract:webview_devtools_remote_$appPid
 
 ## 版本检查与发版
 
-顶栏版本号左边固定显示更新状态，**每次启动自动查**（`src/native/update.ts`）：
+顶栏右边那个下载图标，**每次启动自动查**（`src/native/update.ts`）：
 
-- 有更新 → 橙色「有更新版本」，点一下去 GitHub Release 页
-- 已最新 → 绿色「已最新版本」
-- 查不到（断网）→ 灰色「检查更新」，点一下重试
+- 有更新 → 绿色「有更新版本」样式的图标，点开更新弹窗
+- 已最新 → 绿色勾（弹窗里写「已经是最新版本」）
+- 查不到（断网）→ 灰色，点一下重试
 
 数据源是公开仓库的 GitHub API（不用 token、不限速到 60 次/小时）：
 优先取最新 Release 的 tag，没有 Release 就退回最新 tag，跟本地 `APP_VERSION` 做语义版本比较。
+Release 里的 APK 资产（`browser_download_url` + `size`）一并取回来，给下面的 App 内下载用。
 
 发版步骤（三处版本号必须一致）：
 
@@ -131,6 +132,51 @@ keyPassword=***
 - 校验：`apksigner verify --print-certs app-release.apk`，证书应为 `CN=SunManxu, OU=MovieSMX, O=SMX`。
 - 装的时候如果报 `INSTALL_FAILED_USER_RESTRICTED`，是 HyperOS 的「USB 安装」没开；
   也可以 `adb shell settings put global adb_install_need_confirm 0` 之后再装。
+
+## App 内更新（不跳站外）
+
+点「立即更新」就在 App 里下，下完直接拉系统安装器，全程不用开浏览器。三块东西拼起来：
+
+**1. 多线路下载（`src/native/appUpdate.ts` + `UpdatePlugin.java`）**
+
+国内直连 GitHub release 资产经常只有几十 KB/s，所以准备五条线，顺序就是优先级：
+
+| 顺序 | 线路 | 拼法 |
+| --- | --- | --- |
+| 1 | GitHub 直连 | 原始 `browser_download_url` |
+| 2 | gh-proxy | `https://gh-proxy.com/<原地址>` |
+| 3 | ghfast | `https://ghfast.top/<原地址>` |
+| 4 | ghproxy.net | `https://ghproxy.net/<原地址>` |
+| 5 | moeyy | `https://github.moeyy.xyz/<原地址>` |
+
+规则：
+
+- 同一条线路 8 秒后平均还不到 200KB/s，且后面还有线 → 掐掉换下一条
+- **换线不清零**：已经下的字节留着，下一条带 `Range: bytes=N-` 续传；镜像回 200（不支持续传）才从头下
+- 首字节必须是 `PK`，镜像回网页 / 错误页会被判「不是安装包」直接跳过
+- 五条都嫌慢 → 挑「下得最多」的那条死磕三次，最后一次不再按速度换线
+- 每条线路失败自动重试一次（镜像偶发断流），再不行才换线
+- 下完比对 Release 里的 `size`，不一致就删掉换线重下，避免装个半截包
+- 点「换线路」= 从下一条开始重来，仍然续传
+
+**2. 进度条（`components/UpdateBar.tsx`）**
+
+- App 内：底部浮条，钉在系统手势条上方，跨页面常驻；**播放页不显示**（全屏别挡控制条）
+- 横屏收到右下角一条 340px 宽，避开挖孔
+- 关掉更新弹窗下载照走，浮条还在；下完变「安装」按钮
+- 下完的记录写进 localStorage（`mx.update.lastApk`），App 被杀掉重开、缓存里的包还在，浮条自己挂回来；
+  点「稍后」才清掉这条记录
+- 系统通知栏：进度 + 百分比 + 当前线路，下完那条通知点一下就进安装界面
+- Android 13+ 第一次下载会弹通知权限，拒绝只影响通知栏，App 内浮条照常
+
+**3. 装包**
+
+- `UpdatePlugin.download()` 落到 `cache/updates/MovieSMX-Android-vX.Y.Z.apk`
+- `install()` 用 `FileProvider`（`${applicationId}.fileprovider`，`file_paths.xml` 已含 `cache-path`）发 `ACTION_VIEW`
+- 第一次装要系统「安装未知应用」开关：`install()` 返回 `needPermission`，弹窗/浮条给「去允许安装」按钮，跳到本应用的开关页
+- 清单里要 `REQUEST_INSTALL_PACKAGES`（装包）和 `POST_NOTIFICATIONS`（通知栏进度），少一个对应功能就哑
+
+排查：`adb logcat -s MovieSMX-Upd`。
 
 ## 片源可达性
 
@@ -327,7 +373,7 @@ danmu-api 搜一集的时候会同时给出 B站 / 爱奇艺 / 腾讯 / 360 / �
 
 弹幕必须和 PC 在同一个 Wi-Fi 下、PC 开着 MovieSMX 才有；PC 没开机时播放页那行字会写"连不上弹幕服务"。
 
-## 当前进度（v1.0.0）
+## 当前进度（v1.0.1）
 
 已完成：首页海报墙、分类、详情页、聚合搜索、多片源列表、播放页、HLS 播放、
 自动换源、继续观看、收藏、设置里的订阅管理、启动自动检查新版本、
@@ -343,4 +389,8 @@ danmu-api 搜一集的时候会同时给出 B站 / 爱奇艺 / 腾讯 / 360 / �
 弹幕「垂直位置」可调（0–40%），显示区域下限降到 10%。
 
 未做：豆瓣登录与评分同步、电视直播真正点开播放的回归、搜索页真机键盘输入流程、
-屏幕常亮、应用内下载安装 APK（仍跳 Release 页）。
+屏幕常亮。
+
+v1.0.1：App 内更新闭环（多线路 + 断点续传、前台服务保后台下完、通知栏与 App 内双进度、
+FileProvider 装包与「允许安装未知应用」引导、杀进程重开还能从浮条接着装）、
+侧栏 logo 与设置页项目主页统一指向手机版仓库。

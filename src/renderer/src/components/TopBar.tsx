@@ -78,20 +78,13 @@ export function TopBar({ onMenu }: { onMenu: () => void }): JSX.Element {
         ? '有新版本'
         : '检查更新'
 
-  /** 平板：有更新就去 Release 页，其它点一下重新检查；桌面：仍走原来的更新弹窗 */
+  /**
+   * 安卓：按钮只负责打开更新弹窗（App 内下载 + 装包，不跳站外）；
+   * 桌面：仍走原来的更新弹窗。
+   */
   function onUpdClick(): void {
-    if (!isAndroid) {
-      setUpdOpen(true)
-      return
-    }
-    if (upd === 'new') {
-      const url = `https://github.com/sunmanxu/MovieSMX-Android/releases/latest`
-      const opener = window.api as unknown as { openExternal?: (u: string) => Promise<void> }
-      if (opener.openExternal) void opener.openExternal(url)
-      else window.open(url, '_blank')
-      return
-    }
-    if (upd !== 'checking') check()
+    if (upd === 'checking') return
+    setUpdOpen(true)
   }
 
   return (

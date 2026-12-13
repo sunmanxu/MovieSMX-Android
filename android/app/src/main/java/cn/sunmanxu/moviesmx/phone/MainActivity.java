@@ -54,6 +54,7 @@ public class MainActivity extends BridgeActivity {
     public void onCreate(Bundle savedInstanceState) {
         // 自定义插件要在 super.onCreate 之前注册
         registerPlugin(ShellPlugin.class);
+        registerPlugin(UpdatePlugin.class);
         super.onCreate(savedInstanceState);
 
         final WebView web = getBridge().getWebView();
