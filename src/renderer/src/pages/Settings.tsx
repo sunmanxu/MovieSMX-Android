@@ -11,6 +11,7 @@ import {
   useStore
 } from '@/store'
 import { copyToClipboard } from '@native/shell'
+import qrcode from 'qrcode-generator'
 
 /* ------------------------------------------------------------- 其他端 */
 
@@ -76,6 +77,60 @@ async function fetchLatestClient(repo: string, ext: string): Promise<OtherInfo> 
   return { page: `https://github.com/${repo}/releases`, error: last }
 }
 
+/** 扫码弹层：链接直接生成二维码，另一台设备对着屏幕扫就能下 */
+function QrSheet({
+  url,
+  label,
+  onClose
+}: {
+  url: string
+  label: string
+  onClose: () => void
+}): JSX.Element {
+  const [img, setImg] = useState('')
+  const [copied, setCopied] = useState('')
+
+  useEffect(() => {
+    try {
+      const q = qrcode(0, 'M')
+      q.addData(url)
+      q.make()
+      setImg(q.createDataURL(7, 4))
+    } catch {
+      setImg('')
+    }
+  }, [url])
+
+  async function copy(): Promise<void> {
+    const ok = await copyToClipboard(url)
+    setCopied(ok ? '已复制' : '复制失败')
+    window.setTimeout(() => setCopied(''), 1600)
+  }
+
+  return (
+    <div className="qr-mask" onClick={onClose}>
+      <div className="qr-sheet" onClick={(e) => e.stopPropagation()}>
+        <div className="qr-title">{label} · 扫码下载</div>
+        {img ? (
+          <img className="qr-img" src={img} alt="下载二维码" />
+        ) : (
+          <div className="qr-fail muted">二维码生成失败，用「复制直链」吧</div>
+        )}
+        <div className="qr-hint">用手机相机或浏览器扫这个码，直接打开下载地址</div>
+        <div className="qr-url mono selectable">{url}</div>
+        <div className="qr-actions">
+          <button type="button" className="btn btn-sm" onClick={() => void copy()}>
+            {copied || '复制链接'}
+          </button>
+          <button type="button" className="btn btn-sm btn-primary" onClick={onClose}>
+            关闭
+          </button>
+        </div>
+      </div>
+    </div>
+  )
+}
+
 /** 一行客户端安装包：查到了给「下载 + 复制直链」，查不到就说明为什么并给发布页 */
 function OtherRow({
   label,
@@ -90,6 +145,7 @@ function OtherRow({
 }): JSX.Element {
   const [info, setInfo] = useState<OtherInfo | null>(null)
   const [copied, setCopied] = useState('')
+  const [qrOpen, setQrOpen] = useState(false)
 
   useEffect(() => {
     let alive = true
@@ -140,6 +196,9 @@ function OtherRow({
               <button type="button" className="btn btn-sm" title={info.url} onClick={() => void copy()}>
                 {copied || '复制直链'}
               </button>
+              <button type="button" className="btn btn-sm dl-qr-btn" onClick={() => setQrOpen(true)}>
+                扫码下载
+              </button>
             </>
           ) : (
             <button
@@ -154,6 +213,9 @@ function OtherRow({
           )}
         </div>
       </div>
+      {qrOpen && info?.url ? (
+        <QrSheet url={info.url} label={label} onClose={() => setQrOpen(false)} />
+      ) : null}
     </div>
   )
 }
@@ -518,7 +580,7 @@ export function Settings(): JSX.Element {
               <span className="dl-name">怎么用</span>
             </div>
             <div className="kv-value muted dl-tip">
-              点「下载」会用浏览器打开直链，装到对应设备就行；想发给别人就点「复制直链」，把链接粘过去即可。
+              点「下载」用浏览器打开直链；给另一台设备装就点「扫码下载」扫那个码；发给别人点「复制直链」把链接粘过去。
             </div>
           </div>
         </div>
