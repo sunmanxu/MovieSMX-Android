@@ -61,6 +61,7 @@ export function IpCategory({ owner }: { owner: Owner }): JSX.Element {
     return (SORTS.find((s) => s.key === saved)?.key ?? 'series') as IpSort
   })
   const [items, setItems] = useState<Vod[]>([])
+  const [loaded, setLoaded] = useState(false)
   const [scan, setScan] = useState({ running: false, done: 0, total: 0, at: 0 })
   const [tick, setTick] = useState(0)
   const alive = useRef(true)
@@ -79,6 +80,8 @@ export function IpCategory({ owner }: { owner: Owner }): JSX.Element {
         if (!alive.current) return
         setItems(r.items)
         setScan({ running: r.running, done: r.done, total: r.total, at: r.at })
+        // 第一次拿到结果才算「载入过」，之前一律按还在加载处理，别误报「没有片」
+        setLoaded(true)
         if (r.running) timer = window.setTimeout(() => void pull(), 250)
       } catch {
         if (alive.current) setScan((s) => ({ ...s, running: false }))
@@ -243,7 +246,11 @@ export function IpCategory({ owner }: { owner: Owner }): JSX.Element {
           ))}
         </div>
 
-        {scan.running ? (
+        {!loaded ? (
+          <span className="cat-count">
+            <span className="spin" /> 正在读取片单…
+          </span>
+        ) : scan.running ? (
           <span className="cat-count">
             <span className="spin" /> 正在扫片源 {scan.done}/{scan.total}
           </span>
@@ -362,7 +369,7 @@ export function IpCategory({ owner }: { owner: Owner }): JSX.Element {
         </div>
       ) : null}
 
-      {!pool.length && scan.running ? (
+      {!pool.length && (!loaded || scan.running) ? (
         <div className="home-grid cat-grid">
           {Array.from({ length: 12 }, (_, i) => (
             <div className="vod-card" key={i}>
@@ -375,7 +382,7 @@ export function IpCategory({ owner }: { owner: Owner }): JSX.Element {
         </div>
       ) : null}
 
-      {!pool.length && !scan.running ? (
+      {!pool.length && loaded && !scan.running ? (
         <div className="cat-empty">
           <Icon name="folder" size={24} />
           <p>
