@@ -5,6 +5,7 @@ import { resolvePlayUrl } from './resolve'
 import { checkMedia } from './mediaCheck'
 import { pickPlayable } from './pickSource'
 import { checkUpdate } from './update'
+import { openInBrowser } from './appUpdate'
 import { ipFeed } from './ipfeed'
 import { danmakuBase, fetchDanmaku, fetchDanmakuFrom, forgetPick, searchDanmaku, setDanmakuBase } from './danmaku'
 import { APP_VERSION } from './version'
@@ -19,7 +20,7 @@ function buildApi(): Window['api'] {
   return {
     info: appInfo,
     openExternal: async (url: string) => {
-      if (/^https?:\/\//i.test(url)) window.open(url, '_blank')
+      await openInBrowser(url)
     },
 
     settings: {

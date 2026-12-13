@@ -1,8 +1,9 @@
 import { Capacitor, registerPlugin } from '@capacitor/core'
 
-/** 原生壳层（ShellPlugin.java）：目前只提供播放页的沉浸全屏开关 */
+/** 原生壳层（ShellPlugin.java）：播放页沉浸全屏开关 + 系统剪贴板 */
 interface ShellPluginApi {
   setImmersive(options: { on: boolean }): Promise<void>
+  copyText(options: { text: string }): Promise<{ ok: boolean; error?: string }>
 }
 
 const Shell = registerPlugin<ShellPluginApi>('Shell')
@@ -14,5 +15,35 @@ export async function setImmersive(on: boolean): Promise<void> {
     await Shell.setImmersive({ on })
   } catch (err) {
     console.warn('[shell] setImmersive failed', err)
+  }
+}
+
+/** 复制文字到系统剪贴板：先走原生，失败再退回 WebView 的两种写法 */
+export async function copyToClipboard(text: string): Promise<boolean> {
+  if (Capacitor.isNativePlatform()) {
+    try {
+      const r = await Shell.copyText({ text })
+      if (r?.ok) return true
+    } catch (err) {
+      console.warn('[shell] copyText failed', err)
+    }
+  }
+  try {
+    await navigator.clipboard.writeText(text)
+    return true
+  } catch {
+    try {
+      const el = document.createElement('textarea')
+      el.value = text
+      el.style.position = 'fixed'
+      el.style.opacity = '0'
+      document.body.appendChild(el)
+      el.select()
+      const ok = document.execCommand('copy')
+      document.body.removeChild(el)
+      return ok
+    } catch {
+      return false
+    }
   }
 }

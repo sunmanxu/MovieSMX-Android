@@ -42,10 +42,21 @@ interface AppUpdateApi {
   install(o: { path: string }): Promise<{ ok: boolean; error?: string; needPermission?: boolean }>
   openInstallSettings(): Promise<void>
   exists(o: { path: string }): Promise<{ exists: boolean; size?: number }>
+  openUrl(o: { url: string }): Promise<void>
   addListener<T = unknown>(event: string, cb: (data: T) => void): Promise<{ remove: () => Promise<void> }>
 }
 
 const AppUpdate = registerPlugin<AppUpdateApi>('AppUpdate')
+
+/** 外链一律丢给系统浏览器：WebView 里 window.open 多半吞掉，还挡下载 */
+export async function openInBrowser(url: string): Promise<void> {
+  if (!/^https?:\/\//i.test(url)) return
+  try {
+    await AppUpdate.openUrl({ url })
+  } catch {
+    window.open(url, '_blank')
+  }
+}
 
 /* ------------------------------------------------------------------ 状态 */
 

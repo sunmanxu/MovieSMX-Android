@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
 import { Icon } from '@/components/Icon'
 import {
   addSub,
@@ -10,6 +10,153 @@ import {
   updateSettings,
   useStore
 } from '@/store'
+import { copyToClipboard } from '@native/shell'
+
+/* ------------------------------------------------------------- 其他端 */
+
+interface OtherInfo {
+  tag?: string
+  size?: number
+  url?: string
+  page?: string
+  error?: string
+}
+
+/** 国内直连 api.github.com 经常超时，跟更新下载用同一套镜像，前一条不通换下一条 */
+const API_MIRRORS: ((u: string) => string)[] = [
+  (u) => u,
+  (u) => `https://gh-proxy.com/${u}`,
+  (u) => `https://ghfast.top/${u}`,
+  (u) => `https://ghproxy.net/${u}`,
+  (u) => `https://github.moeyy.xyz/${u}`
+]
+
+function fmtMb(n?: number): string {
+  if (!n) return ''
+  const mb = n / 1048576
+  return `${mb >= 100 ? mb.toFixed(0) : mb.toFixed(1)} MB`
+}
+
+/** 查某个仓库最新 Release 里指定后缀的安装包，版本号和大小都不写死在界面上 */
+async function fetchLatestClient(repo: string, ext: string): Promise<OtherInfo> {
+  const api = `https://api.github.com/repos/${repo}/releases/latest`
+  let last = '查询失败'
+  for (const wrap of API_MIRRORS) {
+    const ctl = new AbortController()
+    const timer = window.setTimeout(() => ctl.abort(), 12000)
+    try {
+      const res = await fetch(wrap(api), {
+        signal: ctl.signal,
+        headers: { Accept: 'application/vnd.github+json' }
+      })
+      if (res.status === 404) return { page: `https://github.com/${repo}/releases`, error: '还没发版' }
+      if (!res.ok) {
+        last = res.status === 403 || res.status === 429 ? 'GitHub 限流了' : `GitHub 返回 ${res.status}`
+        continue
+      }
+      const rel = (await res.json()) as {
+        tag_name?: string
+        assets?: { name: string; size: number; browser_download_url: string }[]
+      }
+      const assets = rel.assets ?? []
+      const pick = assets.find((a) => a.name.toLowerCase().endsWith(`.${ext}`)) ?? assets[0]
+      if (!pick) return { page: `https://github.com/${repo}/releases`, error: '这个版本没挂安装包' }
+      return {
+        tag: rel.tag_name,
+        size: pick.size,
+        url: pick.browser_download_url,
+        page: `https://github.com/${repo}/releases/tag/${rel.tag_name ?? ''}`
+      }
+    } catch {
+      last = '连不上 GitHub'
+    } finally {
+      window.clearTimeout(timer)
+    }
+  }
+  return { page: `https://github.com/${repo}/releases`, error: last }
+}
+
+/** 一行客户端安装包：查到了给「下载 + 复制直链」，查不到就说明为什么并给发布页 */
+function OtherRow({
+  label,
+  note,
+  repo,
+  ext
+}: {
+  label: string
+  note: string
+  repo: string
+  ext: string
+}): JSX.Element {
+  const [info, setInfo] = useState<OtherInfo | null>(null)
+  const [copied, setCopied] = useState('')
+
+  useEffect(() => {
+    let alive = true
+    void fetchLatestClient(repo, ext).then((r) => {
+      if (alive) setInfo(r)
+    })
+    return () => {
+      alive = false
+    }
+  }, [repo, ext])
+
+  async function copy(): Promise<void> {
+    if (!info?.url) return
+    const ok = await copyToClipboard(info.url)
+    setCopied(ok ? '已复制' : '复制失败')
+    window.setTimeout(() => setCopied(''), 1600)
+  }
+
+  return (
+    <div className="kv dl-row">
+      <div className="kv-key dl-key">
+        <span className="dl-name">{label}</span>
+        <span className="dl-note">{note}</span>
+      </div>
+      <div className="kv-value dl-value">
+        <div className="dl-meta">
+          {info == null ? (
+            <span className="muted">查询中…</span>
+          ) : info.tag ? (
+            <>
+              <span className="mono">{info.tag}</span>
+              <span className="muted">{fmtMb(info.size)}</span>
+            </>
+          ) : (
+            <span className="muted">{info.error ?? '没有可下载的包'}</span>
+          )}
+        </div>
+        <div className="dl-actions">
+          {info?.url ? (
+            <>
+              <button
+                type="button"
+                className="btn btn-sm btn-primary"
+                onClick={() => void window.api.openExternal(info.url as string)}
+              >
+                <Icon name="download" size={13} /> 下载
+              </button>
+              <button type="button" className="btn btn-sm" title={info.url} onClick={() => void copy()}>
+                {copied || '复制直链'}
+              </button>
+            </>
+          ) : (
+            <button
+              type="button"
+              className="btn btn-sm"
+              onClick={() =>
+                void window.api.openExternal(info?.page ?? `https://github.com/${repo}/releases`)
+              }
+            >
+              打开发布页
+            </button>
+          )}
+        </div>
+      </div>
+    </div>
+  )
+}
 
 export function Settings(): JSX.Element {
   const subs = useStore((s) => s.subs)
@@ -349,6 +496,30 @@ export function Settings(): JSX.Element {
           </div>
           <div className="muted" style={{ marginTop: 8 }}>
             {dmProbe || '留空就走内置服务：出门、离开家里 Wi-Fi 也能有弹幕。想强制用 PC 就在这儿填 PC 地址。'}
+          </div>
+        </div>
+      </section>
+
+      <section className="section">
+        <div className="section-head">
+          <h3 className="section-title">其他端</h3>
+          <span className="section-more muted">电脑装 PC 版，平板装横屏版；版本和包大小都是现查的</span>
+        </div>
+        <div className="panel">
+          <OtherRow label="PC 电脑端" note="Windows 安装包" repo="sunmanxu/MovieSMX" ext="exe" />
+          <OtherRow
+            label="安卓平板端"
+            note="横屏版 APK"
+            repo="sunmanxu/MovieSMX-Android-HD"
+            ext="apk"
+          />
+          <div className="kv dl-row">
+            <div className="kv-key dl-key">
+              <span className="dl-name">怎么用</span>
+            </div>
+            <div className="kv-value muted dl-tip">
+              点「下载」会用浏览器打开直链，装到对应设备就行；想发给别人就点「复制直链」，把链接粘过去即可。
+            </div>
           </div>
         </div>
       </section>

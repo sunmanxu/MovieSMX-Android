@@ -113,6 +113,24 @@ public class UpdatePlugin extends Plugin {
         call.resolve(r);
     }
 
+    /** 用系统浏览器打开链接（下载直链、GitHub 发布页都走这里，别在 WebView 里开） */
+    @PluginMethod
+    public void openUrl(PluginCall call) {
+        String url = call.getString("url", "");
+        if (url == null || !(url.startsWith("http://") || url.startsWith("https://"))) {
+            call.resolve();
+            return;
+        }
+        try {
+            Intent i = new Intent(Intent.ACTION_VIEW, Uri.parse(url));
+            i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+            getContext().startActivity(i);
+        } catch (Throwable t) {
+            Log.w(TAG, "open url failed", t);
+        }
+        call.resolve();
+    }
+
     /** 跳到本应用的「安装未知应用」开关页 */
     @PluginMethod
     public void openInstallSettings(PluginCall call) {
