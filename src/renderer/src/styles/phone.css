@@ -86,10 +86,10 @@ textarea {
   color: var(--text);
 }
 
-/* 搜索框吃满中间剩下的宽度，右边留一颗版本号+更新状态的胶囊 */
+/* 搜索框只占一段，剩下的空当留给右边那行版本字 */
 .search-box {
-  width: auto;
-  flex: 1 1 auto;
+  width: min(56vw, 200px);
+  flex: 0 1 auto;
   min-width: 0;
 }
 
@@ -99,18 +99,21 @@ textarea {
   font-size: 13px;
 }
 
-/* 版本号 + 更新状态：贴在搜索框右端，点开更新弹窗 */
+/*
+ * 版本号 + 更新状态：纯文字，无底色无边框，钉在顶栏最右。
+ * 以前那颗带绿底的胶囊太抢眼，看着像按钮不像状态。
+ */
 .upd-chip {
   flex: 0 0 auto;
-  height: 30px;
+  margin-left: auto;
+  height: 34px;
   display: inline-flex;
   align-items: center;
   gap: 5px;
-  padding: 0 9px;
+  padding: 0;
   border: 0;
-  border-radius: 10px;
-  background: rgba(255, 255, 255, 0.055);
-  color: var(--text-3);
+  background: none;
+  color: var(--text-4);
   font-size: 11px;
   line-height: 1;
   white-space: nowrap;
@@ -127,17 +130,19 @@ textarea {
 }
 
 .upd-chip.is-latest {
-  color: #4ade80;
-  background: rgba(74, 222, 128, 0.12);
+  color: rgba(74, 222, 128, 0.78);
 }
 
 .upd-chip.is-new {
-  color: #f5a524;
-  background: rgba(245, 165, 36, 0.14);
+  color: rgba(245, 165, 36, 0.9);
 }
 
 .upd-chip.is-fail {
   color: var(--text-4);
+}
+
+.upd-chip:active {
+  opacity: 0.6;
 }
 
 /* ---------------------------------------------------------------- 抽屉导航 */
@@ -1048,17 +1053,16 @@ body.mx-idle .player-top {
     font-size: 12.5px;
   }
 
-  /* 横屏给搜索框封个顶，别让它一条拉到 800 宽；胶囊挪到最右 */
+  /* 横屏：搜索框封个顶，版本字照旧钉最右 */
   .search-box {
-    max-width: 460px;
+    max-width: 260px;
+    width: 260px;
   }
 
   .upd-chip {
-    height: 27px;
-    margin-left: auto;
-    padding: 0 8px;
+    height: 30px;
+    padding: 0;
     gap: 4px;
-    border-radius: 9px;
   }
 
   .page {
