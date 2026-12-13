@@ -108,7 +108,7 @@ textarea {
   margin-left: auto;
   height: 34px;
   display: inline-flex;
-  align-items: center;
+  align-items: baseline;
   gap: 5px;
   padding: 0;
   border: 0;
@@ -119,9 +119,16 @@ textarea {
   white-space: nowrap;
 }
 
+.upd-chip .upd-ver,
+.upd-chip .upd-state {
+  display: inline-block;
+  line-height: 14px;
+  vertical-align: baseline;
+}
+
 .upd-chip .upd-ver {
   font-family: var(--mono);
-  font-size: 10.5px;
+  font-size: 11px;
   opacity: 0.9;
 }
 

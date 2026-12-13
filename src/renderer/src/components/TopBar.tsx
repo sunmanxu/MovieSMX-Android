@@ -115,8 +115,8 @@ export function TopBar({ onMenu }: { onMenu: () => void }): JSX.Element {
         }
         onClick={onUpdClick}
       >
-        <span className="upd-ver">v{info?.version ?? '1.0.0'}</span>
         <span className="upd-state">{updLabel}</span>
+        <span className="upd-ver">v{info?.version ?? '1.0.0'}</span>
       </button>
 
       {updOpen ? (
