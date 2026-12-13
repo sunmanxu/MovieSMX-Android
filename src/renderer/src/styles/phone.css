@@ -40,6 +40,11 @@ textarea {
   --inset-bottom: 0px;
   --inset-left: 0px;
   --inset-right: 0px;
+  /* 挖孔（displayCutout）单独一份：横屏时它在屏幕左右某一侧，沉浸全屏也不归零 */
+  --cut-top: 0px;
+  --cut-bottom: 0px;
+  --cut-left: 0px;
+  --cut-right: 0px;
   /* 手机顶栏 / 播放页顶栏高度，抽屉与页面共用 */
   --phone-topbar: 52px;
 }
@@ -1416,5 +1421,59 @@ body.mx-idle .player-top {
 
   .sidebar-foot {
     display: none;
+  }
+
+  /* ------------------------------------------------ 挖孔避让 */
+  /*
+   * 小米 15 的挖孔在自然方向顶部中间，横屏后变成屏幕左（或右）侧一条 43px 的竖条。
+   * 系统是 edge-to-edge，WebView 铺到它底下，所以贴着两侧的按钮、标题、抽屉都得让开。
+   * --cut-* 只算 displayCutout，播放页沉浸全屏时也还在（--inset-* 那时会归零）。
+   */
+  .topbar {
+    padding: 0 calc(10px + var(--cut-right)) 0 calc(4px + var(--cut-left));
+  }
+
+  .page {
+    padding: 8px calc(16px + var(--cut-right)) calc(20px + var(--inset-bottom))
+      calc(16px + var(--cut-left));
+  }
+
+  .cat-bar {
+    margin: 0 calc(-16px - var(--cut-right)) 10px calc(-16px - var(--cut-left));
+    padding: 6px calc(16px + var(--cut-right)) 8px calc(16px + var(--cut-left));
+  }
+
+  .detail-page {
+    padding: calc(52px + var(--inset-top)) calc(16px + var(--cut-right))
+      calc(76px + var(--inset-bottom)) calc(16px + var(--cut-left));
+  }
+
+  .detail-page > .back-link {
+    left: calc(12px + var(--cut-left));
+  }
+
+  .detail-page > .detail-bar {
+    padding: 6px calc(18px + var(--cut-right)) calc(6px + var(--inset-bottom))
+      calc(18px + var(--cut-left));
+  }
+
+  .player-top {
+    padding-left: calc(10px + var(--cut-left));
+    padding-right: calc(12px + var(--cut-right));
+  }
+
+  .art-video-player .art-controls {
+    padding-left: calc(10px + var(--cut-left)) !important;
+    padding-right: calc(10px + var(--cut-right)) !important;
+  }
+
+  /* 抽屉是贴着左边的整块面板，摄像头在左时内容跟着右移 */
+  .sidebar {
+    width: calc(300px + var(--cut-left));
+    padding-left: calc(8px + var(--cut-left));
+  }
+
+  .dmx-panel {
+    right: calc(10px + var(--cut-right));
   }
 }

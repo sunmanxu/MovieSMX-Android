@@ -35,6 +35,12 @@ public class MainActivity extends BridgeActivity {
     private int lastR = 0;
     private int lastB = 0;
     private int lastL = 0;
+    // 挖孔（displayCutout）单独留一份：横屏时它在左右某一侧，沉浸态也不归零，
+    // 否则播放页全屏后控制条两端会被摄像头压住
+    private int cutT = 0;
+    private int cutR = 0;
+    private int cutB = 0;
+    private int cutL = 0;
     /**
      * 播放页沉浸态。
      * 系统栏收起后 systemBars() 的 inset 会归零，但 displayCutout() 不会——
@@ -120,6 +126,11 @@ public class MainActivity extends BridgeActivity {
                 Insets bars = insets.getInsets(
                         WindowInsetsCompat.Type.systemBars() | WindowInsetsCompat.Type.displayCutout());
                 Insets ime = insets.getInsets(WindowInsetsCompat.Type.ime());
+                Insets cut = insets.getInsets(WindowInsetsCompat.Type.displayCutout());
+                cutT = cut.top;
+                cutR = cut.right;
+                cutB = cut.bottom;
+                cutL = cut.left;
                 if (immersive) {
                     lastT = 0;
                     lastR = 0;
@@ -153,6 +164,11 @@ public class MainActivity extends BridgeActivity {
             Insets bars = wi.getInsets(
                     WindowInsetsCompat.Type.systemBars() | WindowInsetsCompat.Type.displayCutout());
             Insets ime = wi.getInsets(WindowInsetsCompat.Type.ime());
+            Insets cut = wi.getInsets(WindowInsetsCompat.Type.displayCutout());
+            cutT = cut.top;
+            cutR = cut.right;
+            cutB = cut.bottom;
+            cutL = cut.left;
             if (immersive) {
                 lastT = 0;
                 lastR = 0;
@@ -182,7 +198,11 @@ public class MainActivity extends BridgeActivity {
                     "document.documentElement.style.setProperty('--inset-top', '" + t + "px');"
                     + "document.documentElement.style.setProperty('--inset-right', '" + r + "px');"
                     + "document.documentElement.style.setProperty('--inset-bottom', '" + b + "px');"
-                    + "document.documentElement.style.setProperty('--inset-left', '" + l + "px');";
+                    + "document.documentElement.style.setProperty('--inset-left', '" + l + "px');"
+                    + "document.documentElement.style.setProperty('--cut-top', '" + (cutT / dens) + "px');"
+                    + "document.documentElement.style.setProperty('--cut-right', '" + (cutR / dens) + "px');"
+                    + "document.documentElement.style.setProperty('--cut-bottom', '" + (cutB / dens) + "px');"
+                    + "document.documentElement.style.setProperty('--cut-left', '" + (cutL / dens) + "px');";
             web.post(() -> web.evaluateJavascript(js, null));
         } catch (Throwable ignore) {}
     }
