@@ -10,7 +10,7 @@ import type { UpdateInfo } from '@shared/types'
  *
  * 安卓没有应用内下载安装（平板装 APK 交给系统），所以这里只负责「有没有新版本」。
  */
-const REPO = 'sunmanxu/MovieSMX-Android-HD'
+const REPO = 'sunmanxu/MovieSMX-Android'
 const API = `https://api.github.com/repos/${REPO}`
 export const RELEASES_URL = `https://github.com/${REPO}/releases/latest`
 

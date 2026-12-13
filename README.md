@@ -109,10 +109,28 @@ adb forward tcp:9333 localabstract:webview_devtools_remote_$appPid
 
 发版步骤（三处版本号必须一致）：
 
-1. 改 `src/native/version.ts` 的 `APP_VERSION`、`package.json`、`android/app/build.gradle`（`versionName`）
-2. `git tag vX.Y.Z` 并推送
-3. GitHub 建 Release，正文写本版改动，附件传 APK（`MovieSMX-Android-vX.Y.Z.apk`）
-4. 装老版本的手机下次打开就会显示橙色「有更新版本」
+1. 改 `src/native/version.ts` 的 `APP_VERSION`、`package.json`、`android/app/build.gradle`（`versionName` 和 `versionCode`，后者每次 +1）
+2. `npx vite build && npx cap sync android`，再 `cd android && gradlew.bat assembleRelease`
+3. `git tag vX.Y.Z` 并推送
+4. GitHub 建 Release，正文写本版改动，附件传 APK（`MovieSMX-Android-vX.Y.Z.apk`）
+5. 装老版本的手机下次打开就会显示橙色「有更新版本」
+
+### 发布签名
+
+release 包用 `apksigner` 之外的普通签名配置，凭据在 `android/keystore.properties`（**已 gitignore，不进仓库**）：
+
+```
+storeFile=E:\\Projects\\_keys\\moviesmx-phone.jks
+storePassword=***
+keyAlias=moviesmx
+keyPassword=***
+```
+
+- keystore 本体在 `E:\Projects\_keys\moviesmx-phone.jks`，**要备份**：换了它以后所有机器都得先卸载才能装新版。
+- `build.gradle` 读不到 `keystore.properties` 时会退化成未签名 release 包（能编出来但装不上），不会静默用 debug key。
+- 校验：`apksigner verify --print-certs app-release.apk`，证书应为 `CN=SunManxu, OU=MovieSMX, O=SMX`。
+- 装的时候如果报 `INSTALL_FAILED_USER_RESTRICTED`，是 HyperOS 的「USB 安装」没开；
+  也可以 `adb shell settings put global adb_install_need_confirm 0` 之后再装。
 
 ## 片源可达性
 
@@ -309,7 +327,7 @@ danmu-api 搜一集的时候会同时给出 B站 / 爱奇艺 / 腾讯 / 360 / �
 
 弹幕必须和 PC 在同一个 Wi-Fi 下、PC 开着 MovieSMX 才有；PC 没开机时播放页那行字会写"连不上弹幕服务"。
 
-## 当前进度（v0.1.0）
+## 当前进度（v1.0.0）
 
 已完成：首页海报墙、分类、详情页、聚合搜索、多片源列表、播放页、HLS 播放、
 自动换源、继续观看、收藏、设置里的订阅管理、启动自动检查新版本、
@@ -321,5 +339,8 @@ danmu-api 搜一集的时候会同时给出 B站 / 爱奇艺 / 腾讯 / 360 / �
 返回键接上 androidx `OnBackPressedDispatcher`，能逐层关浮层、退页面，最后才退出应用；
 搜索页空态会列「最近搜索」（localStorage 存最近 8 条，可一键清空）。
 
+横屏整套：详情页两栏、侧栏压缩、弹幕设置收到右侧窄卡、海报墙 7 列、挖孔左右避让；
+弹幕「垂直位置」可调（0–40%），显示区域下限降到 10%。
+
 未做：豆瓣登录与评分同步、电视直播真正点开播放的回归、搜索页真机键盘输入流程、
-横屏下的控制条核对、屏幕常亮、发版打包（APK / tag / Release）。
+屏幕常亮、应用内下载安装 APK（仍跳 Release 页）。
