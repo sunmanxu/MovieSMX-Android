@@ -755,6 +755,29 @@ a.section-more:hover {
   text-shadow: 0 2px 18px rgba(0, 0, 0, 0.55);
 }
 
+/* 图在下载中：首字收起来，底下走一道很轻的扫光，明确是"还在加载"而不是"没图" */
+.poster.is-loading .poster-ph {
+  color: transparent;
+  text-shadow: none;
+  background: linear-gradient(
+    100deg,
+    rgba(255, 255, 255, 0.035) 30%,
+    rgba(255, 255, 255, 0.085) 50%,
+    rgba(255, 255, 255, 0.035) 70%
+  );
+  background-size: 220% 100%;
+  animation: ph-shimmer 1.35s linear infinite;
+}
+
+@keyframes ph-shimmer {
+  from {
+    background-position: 160% 0;
+  }
+  to {
+    background-position: -60% 0;
+  }
+}
+
 .vod-card {
   width: 152px;
   flex: 0 0 152px;

@@ -159,11 +159,13 @@ export function Poster({ src, name, year, sub, siteId, vodId, className, noBadge
   }, [broken])
 
   const show = !broken && Boolean(finalSrc)
+  // 图还没到位时别把大字首字亮出来（一屏大字母看着像"封面挂了"），换成微光骨架
+  const loading = near && !loaded && !broken && Boolean(finalSrc)
   // 重试时给 URL 挂个小尾巴：换一次浏览器缓存键，免得又拿到刚才那个 404
   const imgSrc = retry > 0 ? `${finalSrc}${finalSrc.includes('?') ? '&' : '?'}rt=${retry}` : finalSrc
   return (
-    <div className={`poster${className ? ` ${className}` : ''}`} ref={box}>
-      {/* 占位常驻在最底层：图没到位时它顶着，图淡入后自然盖住 */}
+    <div className={`poster${loading ? ' is-loading' : ''}${className ? ` ${className}` : ''}`} ref={box}>
+      {/* 占位常驻在最底层：加载中是微光骨架，真失败才退成首字 */}
       <span className="poster-ph">{name.slice(0, 1)}</span>
       {show && near ? (
         <img

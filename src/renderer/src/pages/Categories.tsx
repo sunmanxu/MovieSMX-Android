@@ -173,6 +173,9 @@ export function Categories(): JSX.Element {
     setItems(fresh ? hit.items : [])
     setHasMore(fresh ? hit.hasMore : true)
     setErr('')
+    // 换分类回到顶部：新片单从第一排开始看，别停在上一类滚到的位置看着像空白
+    const scroller = document.querySelector('.app-content')
+    if (scroller) scroller.scrollTop = 0
     void load(cat, 0, true)
   }, [cat, load])
 
