@@ -243,6 +243,8 @@ textarea {
 
 .app-content {
   padding-bottom: calc(8px + var(--inset-bottom));
+  /* 滑到头别再被拽出一截空白（安卓 WebView 的 over-scroll 拉伸最像"多出来的空档"） */
+  overscroll-behavior-y: contain;
 }
 
 .page {
@@ -669,10 +671,28 @@ textarea {
   display: flex;
   flex-direction: column;
   gap: 10px;
+  /*
+   * 和分类胶囊同一层级吸顶：卡上来了先被分类条挡住，再被这条挡住，
+   * 电影/剧集和排序按钮永远在手下。高度由 Categories 量出来写进 --cat-bar-h。
+   */
+  position: sticky;
+  top: var(--cat-bar-h, 39px);
+  z-index: 38;
+  padding: 4px 0 6px;
+  background: var(--bg);
+  box-shadow: 0 1px 0 rgba(255, 255, 255, 0.04);
 }
 
 .ip-wrap {
   gap: 12px;
+}
+
+/*
+ * 漫威 / DC 页滚到最后一排卡就停：page 的底距收到 10px，
+ * 不再给出一大截"还能往下滑"的空盘。
+ */
+.page:has(.ip-panes) {
+  padding-bottom: calc(10px + var(--inset-bottom));
 }
 
 .ip-tools {
@@ -721,6 +741,22 @@ textarea {
 /* 系列聚合那一排胶囊也压一档 */
 .ip-filter {
   gap: 6px;
+}
+
+/* 内置片单：计数旁边那句说明小一号、淡一点，别抢「129 部」的眼 */
+.ip-offline-tag {
+  color: var(--text-4);
+  font-size: 10.5px;
+}
+
+/* 内置片单的卡不是 <Link>，样式和链接卡保持一致 */
+.vod-card-static {
+  cursor: pointer;
+  -webkit-tap-highlight-color: transparent;
+}
+
+.vod-card-static[aria-busy='true'] {
+  opacity: 0.6;
 }
 
 .ip-chip {
@@ -1881,6 +1917,132 @@ body.mx-idle .player-top {
   .upd-panel {
     width: min(520px, 74vw);
     max-height: 88vh;
+  }
+}
+
+/* ------------------------------------------------ 下载完成 · 安装确认弹层 */
+/*
+ * 下完不再只靠屏幕最下面那条进度条说话：直接浮一个居中的确认层，
+ * 一眼就能看见「装 / 稍后」。层级从下往上：分类条 40 → 进度条 76 → 更新弹窗 80
+ * → 这一层 86 → toast 200。
+ */
+.inst-mask {
+  position: fixed;
+  inset: 0;
+  z-index: 86;
+  display: grid;
+  place-items: center;
+  padding: 22px;
+  background: rgba(0, 0, 0, 0.62);
+  backdrop-filter: blur(4px);
+  -webkit-backdrop-filter: blur(4px);
+  animation: inst-fade 150ms ease-out;
+}
+
+@keyframes inst-fade {
+  from {
+    opacity: 0;
+  }
+}
+
+.inst-panel {
+  width: min(320px, 84vw);
+  padding: 20px 18px 16px;
+  border-radius: 18px;
+  border: 1px solid var(--line-2);
+  background: var(--bg-2);
+  box-shadow: 0 24px 64px rgba(0, 0, 0, 0.6);
+  text-align: center;
+  animation: inst-pop 220ms var(--ease-out);
+}
+
+@keyframes inst-pop {
+  from {
+    opacity: 0;
+    transform: translateY(12px) scale(0.96);
+  }
+}
+
+.inst-badge {
+  width: 46px;
+  height: 46px;
+  margin: 0 auto 12px;
+  display: grid;
+  place-items: center;
+  border-radius: 14px;
+  border: 1px solid rgba(61, 126, 255, 0.32);
+  background: rgba(61, 126, 255, 0.14);
+  color: var(--accent);
+}
+
+.inst-title {
+  margin: 0 0 6px;
+  font-size: 15px;
+  font-weight: 600;
+  color: var(--text-1);
+}
+
+.inst-note {
+  margin: 0;
+  font-size: 12px;
+  line-height: 1.55;
+  color: var(--text-3);
+}
+
+.inst-actions {
+  display: flex;
+  gap: 8px;
+  margin-top: 16px;
+}
+
+.inst-btn {
+  flex: 1 1 0;
+  min-width: 0;
+  height: 38px;
+  padding: 0 10px;
+  border-radius: 11px;
+  border: 1px solid var(--line-2);
+  background: transparent;
+  color: var(--text-2);
+  font-size: 13px;
+  white-space: nowrap;
+}
+
+.inst-btn:active {
+  background: rgba(255, 255, 255, 0.07);
+  color: var(--text);
+}
+
+.inst-btn.is-primary {
+  border-color: transparent;
+  background: var(--accent);
+  color: #fff;
+  font-weight: 600;
+}
+
+.inst-btn.is-primary:active {
+  background: #2f6fdc;
+}
+
+/* 横屏：屏幕矮，弹层别再竖着长，宽度放宽、上下收紧 */
+@media (orientation: landscape) and (max-height: 560px) {
+  .inst-panel {
+    width: min(380px, 62vw);
+    padding: 16px 18px 13px;
+  }
+
+  .inst-badge {
+    width: 40px;
+    height: 40px;
+    margin-bottom: 9px;
+  }
+
+  .inst-actions {
+    margin-top: 12px;
+  }
+
+  .inst-btn {
+    height: 33px;
   }
 }
 

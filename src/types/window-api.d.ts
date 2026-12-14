@@ -50,7 +50,15 @@ declare global {
         feed: (
           owner: 'marvel' | 'dc',
           force?: boolean
-        ) => Promise<{ items: Vod[]; running: boolean; done: number; total: number; at: number }>
+        ) => Promise<{
+          items: Vod[]
+          running: boolean
+          done: number
+          total: number
+          at: number
+          /** true = 这批是包里的内置片单（联网没搜到 / 断网兜底） */
+          offline?: boolean
+        }>
       }
       categoryFeed: (bucket: CatKey, page: number) => Promise<CatFeed>
       search: (wd: string, streamId?: string) => Promise<VodBundle[]>

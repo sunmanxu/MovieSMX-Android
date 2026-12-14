@@ -23,6 +23,14 @@
             </intent-filter>
         </activity>
 
+        <!-- 豆瓣登录窗口：App 内 WebView，登录成功后同进程读 Cookie -->
+        <activity
+            android:name=".DoubanLoginActivity"
+            android:exported="false"
+            android:theme="@style/AppTheme.NoActionBar"
+            android:configChanges="orientation|keyboardHidden|keyboard|screenSize|smallestScreenSize|screenLayout|uiMode|density"
+            android:windowSoftInputMode="adjustResize" />
+
         <provider
             android:name="androidx.core.content.FileProvider"
             android:authorities="${applicationId}.fileprovider"

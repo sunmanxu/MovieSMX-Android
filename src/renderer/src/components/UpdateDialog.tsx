@@ -63,12 +63,17 @@ export function UpdateDialog({ onClose }: { onClose: () => void }): JSX.Element 
   useEffect(() => {
     if (!started.current) return
     if (dl.phase === 'running') setPhase('running')
-    else if (dl.phase === 'done') setPhase('done')
-    else if (dl.phase === 'error') {
+    else if (dl.phase === 'done') {
+      /*
+       * 下完就退场：交给屏幕中间那个「已下载 / 立即安装」确认层，
+       * 别让两个弹窗叠在一起（这一版之前就是弹窗套弹窗、再加底部一条，看着乱）。
+       */
+      onClose()
+    } else if (dl.phase === 'error') {
       setPhase('error')
       setMsg(dl.error)
     }
-  }, [dl.phase, dl.error])
+  }, [dl.phase, dl.error, onClose])
 
   async function download(): Promise<void> {
     if (!info) return

@@ -6,6 +6,7 @@ import { checkMedia } from './mediaCheck'
 import { pickPlayable } from './pickSource'
 import { checkUpdate } from './update'
 import { openInBrowser } from './appUpdate'
+import { doubanWebLogin } from './shell'
 import { ipFeed } from './ipfeed'
 import { danmakuBase, fetchDanmaku, fetchDanmakuFrom, forgetPick, searchDanmaku, setDanmakuBase } from './danmaku'
 import { APP_VERSION } from './version'
@@ -28,11 +29,19 @@ function buildApi(): Window['api'] {
       set: async (patch: Partial<AppSettings>) => setSettings(patch)
     },
 
-    doubanLogin: async () => ({
-      ok: false,
-      error: '平板端暂未支持一键登录，请到设置里粘贴 Cookie'
-    }),
-    doubanInterests: async () => ({ ok: false, total: 0, items: [], error: '暂未支持' }),
+    // 豆瓣登录：App 内 WebView 登录窗口，登录成功后同进程直接读出 Cookie
+    doubanLogin: async () => doubanWebLogin(),
+    // 豆瓣片单（看过 / 想看）这一版还没接，登录只用来拉评分；文案别让用户以为再登一次就能出片
+    doubanInterests: async () => {
+      const s = await getSettings()
+      const has = Boolean((s.doubanCookie ?? '').trim())
+      return {
+        ok: false,
+        total: 0,
+        items: [],
+        error: has ? '豆瓣片单这一版还没接上，回首页照样能看豆瓣分' : '还没登录豆瓣'
+      }
+    },
 
     subs: {
       list: async () => svc.listSubs(),

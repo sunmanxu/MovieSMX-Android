@@ -62,7 +62,7 @@ export function IpCategory({ owner }: { owner: Owner }): JSX.Element {
   })
   const [items, setItems] = useState<Vod[]>([])
   const [loaded, setLoaded] = useState(false)
-  const [scan, setScan] = useState({ running: false, done: 0, total: 0, at: 0 })
+  const [scan, setScan] = useState({ running: false, done: 0, total: 0, at: 0, offline: false })
   const [tick, setTick] = useState(0)
   const alive = useRef(true)
   const forceRef = useRef(false)
@@ -79,7 +79,13 @@ export function IpCategory({ owner }: { owner: Owner }): JSX.Element {
         const r = await window.api.ip.feed(owner, force)
         if (!alive.current) return
         setItems(r.items)
-        setScan({ running: r.running, done: r.done, total: r.total, at: r.at })
+        setScan({
+          running: r.running,
+          done: r.done,
+          total: r.total,
+          at: r.at,
+          offline: Boolean(r.offline)
+        })
         // 第一次拿到结果才算「载入过」，之前一律按还在加载处理，别误报「没有片」
         setLoaded(true)
         if (r.running) timer = window.setTimeout(() => void pull(), 250)
@@ -233,6 +239,12 @@ export function IpCategory({ owner }: { owner: Owner }): JSX.Element {
           <span className="cat-count">
             <span className="spin" /> 正在读取片单…
           </span>
+        ) : scan.offline ? (
+          // 这批是包里焊着的片单：明说着，别让人以为线上已经有这么多片源
+          <span className="cat-count">
+            {scan.running ? <span className="spin" /> : null} 内置片单 {pool.length} 部
+            <span className="ip-offline-tag">{scan.running ? ' · 正在联网核片' : ' · 联网自动更新'}</span>
+          </span>
         ) : scan.running ? (
           <span className="cat-count">
             <span className="spin" /> 正在扫片源 {scan.done}/{scan.total}
@@ -250,7 +262,7 @@ export function IpCategory({ owner }: { owner: Owner }): JSX.Element {
           disabled={scan.running}
           onClick={() => {
             forceRef.current = true
-            setScan({ running: true, done: 0, total: 0, at: 0 })
+            setScan({ running: true, done: 0, total: 0, at: 0, offline: false })
             setTick((n) => n + 1)
           }}
         >

@@ -179,9 +179,11 @@ export function Douban(): JSX.Element {
         <div className="empty">
           <Icon name="star" size={24} />
           <p>{cur.error}</p>
-          <button type="button" className="btn btn-primary" onClick={() => void login()}>
-            登录豆瓣
-          </button>
+          {cur.error.includes('登录') ? (
+            <button type="button" className="btn btn-primary" onClick={() => void login()}>
+              登录豆瓣
+            </button>
+          ) : null}
         </div>
       ) : null}
 

@@ -112,39 +112,42 @@ function hlsLoader(referer?: string, onFatal?: (reason: string) => void) {
   }
 }
 
-/** 控制条图标：和 Icon 组件同一套 24 网格线性风格，直接内联成字符串给 Artplayer */
+/** 控制条图标：走统一图标库（sprite 已内联进 index.html，id = i-<槽位名>） */
 const ICON_PATH = {
-  left: '<path d="m14 5-7 7 7 7"/>',
-  right: '<path d="m10 5 7 7-7 7"/>',
-  /** 上一集：竖线 + 双左三角（skip back） */
-  skipPrev: '<path d="M6 5v14"/><path d="M18 6.5 9.5 12l8.5 5.5z"/>',
-  /** 下一集：右三角 + 竖线（skip next） */
-  skipNext: '<path d="M18 5v14"/><path d="M6 6.5 14.5 12 6 17.5z"/>',
-  /** 小窗：左上大框 + 右下小框，两个错开（经典浮窗符号） */
-  windowMini:
-    '<rect x="2.6" y="3.2" width="12.6" height="9.4" rx="2.2"/><rect x="9.4" y="11.8" width="12" height="9" rx="2.2"/>',
-  layers: '<path d="m12 3 8 4.5-8 4.5-8-4.5z"/><path d="m4 12 8 4.5 8-4.5M4 16.5 12 21l8-4.5"/>'
+  left: 'chevron-left',
+  right: 'chevron-right',
+  /** 上一集 */
+  skipPrev: 'skip-prev',
+  /** 下一集 */
+  skipNext: 'skip-next',
+  /** 小窗 */
+  windowMini: 'window-mini',
+  layers: 'layers'
 } as const
 
+/** 字符串场景下的统一图标：sprite 里取 <symbol id="i-xxx"> */
+function ctlSvg(icon: keyof typeof ICON_PATH, size: number, weight: number): string {
+  return `<svg viewBox="0 0 24 24" width="${size}" height="${size}" fill="none" stroke="currentColor" stroke-width="${weight}" stroke-linecap="round" stroke-linejoin="round"><use href="#i-${ICON_PATH[icon]}"/></svg>`
+}
+
 function ctlHtml(icon: keyof typeof ICON_PATH, label: string): string {
-  const svg = `<svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round">${ICON_PATH[icon]}</svg>`
+  const svg = ctlSvg(icon, 15, 1.7)
   return `<span class="mx-ctl">${svg}<span class="mx-ctl-txt">${label}</span></span>`
 }
 
 /** 只有图标的按钮（上一集 / 下一集） */
 function ctlIcon(icon: keyof typeof ICON_PATH): string {
-  const svg = `<svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">${ICON_PATH[icon]}</svg>`
+  const svg = ctlSvg(icon, 18, 1.8)
   return `<span class="mx-ctl mx-ctl-ico">${svg}</span>`
 }
 
 /** 齿轮角标（设置按钮右下角）：实心齿轮，缩到 12.5px 也读得出是齿轮 */
 const GEAR =
   'M19.14 12.94c.04-.3.06-.61.06-.94 0-.32-.02-.64-.07-.94l2.03-1.58c.18-.14.23-.41.12-.61l-1.92-3.32c-.12-.22-.37-.29-.59-.22l-2.39.96c-.5-.38-1.03-.7-1.62-.94l-.36-2.54c-.04-.24-.24-.41-.48-.41h-3.84c-.24 0-.43.17-.47.41l-.36 2.54c-.59.24-1.13.57-1.62.94l-2.39-.96c-.22-.08-.47 0-.59.22L2.74 8.87c-.12.21-.08.47.12.61l2.03 1.58c-.05.3-.09.63-.09.94s.02.64.07.94l-2.03 1.58c-.18.14-.23.41-.12.61l1.92 3.32c.12.22.37.29.59.22l2.39-.96c.5.38 1.03.7 1.62.94l.36 2.54c.05.24.24.41.48.41h3.84c.24 0 .44-.17.47-.41l.36-2.54c.59-.24 1.13-.56 1.62-.94l2.39.96c.22.08.47 0 .59-.22l1.92-3.32c.12-.22.07-.47-.12-.61l-2.01-1.58zM12 15.6c-1.98 0-3.6-1.62-3.6-3.6s1.62-3.6 3.6-3.6 3.6 1.62 3.6 3.6-1.62 3.6-3.6 3.6z'
-const DM_CHECK = '<path d="m5 12.5 4.5 4.5L19 7"/>'
 
 /** 开关按钮右下角的小标记：开着才挂对勾，关着干脆不渲染角标 */
 function dmFlagSvg(): string {
-  return `<svg viewBox="0 0 24 24" width="10" height="10" fill="none" stroke="currentColor" stroke-width="3.8" stroke-linecap="round" stroke-linejoin="round">${DM_CHECK}</svg>`
+  return `<svg viewBox="0 0 24 24" width="10" height="10" fill="none" stroke="currentColor" stroke-width="3.8" stroke-linecap="round" stroke-linejoin="round"><use href="#i-check"/></svg>`
 }
 
 /**

@@ -2358,6 +2358,12 @@ a.section-more:hover {
  */
 .ip-panes {
   position: relative;
+  /*
+   * 隐身的另一块厂牌是绝对定位的：不裁一下，它的高度照样算进外层滚动范围，
+   * 于是滚过当前厂牌最后一张卡之后还能再滑一大截什么都看不见的空白。
+   * 用 clip 而不是 hidden —— clip 不建滚动容器，里面那条吸顶工具条照样吸得住。
+   */
+  overflow: clip;
 }
 
 .ip-pane {

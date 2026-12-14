@@ -1,8 +1,87 @@
-import { Link } from 'react-router-dom'
-import type { Vod } from '@shared/types'
+import { useState } from 'react'
+import { Link, useNavigate } from 'react-router-dom'
+import type { Vod, VodBundle } from '@shared/types'
+import { toast } from '@/store'
 import { Poster } from './Poster'
 
+const norm = (s: string): string => s.replace(/[\s·・:：\-—()（）.]/g, '').toLowerCase()
+
+function CardBody({ vod }: { vod: Vod }): JSX.Element {
+  return (
+    <div className="vod-card-body">
+      <div className="vod-card-name">{vod.name}</div>
+      <div className="vod-card-sub">{vod.remarks || vod.year || vod.siteName}</div>
+    </div>
+  )
+}
+
+/**
+ * 内置片单里的卡（siteId === 'ipstatic'）没有真片源 id，点下去不能直接进详情，
+ * 先拿片名去各站搜一遍：搜到就跳真卡片，搜不到就明说。
+ */
+function StaticCard({ vod }: { vod: Vod }): JSX.Element {
+  const navigate = useNavigate()
+  const [busy, setBusy] = useState(false)
+
+  async function open(): Promise<void> {
+    if (busy) return
+    setBusy(true)
+    toast(`正在站内找《${vod.name}》…`)
+    try {
+      const all = (await window.api.search(vod.name)) as VodBundle[]
+      const flat = all.flatMap((b) => b.items ?? [])
+      const t = norm(vod.name)
+      const sameYear = vod.year ? flat.filter((v) => (v.year || '').startsWith(vod.year)) : []
+      const hit =
+        flat.find((v) => norm(v.name) === t) ??
+        sameYear.find((v) => norm(v.name) === t) ??
+        sameYear[0] ??
+        flat.find((v) => {
+          const n = norm(v.name)
+          return n.length > 2 && (n.includes(t) || t.includes(n))
+        }) ??
+        null
+      if (!hit) {
+        toast('站里暂时没搜到这部，等片源更新再点一次')
+        return
+      }
+      navigate(`/detail/${encodeURIComponent(hit.siteId)}/${encodeURIComponent(hit.vodId)}`, {
+        state: hit
+      })
+    } catch {
+      toast('搜索出错了，稍后再试')
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  return (
+    <a
+      className="vod-card vod-card-static"
+      role="button"
+      tabIndex={0}
+      title={vod.name}
+      aria-busy={busy}
+      onClick={() => void open()}
+      onKeyDown={(e) => {
+        if (e.key === 'Enter' || e.key === ' ') void open()
+      }}
+    >
+      <Poster
+        src={vod.pic}
+        name={vod.name}
+        year={vod.year}
+        sub={vod.sub}
+        siteId={vod.siteId}
+        vodId={vod.vodId}
+      />
+      <CardBody vod={vod} />
+    </a>
+  )
+}
+
 export function VodCard({ vod }: { vod: Vod }): JSX.Element {
+  if (vod.siteId === 'ipstatic') return <StaticCard vod={vod} />
   const to = `/detail/${encodeURIComponent(vod.siteId)}/${encodeURIComponent(vod.vodId)}`
   // 顺带把这张卡的资料带到详情页，先铺版面再去补简介/选集
   return (
@@ -15,10 +94,7 @@ export function VodCard({ vod }: { vod: Vod }): JSX.Element {
         siteId={vod.siteId}
         vodId={vod.vodId}
       />
-      <div className="vod-card-body">
-        <div className="vod-card-name">{vod.name}</div>
-        <div className="vod-card-sub">{vod.remarks || vod.year || vod.siteName}</div>
-      </div>
+      <CardBody vod={vod} />
     </Link>
   )
 }

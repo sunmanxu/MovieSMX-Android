@@ -3,6 +3,7 @@ import { ipKeywords, ipTagOf } from '@shared/ipdb'
 import { searchSite } from './cms'
 import { activeSites } from './service'
 import { JsonFile } from './store'
+import { staticIpPool } from './ipstatic'
 
 /**
  * 漫威 / DC 分类的片池（逻辑与桌面版 ipfeed.ts 一致）。
@@ -167,18 +168,55 @@ export interface IpFeedResult {
   total: number
   /** 缓存时间戳，0 表示还没扫过 */
   at: number
+  /** 这批是包里焊着的片单（线上没搜到 / 断网时的兜底） */
+  offline?: boolean
 }
+
+/**
+ * 线上一条都没扫到（断网、片源全挂、或者刚从冷启动打开）就先铺内置片单，
+ * 至少海报墙是满的；等扫到了真卡片再自然换掉。
+ */
+async function fallback(owner: Owner, items: Vod[]): Promise<{ items: Vod[]; offline: boolean }> {
+  if (items.length) return { items, offline: false }
+  const pack = await staticIpPool(owner)
+  return { items: pack, offline: pack.length > 0 }
+}
+
+/**
+ * 内置片单在台上时，隔一会儿再试一遍线上 —— 断网打开、之后连上网，
+ * 页面自己就能换回真卡片，不用手动点「重扫」。
+ * 两次重试至少隔 25 秒：轮询是 250ms 一次，不挡一下会空转。
+ */
+const RETRY_GAP = 25_000
+const retryNext = new Map<Owner, number>()
 
 /** 前端轮询入口：有新鲜缓存就直接给，没有就顺手扫一小批再给 */
 export async function ipFeed(owner: Owner, force = false): Promise<IpFeedResult> {
   const f = await store()
   const pool = f.get()[owner]
   if (!force && pool && Date.now() - pool.at < TTL) {
-    return { items: pool.items, running: false, done: 0, total: 0, at: pool.at }
+    const r = await fallback(owner, pool.items)
+    if (r.offline) {
+      // 缓存里一条真片都没有：当成还没扫过，到点再试一轮，别让内置片单焊死在这儿
+      if (Date.now() >= (retryNext.get(owner) ?? 0)) {
+        retryNext.set(owner, Date.now() + RETRY_GAP)
+        scans.delete(owner)
+        f.update((all) => {
+          const next = { ...all }
+          delete next[owner]
+          return next
+        })
+        return { items: r.items, running: true, done: 0, total: 0, at: pool.at, offline: true }
+      }
+      return { items: r.items, running: true, done: 0, total: 0, at: pool.at, offline: true }
+    }
+    retryNext.delete(owner)
+    return { items: r.items, running: false, done: 0, total: 0, at: pool.at }
   }
 
   if (force) {
     scans.delete(owner)
+    retryNext.delete(owner)
     f.update((all) => {
       const next = { ...all }
       delete next[owner]
@@ -191,19 +229,44 @@ export async function ipFeed(owner: Owner, force = false): Promise<IpFeedResult>
 
   const fresh = f.get()[owner]
   if (!scans.has(owner) && fresh) {
+    const r = await fallback(owner, fresh.items)
+    if (r.offline) {
+      // 这一轮扫下来一条真片都没有：同样当成没扫过，到点再试
+      if (Date.now() >= (retryNext.get(owner) ?? 0)) {
+        retryNext.set(owner, Date.now() + RETRY_GAP)
+        scans.delete(owner)
+        f.update((all) => {
+          const next = { ...all }
+          delete next[owner]
+          return next
+        })
+      }
+      return {
+        items: r.items,
+        running: true,
+        done: 0,
+        total: st.keywords.length,
+        at: fresh.at,
+        offline: true
+      }
+    }
+    retryNext.delete(owner)
     return {
-      items: fresh.items,
+      items: r.items,
       running: false,
       done: st.keywords.length,
       total: st.keywords.length,
       at: fresh.at
     }
   }
+  const r = await fallback(owner, dedupe(st.items))
+  if (!r.offline) retryNext.delete(owner)
   return {
-    items: dedupe(st.items),
+    items: r.items,
     running: true,
     done: Math.min(st.cursor, st.keywords.length),
     total: st.keywords.length,
-    at: 0
+    at: 0,
+    offline: r.offline
   }
 }

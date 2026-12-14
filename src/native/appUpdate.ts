@@ -80,6 +80,8 @@ export interface DlState {
   version: string
   /** 系统没给「安装未知应用」权限 */
   needPermission: boolean
+  /** 下完是否直接弹居中「安装」确认层；App 冷启动恢复上次下载的包时不弹 */
+  autoSheet: boolean
 }
 
 const INIT: DlState = {
@@ -94,7 +96,8 @@ const INIT: DlState = {
   path: '',
   error: '',
   version: '',
-  needPermission: false
+  needPermission: false,
+  autoSheet: true
 }
 
 let state: DlState = INIT
@@ -163,7 +166,9 @@ export async function restoreDownloaded(): Promise<void> {
       version: rec.version ?? '',
       received: r.size,
       total: r.size,
-      lineName: rec.line ?? ''
+      lineName: rec.line ?? '',
+      // 冷启动不砸一个弹窗糊用户一脸，只在底部条上留个「安装」
+      autoSheet: false
     })
   } catch {
     /* 查不到就当没有 */

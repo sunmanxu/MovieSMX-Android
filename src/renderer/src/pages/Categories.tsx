@@ -115,6 +115,31 @@ export function Categories(): JSX.Element {
   const hasMoreRef = useRef(true)
   const catRef = useRef<CatKey>(cat)
   const sentinel = useRef<HTMLDivElement>(null)
+  const barRef = useRef<HTMLDivElement>(null)
+
+  /**
+   * 分类条吸顶后的真实高度 → CSS 变量 --cat-bar-h。
+   * 漫威 / DC 的「电影/剧集 + 排序」工具条要贴着它吸顶，差 1px 就会漏出一条卡片的缝，
+   * 所以这里量出来再喂给 CSS，而不是写死一个猜的高度（竖屏 / 横屏 / 挖孔都不一样）。
+   */
+  useEffect(() => {
+    const el = barRef.current
+    if (!el) return
+    const push = (): void => {
+      const h = Math.round(el.getBoundingClientRect().height)
+      if (h > 0) document.documentElement.style.setProperty('--cat-bar-h', `${h}px`)
+    }
+    push()
+    const ro = typeof ResizeObserver !== 'undefined' ? new ResizeObserver(push) : null
+    ro?.observe(el)
+    window.addEventListener('resize', push)
+    window.addEventListener('orientationchange', push)
+    return () => {
+      ro?.disconnect()
+      window.removeEventListener('resize', push)
+      window.removeEventListener('orientationchange', push)
+    }
+  }, [])
 
   const load = useCallback(async (target: CatKey, next: number, reset: boolean): Promise<void> => {
     if (isIp(target)) return
@@ -226,7 +251,7 @@ export function Categories(): JSX.Element {
 
   return (
     <div className="page">
-      <div className="cat-bar">
+      <div className="cat-bar" ref={barRef}>
         <div className="chip-row" role="tablist" aria-label="片源分类">
           {CHIPS.map((c) => (
             <button

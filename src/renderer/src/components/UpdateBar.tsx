@@ -1,4 +1,4 @@
-import { useSyncExternalStore } from 'react'
+import { useEffect, useState, useSyncExternalStore } from 'react'
 import {
   cancelUpdate,
   dismissDownload,
@@ -10,6 +10,7 @@ import {
 } from '@native/appUpdate'
 import { toast } from '@/store'
 import { Icon } from './Icon'
+import { InstallSheet } from './InstallSheet'
 
 /** 「12.3 MB/s」/「860 KB/s」 */
 export function fmtSpeed(bps: number): string {
@@ -23,16 +24,36 @@ export function fmtMb(bytes: number): string {
   return `${(bytes / 1048576).toFixed(1)} MB`
 }
 
+/** 已经问过「装不装」的那个包；用户选过「稍后」就别在切页回来时又砸一次 */
+let askedPath = ''
+
 /**
  * 下载进度条：钉在底部导航上方、跨页面常驻。
  *
  * 更新弹窗关掉它也不走 —— 这是老大明确要的：点了下载去干别的，
- * 回来还能看见进度，不至于「不知道下到哪了」。下完这一条自己变成「安装」按钮。
+ * 回来还能看见进度，不至于「不知道下到哪了」。下完自己变成「安装」按钮，
+ * 并且先浮一个居中的确认层问一句，别让人去屏幕最下面找。
  */
 export function UpdateBar(): JSX.Element | null {
   const st = useSyncExternalStore(subscribeDl, dlState, dlState)
+  /** 下完自动浮出居中安装确认层；用户选「稍后」就不再冒头，底部条还留着随时装 */
+  const [sheet, setSheet] = useState(false)
+
+  useEffect(() => {
+    if (st.phase === 'done') {
+      if (st.autoSheet && askedPath !== st.path) {
+        askedPath = st.path
+        setSheet(true)
+      }
+    } else {
+      askedPath = ''
+      setSheet(false)
+    }
+  }, [st.phase, st.autoSheet, st.path])
 
   if (st.phase === 'idle') return null
+  // 居中弹层在的时候，底部那条就别再冒出来，两层叠着看着乱
+  if (sheet && st.phase === 'done') return <InstallSheet open onClose={() => setSheet(false)} />
 
   const speed = fmtSpeed(st.speed)
   const size = st.total ? fmtMb(st.total) : ''
