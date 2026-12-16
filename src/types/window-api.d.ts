@@ -60,7 +60,13 @@ declare global {
           offline?: boolean
         }>
       }
-      categoryFeed: (bucket: CatKey, page: number) => Promise<CatFeed>
+      categoryFeed: (
+        bucket: CatKey,
+        page: number,
+        onPartial?: (feed: CatFeed) => void
+      ) => Promise<CatFeed>
+      /** 精选好片：跨榜单抽一屏名作；每搜完一批回调一次，先出的先铺 */
+      curatedMix: (n: number, salt: number, onPartial?: (list: Vod[]) => void) => Promise<Vod[]>
       search: (wd: string, streamId?: string) => Promise<VodBundle[]>
       onSearchChunk: (fn: (streamId: string, bundles: VodBundle[]) => void) => () => void
       detail: (siteId: string, vodId: string) => Promise<VodDetail | null>

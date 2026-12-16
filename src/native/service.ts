@@ -12,6 +12,7 @@ import type {
   VodBundle,
   VodDetail
 } from '@shared/types'
+import { CURATED, curatedRank } from '@shared/curated'
 import { detailSite, fetchText, listClasses, listSite, searchSite } from './cms'
 import { loadLive } from './live'
 import { PRESET_LIVE, PRESET_SITES } from './preset'
@@ -281,16 +282,53 @@ interface SiteClass {
   name: string
 }
 
-const classCache = new Map<string, { at: number; types: SiteClass[] }>()
+const CLASS_LS = 'moviesmx.classes.v1'
+const CLASS_TTL = 6 * 60 * 60_000
+
+interface ClassEntry {
+  at: number
+  types: SiteClass[]
+}
+
+const classCache = new Map<string, ClassEntry>()
+
+/** 站点分类表落盘：重启后直接读，省掉一整轮接口往返（首屏快一拍） */
+function hydrateClasses(): void {
+  if (classCache.size) return
+  try {
+    const raw = localStorage.getItem(CLASS_LS)
+    if (!raw) return
+    const db = JSON.parse(raw) as Record<string, ClassEntry>
+    for (const id of Object.keys(db)) {
+      const e = db[id]
+      if (e && Array.isArray(e.types) && e.types.length && Number(e.at)) classCache.set(id, e)
+    }
+  } catch {
+    /* 坏数据当没有 */
+  }
+}
+
+function saveClasses(): void {
+  try {
+    const out: Record<string, ClassEntry> = {}
+    for (const [id, e] of classCache) if (e.types.length) out[id] = e
+    localStorage.setItem(CLASS_LS, JSON.stringify(out))
+  } catch {
+    /* 配额满了算了，内存里还有 */
+  }
+}
 
 async function siteClasses(site: Site): Promise<SiteClass[]> {
+  hydrateClasses()
   const hit = classCache.get(site.id)
-  if (hit && Date.now() - hit.at < 30 * 60_000) return hit.types
+  if (hit && Date.now() - hit.at < CLASS_TTL) return hit.types
   try {
     const types = await listClasses(site)
     classCache.set(site.id, { at: Date.now(), types })
+    if (types.length) saveClasses()
     return types
   } catch {
+    // 失败也记一下（内存），免得同一次启动里反复重试拖慢首屏；空的不落盘
     classCache.set(site.id, { at: Date.now(), types: [] })
     return []
   }
@@ -310,56 +348,24 @@ async function bucketTypes(site: Site, bucket: CatKey): Promise<string[]> {
   return [...picked]
 }
 
-const STREAMS_PER_PAGE = 8
-const SOFT_WAIT = 4200
+const SOFT_WAIT = 3800
 
 export async function categoryFeed(
   bucket: CatKey,
-  page = 0
+  page = 0,
+  onPartial?: (feed: { items: Vod[]; hasMore: boolean }) => void
 ): Promise<{ items: Vod[]; hasMore: boolean }> {
   const sites = activeSites().slice(0, 6)
   if (!sites.length) return { items: [], hasMore: false }
 
-  const lists = await Promise.all(sites.map((s) => bucketTypes(s, bucket).catch(() => [] as string[])))
-  const all: { site: Site; typeId: string }[] = []
-  sites.forEach((site, i) => {
-    for (const typeId of lists[i]) all.push({ site, typeId })
-  })
-  if (!all.length) return { items: [], hasMore: false }
-
-  const k = Math.min(STREAMS_PER_PAGE, all.length)
-  const start = (page * k) % all.length
-  const round = Math.floor((page * k) / all.length)
-  const picks: { site: Site; typeId: string; pg: number }[] = []
-  for (let i = 0; i < k; i++) {
-    picks.push({ ...all[(start + i) % all.length], pg: 1 + round })
-  }
-
-  const got: Vod[][] = picks.map(() => [])
-  let filled = 0
-  const settled = picks.map((p, i) =>
-    cached(`cat:${p.site.id}:${p.typeId}:${p.pg}`, 5 * 60_000, () =>
-      listSite(p.site, p.pg, p.typeId, 7000)
-    )
-      .then((v) => {
-        got[i] = v
-        filled++
-      })
-      .catch(() => {
-        filled++
-      })
-  )
-  const allDone = Promise.all(settled)
-  await Promise.race([allDone, new Promise((r) => setTimeout(r, SOFT_WAIT))])
-  void allDone
-  if (!filled && SOFT_WAIT > 0) await allDone
-
+  const items: Vod[] = []
   const seenItem = new Set<string>()
   const byName = new Map<string, Vod>()
-  const items: Vod[] = []
-  let full = filled < picks.length
-  for (const value of got) {
+  let full = false
+
+  const absorb = (value: Vod[]): void => {
     if (value.length >= 15) full = true
+    let added = false
     for (const vod of value) {
       if (!vod.pic) continue
       const ik = `${vod.siteId}-${vod.vodId}`
@@ -378,8 +384,43 @@ export async function categoryFeed(
       seenItem.add(ik)
       byName.set(nk, vod)
       items.push(vod)
+      added = true
     }
+    if (added && onPartial) onPartial({ items: items.slice(), hasMore: full && page < 60 })
   }
+
+  /*
+   * 每个站各走各的：分类表 → 该分类第 N 个细分类 → 片单。
+   * 以前要等六个站的分类表全部回来才发片单请求，一个站卡 10 秒整页就跟着等 10 秒。
+   * 现在谁先回来先铺谁的片（先到的在前，后来的往后接），慢站不挡快站。
+   */
+  let started = 0
+  let done = 0
+  const tasks = sites.map(async (site) => {
+    try {
+      const types = await bucketTypes(site, bucket)
+      if (!types.length) return
+      const typeId = types[page % types.length]
+      const pg = 1 + Math.floor(page / types.length)
+      started++
+      try {
+        const v = await cached(`cat:${site.id}:${typeId}:${pg}`, 5 * 60_000, () =>
+          listSite(site, pg, typeId, 7000)
+        )
+        if (v.length) absorb(v)
+      } finally {
+        done++
+      }
+    } catch {
+      /* 单站失败不影响其他站 */
+    }
+  })
+  const allDone = Promise.all(tasks)
+  await Promise.race([allDone, new Promise((r) => setTimeout(r, SOFT_WAIT))])
+  void allDone
+  if (!items.length) await allDone
+  // 还有站没回来：后面可能还有货，留着继续往下滚
+  if (started > done) full = true
   return { items, hasMore: full && page < 60 }
 }
 
@@ -398,6 +439,181 @@ export async function warmFeeds(onItems?: (list: Vod[]) => void): Promise<void> 
       }
     })
   )
+}
+
+/* --------------------------------------------------------- 精选好片（名作墙） */
+
+const MIX_KEY = 'moviesmx.mix.v1'
+const MIX_TTL = 30 * 60_000
+const MIX_DISK_TTL = 12 * 3600_000
+
+function rand32(seed: number): () => number {
+  let a = seed >>> 0
+  return () => {
+    a = (a + 0x6d2b79f5) >>> 0
+    let t = Math.imul(a ^ (a >>> 15), 1 | a)
+    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296
+  }
+}
+
+function shuffled<T>(arr: T[], seed: number): T[] {
+  const rnd = rand32(seed)
+  const out = arr.slice()
+  for (let i = out.length - 1; i > 0; i--) {
+    const j = Math.floor(rnd() * (i + 1))
+    const t = out[i]
+    out[i] = out[j]
+    out[j] = t
+  }
+  return out
+}
+
+/** 搜到的片名得对得上片单那一条：只认同名或续集/副标题，别让「燃烧」搜出「燃烧吧！爸爸」 */
+function nameHit(found: string, want: string): boolean {
+  const a = nameKey(found)
+  const b = nameKey(want)
+  if (!a || !b) return false
+  if (a === b) return true
+  const raw = String(found).trim()
+  const target = String(want).trim()
+  if (!target || !raw.startsWith(target)) return false
+  const rest = raw.slice(target.length).trim()
+  if (!rest) return true
+  return /^([0-9]{1,2}|第[0-9一二三四五六七八九十百]{1,3}[季部集篇]|[：:\-—·（(【\[])/.test(rest)
+}
+
+/** 片单去重（原表里有重复片名），并打上原始排名 */
+const MIX_POOL = (() => {
+  const seen = new Set<string>()
+  const out: { name: string; rank: number }[] = []
+  for (const it of CURATED) {
+    const k = nameKey(it.name)
+    if (!k || seen.has(k)) continue
+    seen.add(k)
+    out.push({ name: it.name, rank: it.rank ?? 9999 })
+  }
+  return out
+})()
+
+interface MixDisk {
+  at: number
+  data: Vod[]
+}
+
+function readMixDisk(): MixDisk | null {
+  try {
+    const raw = localStorage.getItem(MIX_KEY)
+    if (!raw) return null
+    const db = JSON.parse(raw) as Partial<MixDisk>
+    if (db && Array.isArray(db.data) && db.data.length && Number(db.at)) {
+      return { at: Number(db.at), data: db.data }
+    }
+  } catch {
+    /* 坏数据当没有 */
+  }
+  return null
+}
+
+function writeMixDisk(data: Vod[]): void {
+  try {
+    localStorage.setItem(MIX_KEY, JSON.stringify({ at: Date.now(), data }))
+  } catch {
+    /* 配额满了算了 */
+  }
+}
+
+const mixMem = new Map<string, { at: number; data: Vod[] }>()
+let mixRefreshing = false
+
+async function buildMix(
+  cap: number,
+  salt: number,
+  seed: number,
+  key: string,
+  onPartial?: (list: Vod[]) => void
+): Promise<Vod[]> {
+  const sites = activeSites().slice(0, 6)
+  if (!sites.length || !MIX_POOL.length) return []
+
+  // 候选池按名气排好、分批搜：每批结果只往后接，先出来的始终是排名靠前的好片
+  const want = shuffled(MIX_POOL, seed)
+    .slice(0, Math.min(MIX_POOL.length, Math.max(Math.ceil(cap * 1.6), 36)))
+    .sort((a, b) => a.rank - b.rank)
+
+  const useSites = sites.slice(0, 3)
+  const out: Vod[] = []
+  const taken = new Set<string>()
+
+  const pick = async (name: string): Promise<void> => {
+    for (const site of useSites) {
+      try {
+        const list = await searchSite(site, name, 3600)
+        const ok = list.filter((v) => v.pic && v.name && v.vodId)
+        const got =
+          ok.find((v) => nameKey(v.name) === nameKey(name)) ?? ok.find((v) => nameHit(v.name, name))
+        if (!got) continue
+        const nk = nameKey(got.name)
+        if (taken.has(nk)) return
+        taken.add(nk)
+        out.push(got)
+        return
+      } catch {
+        /* 这个站不行，换下一个 */
+      }
+    }
+  }
+
+  // 第一批 9 个正好铺满手机首屏；每批完就吐一次，先看上的先出图
+  const BATCH = 9
+  for (let i = 0; i < want.length && out.length < cap; i += BATCH) {
+    await Promise.all(want.slice(i, i + BATCH).map((it) => pick(it.name)))
+    if (out.length && onPartial) onPartial(out.slice())
+  }
+
+  out.sort((a, b) => curatedRank(a.name) - curatedRank(b.name))
+  const result = out.slice(0, cap)
+  if (result.length) {
+    mixMem.set(key, { at: Date.now(), data: result })
+    if (salt === 0) writeMixDisk(result)
+  }
+  return result
+}
+
+export async function curatedMixPicks(
+  n = 30,
+  salt = 0,
+  onPartial?: (list: Vod[]) => void
+): Promise<Vod[]> {
+  const cap = Math.max(1, Math.min(60, n))
+  const slot = Math.floor(Date.now() / (10 * 60_000))
+  const seed = slot * 37 + salt * 911
+  const key = `mix:${cap}:${seed}`
+
+  const mem = mixMem.get(key)
+  if (mem && Date.now() - mem.at < MIX_TTL) return mem.data.slice(0, cap)
+
+  // 上次开机算好的同一批：先秒开（封面大多还在 WebView 缓存里），后台再慢慢换新
+  if (salt === 0) {
+    const disk = readMixDisk()
+    const age = disk ? Date.now() - disk.at : Infinity
+    if (disk && age < MIX_DISK_TTL && disk.data.length >= Math.min(cap, 12)) {
+      mixMem.set(key, { at: disk.at, data: disk.data })
+      if (age > 20 * 60_000 && !mixRefreshing) {
+        mixRefreshing = true
+        window.setTimeout(() => {
+          void buildMix(cap, 0, seed, key)
+            .catch(() => undefined)
+            .finally(() => {
+              mixRefreshing = false
+            })
+        }, 800)
+      }
+      return disk.data.slice(0, cap)
+    }
+  }
+
+  return buildMix(cap, salt, seed, key, onPartial)
 }
 
 /* ------------------------------------------------------------------ 搜索 */

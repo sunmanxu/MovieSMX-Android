@@ -4,9 +4,13 @@ import { VodCard } from '@/components/VodCard'
 import { Icon } from '@/components/Icon'
 import { primeRatings, useStore } from '@/store'
 import { metaKeyOf } from '@/lib/rating'
+import { prefetchCovers } from '@/lib/img'
 import { IpCategory } from './IpCategory'
 
-const CHIPS: { key: CatKey; label: string }[] = [
+type TabKey = CatKey | 'picks'
+
+const CHIPS: { key: TabKey; label: string }[] = [
+  { key: 'picks', label: '精选好片' },
   { key: 'movie', label: '电影' },
   { key: 'tv', label: '剧集' },
   { key: 'show', label: '综艺' },
@@ -17,8 +21,8 @@ const CHIPS: { key: CatKey; label: string }[] = [
 ]
 
 /** 漫威 / DC 走本地规则表的片池，不走站点分类接口 */
-const IP_KEYS = new Set<CatKey>(['marvel', 'dc'])
-const isIp = (k: CatKey): k is 'marvel' | 'dc' => IP_KEYS.has(k)
+const IP_KEYS = new Set<TabKey>(['marvel', 'dc'])
+const isIp = (k: TabKey): k is 'marvel' | 'dc' => IP_KEYS.has(k)
 
 type SortKey = 'default' | 'rating' | 'yearNew' | 'yearOld'
 
@@ -29,32 +33,90 @@ const SORTS: { key: SortKey; label: string; tip: string }[] = [
   { key: 'yearOld', label: '旧→新', tip: '年份老的在前' }
 ]
 
-const LAST_KEY = 'moviesmx.cat'
 const SORT_KEY = 'moviesmx.catsort'
 
+interface FeedEntry {
+  items: Vod[]
+  hasMore: boolean
+  at: number
+}
+
 /**
- * 五个分类的首屏常驻内存：软件一开就按顺序摸一遍，
- * 之后切分类直接出图，不用先看一屏骨架再等 IPC。
+ * 五个分类的首屏常驻内存 + 落盘：上次开软件抓到的片单，重启直接铺上，
+ * 不用先看一屏骨架再等网络；后台再静默刷新第一页。
  */
-const FEED_CACHE = new Map<CatKey, { items: Vod[]; hasMore: boolean; at: number }>()
-const FEED_TTL = 10 * 60_000
-const WARM_KEYS: CatKey[] = ['movie', 'tv', 'show', 'anime', 'doc']
+const FEED_CACHE = new Map<SiteCatKey, FeedEntry>()
+const FEED_TTL = 6 * 60 * 60_000
+const FEED_LS = 'moviesmx.feed.'
+const WARM_KEYS: SiteCatKey[] = ['movie', 'tv', 'show', 'anime', 'doc']
+
+function readFeed(key: SiteCatKey): FeedEntry | null {
+  try {
+    const raw = localStorage.getItem(FEED_LS + key)
+    if (!raw) return null
+    const db = JSON.parse(raw) as FeedEntry
+    if (!Array.isArray(db?.items) || !db.items.length) return null
+    if (!db.at || Date.now() - db.at > FEED_TTL) return null
+    return { items: db.items.filter((v) => v && v.pic), hasMore: Boolean(db.hasMore), at: db.at }
+  } catch {
+    return null
+  }
+}
+
+function writeFeed(key: SiteCatKey, entry: FeedEntry): void {
+  try {
+    localStorage.setItem(FEED_LS + key, JSON.stringify(entry))
+  } catch {
+    /* 配额满了就算了，内存里那份还在 */
+  }
+}
+
+function hydrateFeeds(): void {
+  for (const key of WARM_KEYS) {
+    if (FEED_CACHE.has(key)) continue
+    const hit = readFeed(key)
+    if (hit) FEED_CACHE.set(key, hit)
+  }
+}
+
+hydrateFeeds()
+
+/* ------------------------------------------------------- 精选好片本地缓存 */
+
+const MIX_KEY = 'moviesmx.mix.v1'
+const MIX_DISK_TTL = 12 * 3600_000
+
+function readMixCache(): Vod[] {
+  try {
+    const raw = localStorage.getItem(MIX_KEY)
+    if (!raw) return []
+    const db = JSON.parse(raw) as { at?: number; data?: Vod[] }
+    if (!db?.at || Date.now() - db.at > MIX_DISK_TTL) return []
+    if (!Array.isArray(db.data)) return []
+    return db.data.filter((v) => v && v.pic && v.siteId && v.vodId)
+  } catch {
+    return []
+  }
+}
 
 let warmStarted = false
 
-/** 启动预热：错开一点慢慢取，别把采集站和封面一起打满 */
+/** 启动预热：首页（精选好片）自己在挂载时拉，这里只把其他五个分类悄悄摸进内存 */
 export function warmCategoryFeeds(): void {
   if (warmStarted) return
   warmStarted = true
+  hydrateFeeds()
   WARM_KEYS.forEach((key, i) => {
     window.setTimeout(() => {
       const hit = FEED_CACHE.get(key)
       if (hit && Date.now() - hit.at < FEED_TTL) return
       void window.api
-        .categoryFeed(key as SiteCatKey, 0)
+        .categoryFeed(key, 0)
         .then((res) => {
           if (!res.items.length) return
-          FEED_CACHE.set(key, { items: res.items, hasMore: res.hasMore, at: Date.now() })
+          const entry: FeedEntry = { items: res.items, hasMore: res.hasMore, at: Date.now() }
+          FEED_CACHE.set(key, entry)
+          writeFeed(key, entry)
           void primeRatings(
             res.items.map((v) => ({ name: v.name, year: v.year ?? '', sub: v.sub ?? '' }))
           )
@@ -62,7 +124,7 @@ export function warmCategoryFeeds(): void {
         .catch(() => {
           /* 预热失败无所谓，切过去的时候还会再拉一次 */
         })
-    }, 1400 + i * 900)
+    }, 1500 + i * 700)
   })
 }
 
@@ -85,10 +147,8 @@ function scoreOf(v: Vod, ratings: Record<string, RatingHint>): number {
 }
 
 export function Categories(): JSX.Element {
-  const [cat, setCat] = useState<CatKey>(() => {
-    const saved = localStorage.getItem(LAST_KEY)
-    return (CHIPS.find((c) => c.key === saved)?.key ?? 'movie') as CatKey
-  })
+  // 每次打开软件都默认进「精选好片」，不再沿用上次点过的分类
+  const [cat, setCat] = useState<TabKey>('picks')
   const [sort, setSort] = useState<SortKey>(() => {
     const saved = localStorage.getItem(SORT_KEY)
     return (SORTS.find((s) => s.key === saved)?.key ?? 'default') as SortKey
@@ -98,6 +158,12 @@ export function Categories(): JSX.Element {
   const [hasMore, setHasMore] = useState(true)
   const [err, setErr] = useState('')
   const ratings = useStore((s) => s.ratings)
+
+  /** 精选好片（名作墙）：先用上次的缓存秒开，再按批往后补新搜到的 */
+  const [mix, setMix] = useState<Vod[]>(() => readMixCache())
+  const [mixLoading, setMixLoading] = useState(false)
+  const [mixErr, setMixErr] = useState('')
+  const [mixSalt, setMixSalt] = useState(0)
 
   /**
    * 漫威 / DC 两块常驻：切换只切可见性，不卸组件。
@@ -113,7 +179,7 @@ export function Categories(): JSX.Element {
   const seqRef = useRef(0)
   const busyRef = useRef(false)
   const hasMoreRef = useRef(true)
-  const catRef = useRef<CatKey>(cat)
+  const catRef = useRef<TabKey>(cat)
   const sentinel = useRef<HTMLDivElement>(null)
   const barRef = useRef<HTMLDivElement>(null)
 
@@ -141,13 +207,12 @@ export function Categories(): JSX.Element {
     }
   }, [])
 
-  const load = useCallback(async (target: CatKey, next: number, reset: boolean): Promise<void> => {
-    if (isIp(target)) return
-    const siteCat = target as SiteCatKey
+  const load = useCallback(async (target: SiteCatKey, next: number, reset: boolean): Promise<void> => {
     // 换分类时新请求直接顶掉旧的；同分类滚动时不允许并发
     if (!reset && busyRef.current) return
     if (!reset && !hasMoreRef.current) return
-    // 首屏有内存缓存：先把图铺上，再静默刷新第一页
+    let hadShown = false
+    // 首屏有内存/本地缓存：先把图铺上，再静默刷新第一页
     if (reset) {
       const hit = FEED_CACHE.get(target)
       if (hit && Date.now() - hit.at < FEED_TTL && hit.items.length) {
@@ -155,17 +220,38 @@ export function Categories(): JSX.Element {
         hasMoreRef.current = hit.hasMore
         setHasMore(hit.hasMore)
         pageRef.current = 0
+        hadShown = true
       }
     }
     const seq = ++seqRef.current
     busyRef.current = true
     setLoading(true)
     setErr('')
+    // 没有旧片单可铺时，哪一站先回来先把它的片铺上去，不用等六个站全齐
+    const acceptPartial = reset && next === 0 && !hadShown
     try {
-      const res = await window.api.categoryFeed(siteCat, next)
+      const res = await window.api.categoryFeed(target, next, (part) => {
+        if (seq !== seqRef.current || !acceptPartial) return
+        if (!part.items.length) return
+        setItems(part.items)
+        hasMoreRef.current = part.hasMore
+        setHasMore(part.hasMore)
+        FEED_CACHE.set(target, { items: part.items, hasMore: part.hasMore, at: Date.now() })
+      })
       if (seq !== seqRef.current) return
+      if (reset && !res.items.length) {
+        if (hadShown) {
+          // 这轮没抓到新数据，别把已经铺好的缓存片单清空
+          setErr('这次没抓到新片，先显示上次的片单')
+          return
+        }
+        setErr('这个分类暂时没抓到片，换个分类试试')
+        return
+      }
       if (reset && res.items.length) {
-        FEED_CACHE.set(target, { items: res.items, hasMore: res.hasMore, at: Date.now() })
+        const entry: FeedEntry = { items: res.items, hasMore: res.hasMore, at: Date.now() }
+        FEED_CACHE.set(target, entry)
+        writeFeed(target, entry)
       }
       setItems((prev) => {
         if (reset) return res.items
@@ -175,7 +261,7 @@ export function Categories(): JSX.Element {
       pageRef.current = next
       hasMoreRef.current = res.hasMore
       setHasMore(res.hasMore)
-      if (!res.items.length && reset) setErr('这个分类暂时没抓到片，换个分类试试')
+      setErr('')
     } catch (e) {
       if (seq !== seqRef.current) return
       setErr(`加载失败：${(e as Error).message}`)
@@ -190,24 +276,77 @@ export function Categories(): JSX.Element {
   // 换分类：有内存缓存就直接铺上（不闪骨架），没有才清空等新的一页
   useEffect(() => {
     catRef.current = cat
-    localStorage.setItem(LAST_KEY, cat)
     hasMoreRef.current = true
     pageRef.current = 0
+    // 换分类回到顶部：新片单从第一排开始看，别停在上一类滚到的位置看着像空白
+    const scroller = document.querySelector('.app-content')
+    if (scroller) scroller.scrollTop = 0
+    if (cat === 'picks' || isIp(cat)) {
+      setItems([])
+      setErr('')
+      return
+    }
     const hit = FEED_CACHE.get(cat)
     const fresh = hit && Date.now() - hit.at < FEED_TTL && hit.items.length > 0
     setItems(fresh ? hit.items : [])
     setHasMore(fresh ? hit.hasMore : true)
     setErr('')
-    // 换分类回到顶部：新片单从第一排开始看，别停在上一类滚到的位置看着像空白
-    const scroller = document.querySelector('.app-content')
-    if (scroller) scroller.scrollTop = 0
     void load(cat, 0, true)
   }, [cat, load])
+
+  /* ---------------- 精选好片：分批搜名作，先出来的先铺 ---------------- */
+
+  const MIX_N = 30
+  useEffect(() => {
+    if (cat !== 'picks') return
+    let live = true
+    setMixLoading(true)
+    setMixErr('')
+    const bail = window.setTimeout(() => {
+      if (live) setMixLoading(false)
+    }, 20_000)
+    void window.api
+      .curatedMix(MIX_N, mixSalt, (list) => {
+        if (!live || !list.length) return
+        setMix(list)
+        prefetchCovers(list, 9)
+        void primeRatings(list.map((v) => ({ name: v.name, year: v.year ?? '', sub: v.sub ?? '' })))
+      })
+      .then((list) => {
+        if (!live) return
+        if (list.length) {
+          setMix(list)
+          prefetchCovers(list, 9)
+          void primeRatings(list.map((v) => ({ name: v.name, year: v.year ?? '', sub: v.sub ?? '' })))
+        } else {
+          setMix((prev) => {
+            if (!prev.length) setMixErr('这一批没搜到，点「换一批」再试试')
+            return prev
+          })
+        }
+      })
+      .catch((e) => {
+        if (live) setMixErr(`抓取失败：${(e as Error).message}`)
+      })
+      .finally(() => {
+        window.clearTimeout(bail)
+        if (live) setMixLoading(false)
+      })
+    return () => {
+      live = false
+      window.clearTimeout(bail)
+    }
+  }, [cat, mixSalt])
 
   // 片单到手先把已缓存的豆瓣/番茄角标一次点亮（只读内存，秒回）
   useEffect(() => {
     if (!items.length) return
     void primeRatings(items.map((v) => ({ name: v.name, year: v.year ?? '', sub: v.sub ?? '' })))
+  }, [items])
+
+  // 首屏前几张封面不等渲染/观察器，先按顺序发出去
+  useEffect(() => {
+    if (items.length) prefetchCovers(items, 9)
   }, [items])
 
   /* 排序在本地做：评分陆续回来会自己往前挪，不用重新抓片单 */
@@ -233,14 +372,14 @@ export function Categories(): JSX.Element {
 
   // 触底再拉一页
   useEffect(() => {
-    if (isIp(cat)) return
+    if (isIp(cat) || cat === 'picks') return
     const el = sentinel.current
     if (!el) return
     const root = document.querySelector('.app-content')
     const io = new IntersectionObserver(
       (entries) => {
         if (entries.some((e) => e.isIntersecting) && !busyRef.current && hasMoreRef.current) {
-          void load(catRef.current, pageRef.current + 1, false)
+          void load(catRef.current as SiteCatKey, pageRef.current + 1, false)
         }
       },
       { root, rootMargin: '600px 0px' }
@@ -269,7 +408,21 @@ export function Categories(): JSX.Element {
           ))}
         </div>
         <div className={`cat-tools${isIp(cat) ? ' is-empty' : ''}`}>
-          {isIp(cat) ? null : (
+          {cat === 'picks' ? (
+            <>
+              {mix.length ? <span className="cat-count">{mix.length} 部</span> : null}
+              <button
+                type="button"
+                className="btn btn-sm cat-shuffle"
+                title="换一批：重新抽一屏名作"
+                disabled={mixLoading}
+                onClick={() => setMixSalt((n) => n + 1)}
+              >
+                {mixLoading ? <span className="spin" /> : <Icon name="refresh" size={12} />}{' '}
+                {mixLoading ? '正在加载…' : '换一批'}
+              </button>
+            </>
+          ) : isIp(cat) ? null : (
             <>
               <span className="cat-sort-label">排序</span>
               <div className="seg seg-sm" role="group" aria-label="排序方式">
@@ -308,15 +461,46 @@ export function Categories(): JSX.Element {
         </div>
       ) : null}
 
-      {!isIp(cat) && items.length ? (
+      {cat === 'picks' ? (
+        <section className="picks-page" aria-label="精选好片">
+          {mix.length ? (
+            <div className="home-grid cat-grid">
+              {mix.map((vod, i) => (
+                <VodCard key={`mix-${vod.siteId}-${vod.vodId}`} vod={vod} eager={i < 9} />
+              ))}
+            </div>
+          ) : mixLoading ? (
+            <div className="home-grid cat-grid">
+              {Array.from({ length: 12 }, (_, i) => (
+                <div className="vod-card" key={`mx${i}`}>
+                  <span className="skeleton sk-poster" />
+                  <div className="vod-card-body">
+                    <span className="skeleton sk-line" />
+                  </div>
+                </div>
+              ))}
+            </div>
+          ) : (
+            <div className="cat-empty">
+              <Icon name="star" size={24} />
+              <p>{mixErr || '没抽到能播的名作，点右上角「换一批」'}</p>
+              <button type="button" className="btn btn-sm" onClick={() => setMixSalt((n) => n + 1)}>
+                <Icon name="refresh" size={13} /> 换一批
+              </button>
+            </div>
+          )}
+        </section>
+      ) : null}
+
+      {!isIp(cat) && cat !== 'picks' && items.length ? (
         <div className="home-grid cat-grid">
-          {shown.map((vod) => (
-            <VodCard key={`${vod.siteId}-${vod.vodId}`} vod={vod} />
+          {shown.map((vod, i) => (
+            <VodCard key={`${vod.siteId}-${vod.vodId}`} vod={vod} eager={i < 9} />
           ))}
         </div>
       ) : null}
 
-      {!isIp(cat) && !items.length && loading ? (
+      {!isIp(cat) && cat !== 'picks' && !items.length && loading ? (
         <div className="home-grid cat-grid">
           {Array.from({ length: 12 }, (_, i) => (
             <div className="vod-card" key={i}>
@@ -329,17 +513,21 @@ export function Categories(): JSX.Element {
         </div>
       ) : null}
 
-      {!isIp(cat) && err ? (
+      {!isIp(cat) && cat !== 'picks' && err ? (
         <div className="cat-empty">
           <Icon name="folder" size={24} />
           <p>{err}</p>
-          <button type="button" className="btn btn-sm" onClick={() => void load(cat, 0, true)}>
+          <button
+            type="button"
+            className="btn btn-sm"
+            onClick={() => void load(cat as SiteCatKey, 0, true)}
+          >
             <Icon name="refresh" size={13} /> 重试
           </button>
         </div>
       ) : null}
 
-      {isIp(cat) ? null : (
+      {isIp(cat) || cat === 'picks' ? null : (
         <>
           <div className="cat-foot">
             {loading && items.length ? <span className="spin" /> : null}

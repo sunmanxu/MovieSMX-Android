@@ -56,7 +56,13 @@ function buildApi(): Window['api'] {
     homeCached: async () => svc.homeCached(),
     // 漫威 / DC 片池：按关键词扫各站 + 内置封面池，和桌面版同一套规则
     ip: { feed: async (owner: 'marvel' | 'dc', force?: boolean) => ipFeed(owner, force) },
-    categoryFeed: async (bucket: CatKey, page: number) => svc.categoryFeed(bucket, page),
+    categoryFeed: async (
+      bucket: CatKey,
+      page: number,
+      onPartial?: (feed: { items: Vod[]; hasMore: boolean }) => void
+    ) => svc.categoryFeed(bucket, page, onPartial),
+    curatedMix: async (n: number, salt: number, onPartial?: (list: Vod[]) => void) =>
+      svc.curatedMixPicks(n, salt, onPartial),
 
     search: async (wd: string, streamId?: string) =>
       svc.search(wd, (bundles) => {

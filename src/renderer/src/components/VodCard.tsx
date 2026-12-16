@@ -80,7 +80,7 @@ function StaticCard({ vod }: { vod: Vod }): JSX.Element {
   )
 }
 
-export function VodCard({ vod }: { vod: Vod }): JSX.Element {
+export function VodCard({ vod, eager }: { vod: Vod; eager?: boolean }): JSX.Element {
   if (vod.siteId === 'ipstatic') return <StaticCard vod={vod} />
   const to = `/detail/${encodeURIComponent(vod.siteId)}/${encodeURIComponent(vod.vodId)}`
   // 顺带把这张卡的资料带到详情页，先铺版面再去补简介/选集
@@ -93,6 +93,7 @@ export function VodCard({ vod }: { vod: Vod }): JSX.Element {
         sub={vod.sub}
         siteId={vod.siteId}
         vodId={vod.vodId}
+        eager={eager}
       />
       <CardBody vod={vod} />
     </Link>

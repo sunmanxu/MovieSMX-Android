@@ -1,8 +1,9 @@
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { imgUrl } from '@/lib/img'
 import { metaKeyOf } from '@/lib/rating'
 import { altPics } from '@/lib/picFix'
 import { touchRating, useStore } from '@/store'
+import { acquireImageSlot } from '@/lib/imgQueue'
 
 interface Props {
   src?: string
@@ -17,6 +18,8 @@ interface Props {
   className?: string
   /** 关掉就不显示豆瓣/烂番茄角标（播放页里的小图不需要） */
   noBadge?: boolean
+  /** 首屏优先卡：不等观察器，挂载即排队下载 */
+  eager?: boolean
 }
 
 const isHttp = (u: string): boolean => /^https?:\/\//i.test(u)
@@ -31,7 +34,7 @@ const isHttp = (u: string): boolean => /^https?:\/\//i.test(u)
  * 加中间那两级是因为主进程偶尔拿不到某张图（图床针对 UA/超时），
  * 而渲染进程直连往往能拿到；实在不行还有别的站的图。
  */
-export function Poster({ src, name, year, sub, siteId, vodId, className, noBadge }: Props): JSX.Element {
+export function Poster({ src, name, year, sub, siteId, vodId, className, noBadge, eager }: Props): JSX.Element {
   const [broken, setBroken] = useState(false)
   const [near, setNear] = useState(false)
   const [loaded, setLoaded] = useState(false)
@@ -44,12 +47,36 @@ export function Poster({ src, name, year, sub, siteId, vodId, className, noBadge
   const retryRef = useRef(0)
   const askedAlt = useRef(false)
   const box = useRef<HTMLDivElement>(null)
+  /** 是否拿到了全局下载队列的名额（按卡片顺序排队，靠前的先下） */
+  const [gate, setGate] = useState(false)
+  const releaseRef = useRef<(() => void) | null>(null)
+  const releaseSlot = useCallback((): void => {
+    const rel = releaseRef.current
+    releaseRef.current = null
+    if (rel) rel()
+    setGate(false)
+  }, [])
   const key = year !== undefined ? metaKeyOf(name, year) : ''
   const rating = useStore((s) => (key ? s.ratings[key] : undefined))
 
-  useEffect(() => {
+  /*
+   * 首屏这几排不等 IntersectionObserver 回调（它在布局之后才派发，白白晚一两拍）：
+   * 挂载时同步量一次位置，在预取范围内就当场点亮；屏幕外的才交给观察器。
+   */
+  useLayoutEffect(() => {
     const el = box.current
+    if (eager) {
+      setNear(true)
+      return
+    }
     if (!el || near) return
+    const r = el.getBoundingClientRect()
+    const vh = window.innerHeight || 800
+    const margin = 700
+    if (r.bottom > -margin && r.top < vh + margin) {
+      setNear(true)
+      return
+    }
     // 老环境没有 IntersectionObserver 就直接加载，不至于白屏
     if (typeof IntersectionObserver === 'undefined') {
       setNear(true)
@@ -62,11 +89,11 @@ export function Poster({ src, name, year, sub, siteId, vodId, className, noBadge
           io.disconnect()
         }
       },
-      { rootMargin: '1000px 0px' }
+      { rootMargin: `${margin}px 0px` }
     )
     io.observe(el)
     return () => io.disconnect()
-  }, [near])
+  }, [near, eager])
 
   // 滚进预取范围再去问评分，别一上来就把几百个片名砸给豆瓣
   useEffect(() => {
@@ -124,10 +151,11 @@ export function Poster({ src, name, year, sub, siteId, vodId, className, noBadge
   useEffect(() => {
     if (!near || loaded || broken || !finalSrc) return
     const t = window.setTimeout(() => {
+      releaseSlot()
       if (!retryLater()) stepDown()
     }, 8000)
     return () => window.clearTimeout(t)
-  }, [near, loaded, broken, finalSrc, retry, stepDown])
+  }, [near, loaded, broken, finalSrc, retry, stepDown, releaseSlot])
 
   /**
    * 认输之后别钉死。开机那一瞬间几百张图一起进场，图床稍微慢半拍就会有一批判死，
@@ -158,16 +186,41 @@ export function Poster({ src, name, year, sub, siteId, vodId, className, noBadge
     }
   }, [broken])
 
-  const show = !broken && Boolean(finalSrc)
-  // 图还没到位时别把大字首字亮出来（一屏大字母看着像"封面挂了"），换成微光骨架
-  const loading = near && !loaded && !broken && Boolean(finalSrc)
   // 重试时给 URL 挂个小尾巴：换一次浏览器缓存键，免得又拿到刚才那个 404
   const imgSrc = retry > 0 ? `${finalSrc}${finalSrc.includes('?') ? '&' : '?'}rt=${retry}` : finalSrc
+  const show = !broken && Boolean(imgSrc)
+  // 图还没到位时别把大字首字亮出来（一屏大字母看着像"封面挂了"），换成微光骨架
+  const loading = near && !loaded && !broken && Boolean(imgSrc)
+
+  // 要下载时才去排队拿名额；拿到才开始渲染 <img> 发请求
+  const wantImg = near && !broken && !loaded && Boolean(imgSrc)
+  useEffect(() => {
+    if (!wantImg) return
+    let live = true
+    const ticket = acquireImageSlot()
+    ticket.promise.then((release) => {
+      if (!live) {
+        release()
+        return
+      }
+      releaseRef.current = release
+      setGate(true)
+    })
+    return () => {
+      live = false
+      ticket.cancel()
+      const rel = releaseRef.current
+      releaseRef.current = null
+      if (rel) rel()
+      setGate(false)
+    }
+  }, [wantImg, imgSrc])
+
   return (
     <div className={`poster${loading ? ' is-loading' : ''}${className ? ` ${className}` : ''}`} ref={box}>
       {/* 占位常驻在最底层：加载中是微光骨架，真失败才退成首字 */}
       <span className="poster-ph">{name.slice(0, 1)}</span>
-      {show && near ? (
+      {show && near && (gate || loaded) ? (
         <img
           key={retry}
           className={loaded ? 'in' : ''}
@@ -175,11 +228,21 @@ export function Poster({ src, name, year, sub, siteId, vodId, className, noBadge
           alt={name}
           decoding="async"
           referrerPolicy="no-referrer"
+          ref={(el) => {
+            if (!el) return
+            try {
+              ;(el as HTMLImageElement & { fetchPriority?: string }).fetchPriority = eager ? 'high' : 'auto'
+            } catch {
+              /* 老内核不认这个属性 */
+            }
+          }}
           onLoad={() => {
             retryRef.current = 0
+            releaseSlot()
             setLoaded(true)
           }}
           onError={() => {
+            releaseSlot()
             if (!retryLater()) stepDown()
           }}
         />
