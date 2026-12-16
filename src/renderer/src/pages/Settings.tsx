@@ -235,6 +235,46 @@ export function Settings(): JSX.Element {
   /** 弹幕服务地址（平板连 PC 的 9322），改完点保存才生效 */
   const [dmBase, setDmBase] = useState(() => window.api.danmakuBase())
   const [dmProbe, setDmProbe] = useState('')
+  const [notifyPerm, setNotifyPerm] = useState(true)
+  const [followJob, setFollowJob] = useState(false)
+  const [permBusy, setPermBusy] = useState(false)
+
+  useEffect(() => {
+    let alive = true
+    const refresh = (): void => {
+      void window.api.follow
+        .status()
+        .then((s) => {
+          if (!alive) return
+          setNotifyPerm(s.permitted)
+          setFollowJob(s.scheduled)
+        })
+        .catch(() => {})
+    }
+    refresh()
+    document.addEventListener('visibilitychange', refresh)
+    window.addEventListener('focus', refresh)
+    return () => {
+      alive = false
+      document.removeEventListener('visibilitychange', refresh)
+      window.removeEventListener('focus', refresh)
+    }
+  }, [settings.followNotify, settings.followInterval])
+
+  async function toggleFollowNotify(on: boolean): Promise<void> {
+    if (on) {
+      setPermBusy(true)
+      try {
+        const r = await window.api.follow.requestPermission()
+        setNotifyPerm(r.permitted)
+      } catch {
+        /* ignore */
+      } finally {
+        setPermBusy(false)
+      }
+    }
+    updateSettings({ followNotify: on })
+  }
 
   const siteCount = subs.reduce((n, s) => n + s.sites.length, 0)
   const liveCount = subs.reduce((n, s) => n + s.live.length, 0)
@@ -460,6 +500,80 @@ export function Settings(): JSX.Element {
             <div className="kv-key">快捷键</div>
             <div className="kv-value muted">
               空格 播放/暂停 · ← → 快退/快进 · ↑ ↓ 音量 · F 全屏 · Esc 返回 · / 搜索
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <section className="section">
+        <div className="section-head">
+          <h3 className="section-title">追剧提醒</h3>
+          <span className="section-more muted">后台定时检查正在追的剧，集数变多时发通知</span>
+        </div>
+        <div className="panel">
+          <div className="kv">
+            <div className="kv-key">新剧集通知</div>
+            <div className="kv-value">
+              {!settings.followNotify ? <span className="muted" style={{ marginRight: 8 }}>已关闭</span> : null}
+              <button
+                type="button"
+                role="switch"
+                aria-checked={settings.followNotify !== false}
+                aria-label="追剧更新通知"
+                title={settings.followNotify !== false ? '追剧通知：开' : '追剧通知：关'}
+                className={`switch${settings.followNotify !== false ? ' on' : ''}`}
+                disabled={permBusy}
+                onClick={() => void toggleFollowNotify(settings.followNotify === false)}
+              >
+                <span />
+              </button>
+            </div>
+          </div>
+          <div className="kv">
+            <div className="kv-key">后台检查间隔</div>
+            <div className="kv-value">
+              <div className="seg seg-sm" role="group" aria-label="后台检查间隔">
+                {[15, 30, 60].map((m) => (
+                  <button
+                    key={m}
+                    type="button"
+                    className={Number(settings.followInterval) === m ? 'on' : ''}
+                    onClick={() => updateSettings({ followInterval: m })}
+                  >
+                    {m} 分钟
+                  </button>
+                ))}
+              </div>
+            </div>
+          </div>
+          <div className="kv kv-follow-row">
+            <div className="kv-key">通知权限</div>
+            <div className="kv-value follow-perm-row">
+              {notifyPerm ? (
+                <span className="muted">已允许通知{followJob ? ' · 后台任务已挂上' : ''}</span>
+              ) : (
+                <>
+                  <span className="follow-perm-warn">未允许通知，后台发现更新也弹不出来</span>
+                  <button
+                    type="button"
+                    className="btn btn-sm btn-primary"
+                    onClick={() =>
+                      void window.api.follow.requestPermission().then((r) => setNotifyPerm(r.permitted))
+                    }
+                  >
+                    开启通知
+                  </button>
+                  <button type="button" className="btn btn-sm" onClick={() => void window.api.follow.openSettings()}>
+                    系统设置
+                  </button>
+                </>
+              )}
+            </div>
+          </div>
+          <div className="kv kv-follow-row">
+            <div className="kv-key">后台检查说明</div>
+            <div className="kv-value muted">
+              打开 App 或从后台回到 App 时会立即检查一次；锁屏/后台时按上面的间隔检查（系统最快约 15 分钟一次）。小米省电策略可能让检查推迟，想更稳可在系统应用设置里允许自启动、电池设为无限制。
             </div>
           </div>
         </div>

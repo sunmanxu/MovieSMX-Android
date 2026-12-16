@@ -6,7 +6,7 @@ import { DoubanImage } from '@/components/DoubanImage'
 import { Icon } from '@/components/Icon'
 import { lineLabel, metaLine, tidyText } from '@/lib/format'
 import { imgCss } from '@/lib/img'
-import { toast, toggleFavorite, useStore } from '@/store'
+import { toast, toggleFavorite, toggleFollow, useStore } from '@/store'
 
 function starsOf(rating: number): string {
   const full = Math.round(rating / 2)
@@ -47,6 +47,7 @@ export function Detail(): JSX.Element {
   const [scrolled, setScrolled] = useState(false)
   const actorReq = useRef(0)
   const favorites = useStore((s) => s.favorites)
+  const follows = useStore((s) => s.follows)
   const history = useStore((s) => s.history)
 
   useEffect(() => {
@@ -150,6 +151,24 @@ export function Detail(): JSX.Element {
   const detail: VodDetail | null = payload?.detail ?? (prefill ? { ...prefill, lines: [] } : null)
   const lines = detail?.lines ?? []
   const line = lines[Math.min(lineIndex, Math.max(0, lines.length - 1))]
+  const maxEpCount = useMemo(() => {
+    let n = 0
+    for (const l of lines) {
+      if (l.episodes?.length > n) n = l.episodes.length
+    }
+    const m = /(?:更新至|全)\s*第?\s*(\d+)|第\s*(\d+)\s*集/.exec(detail?.remarks || '')
+    if (m) n = Math.max(n, Number(m[1] || m[2] || 0) || 0)
+    return n
+  }, [lines, detail?.remarks])
+  const myFollow = useMemo(() => {
+    const n = (detail?.name || '').trim().toLowerCase().replace(/\s+/g, '')
+    return follows.find(
+      (f) =>
+        (f.siteId === resSiteId && f.vodId === resVodId) ||
+        (!!n && f.name.trim().toLowerCase().replace(/\s+/g, '') === n)
+    )
+  }, [follows, resSiteId, resVodId, detail?.name])
+  const followUnread = !!myFollow && !myFollow.muted && myFollow.latestCount > (myFollow.readCount ?? 0)
 
   // 豆瓣演员表（带头像、角色名和影人 ID）：不用等完整豆瓣详情，按片名+年份直接取
   useEffect(() => {
@@ -343,7 +362,7 @@ export function Detail(): JSX.Element {
   }
 
   const intro = tidyText(db?.intro ?? '') || tidyText(detail.content)
-  const bg = db?.pic || detail.pic
+  const bg = detail.pic || db?.pic
   const year = db?.year || detail.year
   const countries = db?.countries?.length ? db.countries.join(' / ') : detail.area
   const genres = db?.genres?.length ? db.genres.join(' / ') : detail.typeName
@@ -364,7 +383,7 @@ export function Detail(): JSX.Element {
 
       <div className="detail-hero">
         <Poster
-          src={db?.pic || detail.pic}
+          src={detail.pic || db?.pic}
           name={detail.name}
           siteId={resSiteId}
           vodId={resVodId}
@@ -523,6 +542,38 @@ export function Detail(): JSX.Element {
         >
           <Icon name="star" size={19} />
           <span>{faved ? '已收藏' : '收藏'}</span>
+        </button>
+        <button
+          type="button"
+          className={`detail-ico${myFollow ? ' on follow-on' : ''}`}
+          aria-label={
+            myFollow
+              ? followUnread
+                ? `已追剧，更新至第 ${myFollow.latestCount} 集，点击取消追剧`
+                : '已追剧，点击取消追剧'
+              : '追剧'
+          }
+          title={myFollow ? '已加入追剧，点一下取消' : '有新集数时在通知栏提醒我'}
+          onClick={() => {
+            if (!detail || !lines.length) {
+              toast('选集还没加载出来，稍等一下再试')
+              return
+            }
+            void toggleFollow({
+              siteId: resSiteId,
+              siteName: detail.siteName,
+              vodId: resVodId,
+              name: detail.name,
+              pic: detail.pic,
+              remarks: detail.remarks || '',
+              typeName: detail.typeName || '',
+              api: payload?.siteApi,
+              latestCount: maxEpCount
+            })
+          }}
+        >
+          <Icon name="bell" size={19} />
+          <span>{myFollow ? (followUnread ? '更新' : '已追') : '追剧'}</span>
         </button>
         <button
           type="button"

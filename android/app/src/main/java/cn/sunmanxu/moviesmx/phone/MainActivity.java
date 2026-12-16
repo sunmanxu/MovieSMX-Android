@@ -1,5 +1,6 @@
 package cn.sunmanxu.moviesmx.phone;
 
+import android.content.Intent;
 import android.content.res.Configuration;
 import android.graphics.Color;
 import android.os.Build;
@@ -49,13 +50,17 @@ public class MainActivity extends BridgeActivity {
      * 沉浸时统一按 0 推，播放页顶栏自己用 max(--inset-top, 18px) 兜住挖孔。
      */
     private boolean immersive = false;
+    /** 点追剧通知进来时要跳的详情页 hash（等 WebView 就绪后再跳） */
+    private String pendingFollow = null;
 
     @Override
     public void onCreate(Bundle savedInstanceState) {
         // 自定义插件要在 super.onCreate 之前注册
         registerPlugin(ShellPlugin.class);
         registerPlugin(UpdatePlugin.class);
+        registerPlugin(FollowPlugin.class);
         super.onCreate(savedInstanceState);
+        handleFollowIntent(getIntent());
 
         final WebView web = getBridge().getWebView();
 
@@ -76,6 +81,10 @@ public class MainActivity extends BridgeActivity {
         for (int i = 0; i < 5; i++) {
             decor.postDelayed(this::repushInsets, 400L * (i + 1));
         }
+        // 若是从追剧通知冷启动进来的，等网页加载好了再跳到对应详情页
+        decor.postDelayed(this::openPendingFollow, 900);
+        decor.postDelayed(this::openPendingFollow, 2400);
+        decor.postDelayed(this::openPendingFollow, 5000);
 
         // 返回键：Capacitor 8 / AppCompat 把返回键接管在 androidx 的 OnBackPressedDispatcher 上，
         // Activity.onBackPressed() 和 OnBackInvokedDispatcher 都轮不到我们，必须往这个 dispatcher 里加回调。
@@ -283,6 +292,49 @@ public class MainActivity extends BridgeActivity {
         decor.postDelayed(this::applyBarsForOrientation, 120);
         decor.postDelayed(this::repushInsets, 200);
         decor.postDelayed(this::repushInsets, 900);
+    }
+
+    @Override
+    protected void onNewIntent(Intent intent) {
+        super.onNewIntent(intent);
+        setIntent(intent);
+        handleFollowIntent(intent);
+        final View decor = getWindow().getDecorView();
+        decor.postDelayed(this::openPendingFollow, 350);
+        decor.postDelayed(this::openPendingFollow, 1200);
+    }
+
+    private void handleFollowIntent(Intent intent) {
+        if (intent == null) return;
+        String siteId = intent.getStringExtra(FollowJobService.EXTRA_SITE);
+        String vodId = intent.getStringExtra(FollowJobService.EXTRA_VOD);
+        if ((siteId == null || siteId.isEmpty() || vodId == null || vodId.isEmpty())
+                && !FollowJobService.ACTION_OPEN_FOLLOW.equals(intent.getAction())) {
+            return;
+        }
+        if (siteId != null && !siteId.isEmpty() && vodId != null && !vodId.isEmpty()) {
+            pendingFollow = "#/detail/" + android.net.Uri.encode(siteId) + "/" + android.net.Uri.encode(vodId);
+        }
+        // 清掉 extra，避免 Activity 重建/重复 resume 时又跳一次
+        intent.removeExtra(FollowJobService.EXTRA_SITE);
+        intent.removeExtra(FollowJobService.EXTRA_VOD);
+        intent.setAction(null);
+    }
+
+    private void openPendingFollow() {
+        if (pendingFollow == null) return;
+        try {
+            if (getBridge() == null || getBridge().getWebView() == null) return;
+            final WebView web = getBridge().getWebView();
+            final String hash = pendingFollow;
+            final String js = "(function(){try{window.location.hash=" + org.json.JSONObject.quote(hash)
+                    + ";return '1';}catch(e){return '0';}})()";
+            web.evaluateJavascript(js, value -> {
+                if (value != null && value.contains("1")) pendingFollow = null;
+            });
+        } catch (Throwable t) {
+            android.util.Log.w("MovieSMX", "openPendingFollow failed", t);
+        }
     }
 
     /**

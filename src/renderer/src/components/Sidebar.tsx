@@ -9,6 +9,7 @@ import logo128 from '@/assets/logo-128.png'
 const NAV = [
   { to: '/', label: '首页', icon: 'home' as const, end: true },
   { to: '/continue', label: '继续观看', icon: 'continue' as const },
+  { to: '/follows', label: '追剧', icon: 'bell' as const },
   { to: '/live', label: '电视直播', icon: 'live' as const },
   { to: '/library', label: '收藏', icon: 'star' as const },
   { to: '/douban', label: '豆瓣', icon: 'douban' as const },
@@ -34,6 +35,8 @@ interface Props {
 export function Sidebar({ open, onClose }: Props): JSX.Element {
   const subs = useStore((s) => s.subs)
   const favorites = useStore((s) => s.favorites)
+  const follows = useStore((s) => s.follows)
+  const followUnread = follows.filter((f) => !f.muted && f.latestCount > (f.readCount ?? 0)).length
   const path = useLocation().pathname
   const siteCount = subs.filter((s) => s.enabled).reduce((n, s) => n + s.sites.length, 0)
   const asideRef = useRef<HTMLElement | null>(null)
@@ -82,7 +85,9 @@ export function Sidebar({ open, onClose }: Props): JSX.Element {
             >
               <Icon name={item.icon} size={18} />
               <span>{item.label}</span>
-              {item.to === '/library' && favorites.length ? (
+              {item.to === '/follows' && followUnread ? (
+                <span className="nav-count alert">{followUnread}</span>
+              ) : item.to === '/library' && favorites.length ? (
                 <span className="nav-count">{favorites.length}</span>
               ) : null}
             </NavLink>

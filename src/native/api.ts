@@ -1,6 +1,20 @@
 import type { AppSettings, CatKey, FavoriteItem, HistoryItem, Vod, VodBundle } from '@shared/types'
 import * as svc from './service'
-import { appInfo, getSettings, setSettings } from './stores'
+import { appInfo, getSettings, setSettings, settingsStore } from './stores'
+import {
+  addFollow,
+  checkFollows,
+  followStatus,
+  listFollows,
+  markFollowRead,
+  muteFollow,
+  openNotificationSettings,
+  reloadFollows,
+  removeFollow,
+  requestFollowPermission,
+  syncFollowScheduler,
+  type FollowInput
+} from './follows'
 import { resolvePlayUrl } from './resolve'
 import { checkMedia } from './mediaCheck'
 import { pickPlayable } from './pickSource'
@@ -28,7 +42,11 @@ function buildApi(): Window['api'] {
 
     settings: {
       get: async () => getSettings(),
-      set: async (patch: Partial<AppSettings>) => setSettings(patch)
+      set: async (patch: Partial<AppSettings>) => {
+        const next = setSettings(patch)
+        await settingsStore.flush()
+        return next
+      }
     },
 
     // 豆瓣登录：App 内 WebView 登录窗口，登录成功后同进程直接读出 Cookie
@@ -114,6 +132,22 @@ function buildApi(): Window['api'] {
       favorites: async () => svc.favorites(),
       addFavorite: async (item: FavoriteItem) => svc.addFavorite(item),
       removeFavorite: async (siteId: string, vodId: string) => svc.removeFavorite(siteId, vodId)
+    },
+
+    // 追剧：本地条目 + 前台检查 + 原生后台定时检查/通知
+    follow: {
+      list: async () => listFollows(),
+      reload: async () => reloadFollows(),
+      add: async (input: FollowInput) => addFollow(input),
+      remove: async (siteId: string, vodId: string) => removeFollow(siteId, vodId),
+      mute: async (siteId: string, vodId: string, muted: boolean) =>
+        muteFollow(siteId, vodId, muted),
+      markRead: async (siteId: string, vodId: string) => markFollowRead(siteId, vodId),
+      check: async () => checkFollows(),
+      sync: async () => syncFollowScheduler(),
+      status: async () => followStatus(),
+      requestPermission: async () => requestFollowPermission(),
+      openSettings: async () => openNotificationSettings()
     },
 
     live: async (refresh?: boolean) => svc.live(Boolean(refresh)),

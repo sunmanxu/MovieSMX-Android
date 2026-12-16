@@ -9,6 +9,7 @@ import type {
   DoubanInterestPage,
   FavoriteItem,
   FilmMeta,
+  FollowItem,
   HistoryGroup,
   HistoryItem,
   CatFeed,
@@ -109,6 +110,29 @@ declare global {
         favorites: () => Promise<FavoriteItem[]>
         addFavorite: (item: FavoriteItem) => Promise<FavoriteItem[]>
         removeFavorite: (siteId: string, vodId: string) => Promise<FavoriteItem[]>
+      }
+      follow: {
+        list: () => Promise<FollowItem[]>
+        reload: () => Promise<FollowItem[]>
+        add: (input: {
+          siteId: string
+          siteName: string
+          vodId: string
+          name: string
+          pic: string
+          remarks: string
+          typeName: string
+          api?: string
+          latestCount: number
+        }) => Promise<{ ok: boolean; error?: string; existed?: boolean; follows?: FollowItem[] }>
+        remove: (siteId: string, vodId: string) => Promise<FollowItem[]>
+        mute: (siteId: string, vodId: string, muted: boolean) => Promise<FollowItem[]>
+        markRead: (siteId: string, vodId: string) => Promise<FollowItem[]>
+        check: () => Promise<FollowItem[]>
+        sync: () => Promise<void>
+        status: () => Promise<{ permitted: boolean; scheduled: boolean }>
+        requestPermission: () => Promise<{ permitted: boolean }>
+        openSettings: () => Promise<void>
       }
       live: (refresh?: boolean) => Promise<LiveGroup[]>
       update: {

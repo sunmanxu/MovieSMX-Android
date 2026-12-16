@@ -3,6 +3,7 @@ import type {
   AppInfo,
   AppSettings,
   FavoriteItem,
+  FollowItem,
   HistoryGroup,
   HistoryItem,
   RatingHint,
@@ -16,6 +17,7 @@ interface State {
   subs: Subscription[]
   history: HistoryGroup[]
   favorites: FavoriteItem[]
+  follows: FollowItem[]
   syncing: boolean
   toast: string
   ratings: Record<string, RatingHint>
@@ -35,11 +37,14 @@ const initial: State = {
     danmakuFontSize: 20,
     danmakuLineGap: 2,
     danmakuSpeed: 150,
-    danmakuNoOverlap: true
+    danmakuNoOverlap: true,
+    followNotify: true,
+    followInterval: 30
   },
   subs: [],
   history: [],
   favorites: [],
+  follows: [],
   syncing: false,
   toast: '',
   ratings: {}
@@ -88,6 +93,9 @@ export async function init(): Promise<void> {
     set({ ratings: { ...state.ratings, [hint.key]: hint } })
   })
   void loadLibrary()
+  void loadFollows()
+  // 把追剧提醒设置同步给原生日程任务（首次启动/升级后都要挂上）
+  void window.api.follow.sync()
 }
 
 /** 卡片露头时喊一声：有缓存立刻回来，没有就在后台慢慢查 */
@@ -183,8 +191,11 @@ export async function loadLibrary(): Promise<void> {
 
 export async function recordHistory(item: HistoryItem): Promise<void> {
   await window.api.library.record(item)
-  const history = await window.api.library.history()
-  set({ history })
+  const [history, follows] = await Promise.all([
+    window.api.library.history(),
+    window.api.follow.list()
+  ])
+  set({ history, follows })
 }
 
 export async function toggleFavorite(item: Omit<FavoriteItem, 'addedAt'>): Promise<void> {
@@ -197,5 +208,107 @@ export async function toggleFavorite(item: Omit<FavoriteItem, 'addedAt'>): Promi
 }
 
 export function updateSettings(patch: Partial<AppSettings>): void {
-  void window.api.settings.set(patch).then((settings) => set({ settings }))
+  void window.api.settings.set(patch).then((settings) => {
+    set({ settings })
+    if ('followNotify' in patch || 'followInterval' in patch) void window.api.follow.sync()
+  })
+}
+
+/* ------------------------------------------------------------------ 追剧 */
+
+export async function loadFollows(): Promise<void> {
+  try {
+    set({ follows: await window.api.follow.list() })
+  } catch {
+    /* ignore */
+  }
+}
+
+let followRefreshing = false
+
+/** 打开/回前台时检查一遍追剧更新；reload 先读磁盘（原生后台任务可能已写入新集数） */
+export async function refreshFollows(opts: { reload?: boolean; check?: boolean; silent?: boolean } = {}): Promise<FollowItem[]> {
+  if (followRefreshing) return state.follows
+  followRefreshing = true
+  try {
+    if (opts.reload) set({ follows: await window.api.follow.reload() })
+    if (opts.check !== false) {
+      const list = await window.api.follow.check()
+      set({ follows: list })
+    }
+    return state.follows
+  } catch (err) {
+    if (!opts.silent) console.warn('[follow] refresh failed', err)
+    return state.follows
+  } finally {
+    followRefreshing = false
+  }
+}
+
+function sameName(a: string, b: string): boolean {
+  return a.trim().toLowerCase().replace(/\s+/g, '') === b.trim().toLowerCase().replace(/\s+/g, '')
+}
+
+export function findFollow(siteId: string, vodId: string, name = ''): FollowItem | undefined {
+  return state.follows.find(
+    (f) => (f.siteId === siteId && f.vodId === vodId) || (!!name && sameName(f.name, name))
+  )
+}
+
+export async function toggleFollow(input: {
+  siteId: string
+  siteName: string
+  vodId: string
+  name: string
+  pic: string
+  remarks: string
+  typeName: string
+  api?: string
+  latestCount: number
+}): Promise<void> {
+  const existing = findFollow(input.siteId, input.vodId, input.name)
+  if (existing) {
+    const follows = await window.api.follow.remove(existing.siteId, existing.vodId)
+    set({ follows })
+    await window.api.follow.sync()
+    toast('已取消追剧')
+    return
+  }
+  const r = await window.api.follow.add(input)
+  if (!r.ok) {
+    toast(r.error || '暂时加不了追剧')
+    return
+  }
+  set({ follows: r.follows ?? (await window.api.follow.list()) })
+  await window.api.follow.sync()
+  toast(r.existed ? '已经在追这部剧了' : '已加入追剧，有更新会在通知栏提醒')
+}
+
+export async function markFollowRead(siteId: string, vodId: string): Promise<void> {
+  const follows = await window.api.follow.markRead(siteId, vodId)
+  set({ follows })
+  await window.api.follow.sync()
+  toast('已标记为看完最新集')
+}
+
+export async function muteFollow(siteId: string, vodId: string, muted: boolean): Promise<void> {
+  const follows = await window.api.follow.mute(siteId, vodId, muted)
+  set({ follows })
+  await window.api.follow.sync()
+  toast(muted ? '已暂停该剧的更新提醒' : '已恢复该剧的更新提醒')
+}
+
+export async function removeFollow(siteId: string, vodId: string): Promise<void> {
+  const follows = await window.api.follow.remove(siteId, vodId)
+  set({ follows })
+  await window.api.follow.sync()
+  toast('已移出追剧')
+}
+
+export async function checkFollowsNow(): Promise<void> {
+  toast('正在检查追剧更新…')
+  const list = await refreshFollows({ reload: true, check: true, silent: false })
+  set({ follows: list })
+  const unread = list.filter((f) => f.latestCount > (f.readCount ?? 0) && !f.muted).length
+  toast(unread ? `检查完成：${unread} 部有更新` : '检查完成：都已追平')
 }

@@ -1,4 +1,4 @@
-import type { AppSettings, FavoriteItem, HistoryItem, Subscription } from '@shared/types'
+import type { AppSettings, FavoriteItem, FollowItem, HistoryItem, Subscription } from '@shared/types'
 import { JsonFile, dataDirPath } from './store'
 import { APP_VERSION } from './version'
 
@@ -21,19 +21,30 @@ export const DEFAULT_SETTINGS: AppSettings = {
   danmakuFontSize: 20,
   danmakuLineGap: 2,
   danmakuSpeed: 150,
-  danmakuNoOverlap: true
+  danmakuNoOverlap: true,
+  followNotify: true,
+  followInterval: 30
 }
 
 export const settingsStore = new JsonFile<AppSettings>('settings.json', DEFAULT_SETTINGS)
 export const subsStore = new JsonFile<Subscription[]>('subs.json', [])
 export const libStore = new JsonFile<Library>('library.json', { history: [], favorites: [] })
+export const followsStore = new JsonFile<FollowItem[]>('follows.json', [])
 
 export async function bootStores(): Promise<void> {
   await Promise.all([
     settingsStore.load(DEFAULT_SETTINGS),
     subsStore.load([]),
-    libStore.load({ history: [], favorites: [] })
+    libStore.load({ history: [], favorites: [] }),
+    followsStore.load([])
   ])
+  // 老存档没有后来新增的字段：补上默认值，避免 undefined 把开关/间隔带歪
+  const loaded = settingsStore.get()
+  const merged: AppSettings = { ...DEFAULT_SETTINGS, ...loaded }
+  if (JSON.stringify(merged) !== JSON.stringify(loaded)) {
+    settingsStore.set(merged)
+    void settingsStore.flush()
+  }
 }
 
 export function getSettings(): AppSettings {

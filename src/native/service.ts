@@ -17,7 +17,7 @@ import { detailSite, fetchText, listClasses, listSite, searchSite } from './cms'
 import { loadLive } from './live'
 import { PRESET_LIVE, PRESET_SITES } from './preset'
 import { byRank, rankOf } from './siteRank'
-import { getSettings, libStore, newId, subsStore } from './stores'
+import { followsStore, getSettings, libStore, newId, subsStore } from './stores'
 
 /* -------------------------------------------------------------- 订阅管理 */
 
@@ -853,13 +853,13 @@ function fallbackDetail(name: string, skipSiteId: string, skipVodId: string): Pr
   })
 }
 
-export async function detail(siteId: string, vodId: string, hintName = ''): Promise<VodDetail | null> {
+export async function detail(siteId: string, vodId: string, hintName = '', force = false): Promise<VodDetail | null> {
   const site = activeSites().find((s) => s.id === siteId)
   if (!site) throw new Error('站点不存在或已被禁用')
   const key = `detail:${siteId}:${vodId}`
   const ttl = 5 * 60_000
   const hit = cache.get(key)
-  if (hit && Date.now() - hit.at < ttl) {
+  if (!force && hit && Date.now() - hit.at < ttl) {
     const old = hit.data as VodDetail | null
     if (old?.lines?.length) return old
     cache.delete(key)
@@ -962,6 +962,24 @@ export function historyGroups(): HistoryGroup[] {
 }
 
 export function recordHistory(item: HistoryItem): HistoryItem[] {
+  // 正在追的剧看到了新的集数：同步推进“已看”，首页/追剧页的红点能立刻消掉
+  if (item.epIndex >= 0) {
+    followsStore.update((list) =>
+      list.map((f) => {
+        if (f.siteId !== item.siteId || f.vodId !== item.vodId) return f
+        const ep = item.epIndex + 1
+        if (ep <= f.seenCount) return f
+        const latest = Math.max(f.latestCount, ep)
+        return {
+          ...f,
+          seenCount: ep,
+          // 已经看到最新一集：红点自动消掉
+          readCount: ep >= f.latestCount ? Math.max(f.readCount ?? 0, latest) : f.readCount,
+          latestCount: latest
+        }
+      })
+    )
+  }
   return libStore.update((lib) => {
     const rest = lib.history.filter(
       (h) =>

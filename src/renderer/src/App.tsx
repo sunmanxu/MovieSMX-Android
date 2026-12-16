@@ -10,12 +10,14 @@ import { Detail } from '@/pages/Detail'
 import { Douban } from '@/pages/Douban'
 import { Categories, warmCategoryFeeds } from '@/pages/Categories'
 import { Continue } from '@/pages/Continue'
+import { Follows } from '@/pages/Follows'
 import { Library } from '@/pages/Library'
 import { Live } from '@/pages/Live'
 import { Player } from '@/pages/Player'
 import { Search } from '@/pages/Search'
 import { Settings } from '@/pages/Settings'
-import { init, useStore } from '@/store'
+import { init, refreshFollows, useStore } from '@/store'
+import { App as CapApp } from '@capacitor/app'
 import { restoreDownloaded } from '@native/appUpdate'
 
 function Layout(): JSX.Element {
@@ -39,6 +41,38 @@ function Layout(): JSX.Element {
   // 上次下好的安装包还在的话，把底部那条「安装」挂回来
   useEffect(() => {
     void restoreDownloaded()
+  }, [])
+
+  // 追剧：启动 / 回到前台时重读磁盘并检查一轮更新（后台原生任务可能已写入新集数）
+  useEffect(() => {
+    let disposed = false
+    const check = (): void => {
+      if (disposed || document.visibilityState !== 'visible') return
+      void refreshFollows({ reload: true, check: true, silent: true })
+    }
+    const onShow = (): void => check()
+    document.addEventListener('visibilitychange', onShow)
+    window.addEventListener('focus', onShow)
+    const timer = window.setTimeout(check, 1200)
+    let removeApp: (() => void) | undefined
+    try {
+      const p = CapApp.addListener('appStateChange', ({ isActive }) => {
+        if (isActive) check()
+      })
+      void Promise.resolve(p).then((h) => {
+        if (disposed) h.remove()
+        else removeApp = () => h.remove()
+      }).catch(() => {})
+    } catch {
+      /* ignore */
+    }
+    return () => {
+      disposed = true
+      window.clearTimeout(timer)
+      document.removeEventListener('visibilitychange', onShow)
+      window.removeEventListener('focus', onShow)
+      if (removeApp) removeApp()
+    }
   }, [])
 
   /**
@@ -111,6 +145,7 @@ function Layout(): JSX.Element {
               <Route path="/" element={<Categories />} />
               <Route path="/categories" element={<Categories />} />
               <Route path="/continue" element={<Continue />} />
+              <Route path="/follows" element={<Follows />} />
               <Route path="/search" element={<Search />} />
               <Route path="/detail/:siteId/:vodId" element={<Detail />} />
               <Route path="/play/:siteId/:vodId/:line/:ep" element={<Player />} />

@@ -195,6 +195,36 @@ export interface FavoriteItem {
   addedAt: number
 }
 
+/** 追剧条目：记录加入时的集数基线，之后只比较“变多了没有” */
+export interface FollowItem {
+  siteId: string
+  siteName: string
+  vodId: string
+  name: string
+  pic: string
+  /** 加入追剧时站点的接口地址，原生后台检查直接用它，不依赖订阅解析 */
+  api?: string
+  remarks: string
+  typeName: string
+  addedAt: number
+  /** 最近一次检查到的最新集数（加入时以当前集数为基线） */
+  latestCount: number
+  /** 已看到第几集（手动“标记已看”或播放历史推进） */
+  seenCount: number
+  /** 已确认看到/知道的最新集数；latestCount > readCount 即“有更新”红点 */
+  readCount: number
+  /** 已经发过系统通知的集数，用于避免同一集重复提醒 */
+  notifiedCount: number
+  lastRemarks: string
+  lastCheckAt: number
+  /** 最近一次发现新增的时间 */
+  updatedAt?: number
+  /** 最近一次检查失败原因（源站抽风时不清空已知集数，只标记） */
+  error?: string
+  /** 暂停该剧的更新提醒（仍保留在列表里） */
+  muted?: boolean
+}
+
 export interface LiveChannel {
   name: string
   url: string
@@ -309,6 +339,10 @@ export interface AppSettings {
   danmakuNoOverlap: boolean
   /** 豆瓣登录 Cookie（可选）：豆瓣对未登录 IP 一律 403 error 004，填了才抓得到评分 */
   doubanCookie?: string
+  /** 追剧更新后台提醒总开关（默认开） */
+  followNotify: boolean
+  /** 后台检查间隔（分钟），可选 15 / 30 / 60，默认 30 */
+  followInterval: number
 }
 
 export interface AppInfo {
