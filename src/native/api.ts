@@ -67,7 +67,7 @@ function buildApi(): Window['api'] {
     },
 
     detail: async (siteId: string, vodId: string) => svc.detail(siteId, vodId),
-    play: async (siteId: string, vodId: string) => svc.playPayload(siteId, vodId),
+    play: async (siteId: string, vodId: string, name?: string) => svc.playPayload(siteId, vodId, name ?? ''),
     others: async (siteId: string, vodId: string, name: string) =>
       svc.otherSources(siteId, vodId, name),
 

@@ -368,6 +368,8 @@ export function Player(): JSX.Element {
 
   const detail = payload?.detail ?? null
   const lines = detail?.lines ?? []
+  const resSiteId = detail?.siteId || siteId
+  const resVodId = detail?.vodId || vodId
   const currentLine = lines[lineIndex]
   const episode = currentLine?.episodes[epIndex]
   const prev = epIndex > 0 ? epIndex - 1 : -1
@@ -453,12 +455,12 @@ export function Player(): JSX.Element {
   const saved = useMemo(() => {
     for (const g of history) {
       const hit = g.items.find(
-        (i) => i.siteId === siteId && i.vodId === vodId && i.lineIndex === lineIndex && i.epIndex === epIndex
+        (i) => i.siteId === resSiteId && i.vodId === resVodId && i.lineIndex === lineIndex && i.epIndex === epIndex
       )
       if (hit) return hit
     }
     return null
-  }, [history, siteId, vodId, lineIndex, epIndex])
+  }, [history, resSiteId, resVodId, lineIndex, epIndex])
 
   /* ---------------- 自动换源 ----------------
    * 片源挂着不动是最难受的体验：进来先黑屏、等半天、再手动点重试、再手动去「换片源」。
@@ -563,7 +565,7 @@ export function Player(): JSX.Element {
     const guard = new Promise<never>((_, reject) => {
       window.setTimeout(() => reject(new Error('片源久久没响应，换个片源试试')), 12000)
     })
-    Promise.race([window.api.play(siteId, vodId), guard])
+    Promise.race([window.api.play(siteId, vodId, nameFromUrl || ''), guard])
       .then((p) => {
         if (!alive) return
         setPayload(p)
@@ -571,9 +573,15 @@ export function Player(): JSX.Element {
           void tryAutoSwap(p.error).then((swapped) => {
             if (!swapped && alive) setError(p.error ?? '片源没响应')
           })
+        } else if (p.detail && !p.detail.lines?.some((l) => l.episodes?.length)) {
+          void tryAutoSwap('片源没返回选集').then((swapped) => {
+            if (!swapped && alive) setError('片源暂时没返回选集，换个片源试试')
+          })
         }
         if (p.detail?.name) {
-          void window.api.others(siteId, vodId, p.detail.name).then((list) => {
+          const srcSite = p.detail.siteId || siteId
+          const srcVod = p.detail.vodId || vodId
+          void window.api.others(srcSite, srcVod, p.detail.name).then((list) => {
             if (alive) setOthers(list)
           })
         }
@@ -1034,9 +1042,9 @@ export function Player(): JSX.Element {
       if (!force && now - lastSaveRef.current < 5000) return
       lastSaveRef.current = now
       void recordHistory({
-        siteId,
+        siteId: resSiteId,
         siteName: detail?.siteName ?? '',
-        vodId,
+        vodId: resVodId,
         name: detail?.name ?? '',
         pic: detail?.pic ?? '',
         lineIndex,

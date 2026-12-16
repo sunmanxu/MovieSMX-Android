@@ -182,9 +182,10 @@ export async function listSite(
 /** 拉详情（含所有线路和集数） */
 export async function detailSite(
   site: { id: string; name: string; api: string },
-  vodId: string
+  vodId: string,
+  mode: 'detail' | 'videolist' = 'detail'
 ): Promise<VodDetail | null> {
-  const url = buildApiUrl(site.api, { ac: 'detail', ids: vodId })
+  const url = buildApiUrl(site.api, { ac: mode, ids: vodId })
   let text: string
   try {
     text = await fetchText(url, undefined, 8000, 0)

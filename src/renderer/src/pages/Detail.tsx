@@ -69,12 +69,15 @@ export function Detail(): JSX.Element {
     setActorLoading(false)
     setWorkBusy('')
     actorReq.current += 1
+    const hintName = (location.state as Vod | null)?.name || ''
     window.api
-      .play(siteId, vodId)
+      .play(siteId, vodId, hintName)
       .then((p) => {
         if (!alive) return
         setPayload(p)
         if (p.detail?.name) {
+          const srcSite = p.detail.siteId || siteId
+          const srcVod = p.detail.vodId || vodId
           // 豆瓣/烂番茄资料单独拉，慢也不挡播放
           setMetaLoading(true)
           void window.api
@@ -90,7 +93,7 @@ export function Detail(): JSX.Element {
 
           setOthersLoading(true)
           void window.api
-            .others(siteId, vodId, p.detail.name)
+            .others(srcSite, srcVod, p.detail.name)
             .then((list) => {
               if (alive) setOthers(list)
             })
@@ -118,16 +121,19 @@ export function Detail(): JSX.Element {
   }, [siteId, vodId])
 
   const db = meta?.douban
+  // 当前源没选集时服务端可能已兜底到另一个站点，播放/收藏/续播都以实际返回的源为准
+  const resSiteId = payload?.detail?.siteId || siteId
+  const resVodId = payload?.detail?.vodId || vodId
 
   const saved = useMemo(() => {
     for (const group of history) {
-      const hit = group.items.find((i) => i.siteId === siteId && i.vodId === vodId)
+      const hit = group.items.find((i) => i.siteId === resSiteId && i.vodId === resVodId)
       if (hit) return hit
     }
     return null
-  }, [history, siteId, vodId])
+  }, [history, resSiteId, resVodId])
 
-  const faved = favorites.some((f) => f.siteId === siteId && f.vodId === vodId)
+  const faved = favorites.some((f) => f.siteId === resSiteId && f.vodId === resVodId)
 
   /**
    * 列表卡片点进来时把整个 vod 塞在路由 state 里：标题、海报、年份、类型都有了，
@@ -218,7 +224,7 @@ export function Detail(): JSX.Element {
   const playFrom = (li: number, ep: number): void => {
     // 带上片名：万一这个源进详情就挂了，播放页还能拿它去别的站找回这部片
     const q = detail?.name ? `?n=${encodeURIComponent(detail.name)}` : ''
-    navigate(`/play/${encodeURIComponent(siteId)}/${encodeURIComponent(vodId)}/${li}/${ep}${q}`)
+    navigate(`/play/${encodeURIComponent(resSiteId)}/${encodeURIComponent(resVodId)}/${li}/${ep}${q}`)
   }
 
   const splitNames = (raw?: string): string[] =>
@@ -360,8 +366,8 @@ export function Detail(): JSX.Element {
         <Poster
           src={db?.pic || detail.pic}
           name={detail.name}
-          siteId={siteId}
-          vodId={vodId}
+          siteId={resSiteId}
+          vodId={resVodId}
           className="poster-detail"
           noBadge
         />
@@ -505,9 +511,9 @@ export function Detail(): JSX.Element {
           aria-label={faved ? '取消收藏' : '收藏'}
           onClick={() =>
             void toggleFavorite({
-              siteId,
+              siteId: resSiteId,
               siteName: detail.siteName,
-              vodId,
+              vodId: resVodId,
               name: detail.name,
               pic: detail.pic,
               remarks: detail.remarks,

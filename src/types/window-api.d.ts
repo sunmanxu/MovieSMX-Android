@@ -72,7 +72,7 @@ declare global {
       search: (wd: string, streamId?: string) => Promise<VodBundle[]>
       onSearchChunk: (fn: (streamId: string, bundles: VodBundle[]) => void) => () => void
       detail: (siteId: string, vodId: string) => Promise<VodDetail | null>
-      play: (siteId: string, vodId: string) => Promise<PlayPayload>
+      play: (siteId: string, vodId: string, name?: string) => Promise<PlayPayload>
       others: (siteId: string, vodId: string, name: string) => Promise<Vod[]>
       danmaku: (name: string, epLabel: string, epIndex: number) => Promise<DanmakuResult>
       danmakuSearch: (keyword: string) => Promise<DanmakuHit[]>

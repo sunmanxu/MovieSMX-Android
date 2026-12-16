@@ -766,7 +766,94 @@ export async function search(
 
 /* ------------------------------------------------------------ 详情 / 播放 */
 
-export async function detail(siteId: string, vodId: string): Promise<VodDetail | null> {
+/** 等一组候选里第一个真正带选集的详情，其余结果丢弃即可 */
+function firstWithLines(jobs: Promise<VodDetail | null>[]): Promise<VodDetail | null> {
+  if (!jobs.length) return Promise.resolve(null)
+  return new Promise((resolve) => {
+    let left = jobs.length
+    let done = false
+    for (const job of jobs) {
+      job.then(
+        (d) => {
+          if (done) return
+          if (d?.lines?.some((l) => l.episodes?.length)) {
+            done = true
+            resolve(d)
+            return
+          }
+          left -= 1
+          if (left === 0) {
+            done = true
+            resolve(null)
+          }
+        },
+        () => {
+          if (done) return
+          left -= 1
+          if (left === 0) {
+            done = true
+            resolve(null)
+          }
+        }
+      )
+    }
+  })
+}
+
+/** 当前源拿不到选集时，按片名并行问所有站点，谁先搜到同名条目并返回选集就用谁（不等慢站） */
+function fallbackDetail(name: string, skipSiteId: string, skipVodId: string): Promise<VodDetail | null> {
+  const clean = name.trim()
+  if (!clean) return Promise.resolve(null)
+  const key = nameKey(clean)
+  const sites = activeSites()
+  if (!sites.length) return Promise.resolve(null)
+  return new Promise((resolve) => {
+    let left = sites.length
+    let done = false
+    const finish = (d: VodDetail | null): void => {
+      if (done) return
+      done = true
+      resolve(d)
+    }
+    for (const site of sites) {
+      const run = async (): Promise<VodDetail | null> => {
+        const list = await searchSite(site, clean, 3500, 0)
+        const matches = list
+          .filter((v) => {
+            if (v.siteId === skipSiteId && v.vodId === skipVodId) return false
+            const nk = nameKey(v.name)
+            return nk === key || nk.includes(key) || key.includes(nk)
+          })
+          .sort((a, b) => {
+            const ae = nameKey(a.name) === key ? 0 : 1
+            const be = nameKey(b.name) === key ? 0 : 1
+            return ae - be
+          })
+        if (!matches.length) return null
+        const jobs = matches.slice(0, 2).map((v) => detailSite(site, v.vodId).catch(() => null))
+        return firstWithLines(jobs)
+      }
+      run().then(
+        (d) => {
+          if (done) return
+          if (d?.lines?.some((l) => l.episodes?.length)) {
+            finish(d)
+            return
+          }
+          left -= 1
+          if (left === 0) finish(null)
+        },
+        () => {
+          if (done) return
+          left -= 1
+          if (left === 0) finish(null)
+        }
+      )
+    }
+  })
+}
+
+export async function detail(siteId: string, vodId: string, hintName = ''): Promise<VodDetail | null> {
   const site = activeSites().find((s) => s.id === siteId)
   if (!site) throw new Error('站点不存在或已被禁用')
   const key = `detail:${siteId}:${vodId}`
@@ -786,17 +873,28 @@ export async function detail(siteId: string, vodId: string): Promise<VodDetail |
     } catch (e) {
       firstErr = e
     }
-    if (first?.lines?.length) return first
-    // 采集站偶尔返回半截或临时缺选集，稍等一下再补一次，别把空选集直接当结果
-    await new Promise((r) => setTimeout(r, 350))
-    try {
-      const second = await detailSite(site, vodId)
-      if (second?.lines?.length) return second
-      return second ?? first
-    } catch (e) {
-      if (first) return first
-      throw firstErr ?? e
+    if (first?.lines?.some((l) => l.episodes?.length)) return first
+
+    const name = first?.name || hintName
+    const jobs: Promise<VodDetail | null>[] = []
+    if (first) {
+      // 同一个站点换一种接口参数再问一次（有的采集站只对 videolist 返回选集）
+      jobs.push(detailSite(site, vodId, 'videolist').catch(() => null))
+    } else {
+      // 源站超时/报错：稍等重试一次，同时拿片名去其它站兜底
+      jobs.push(
+        new Promise<VodDetail | null>((resolve) => {
+          window.setTimeout(() => {
+            detailSite(site, vodId).then(resolve, () => resolve(null))
+          }, 350)
+        })
+      )
     }
+    if (name) jobs.push(fallbackDetail(name, siteId, vodId))
+    const alt = await firstWithLines(jobs)
+    if (alt?.lines?.some((l) => l.episodes?.length)) return alt
+    if (first) return first
+    throw firstErr ?? new Error('站点没返回选集')
   }
 
   const running = inflight.get(key)
@@ -816,17 +914,18 @@ export async function detail(siteId: string, vodId: string): Promise<VodDetail |
   return data
 }
 
-export async function playPayload(siteId: string, vodId: string): Promise<PlayPayload> {
+export async function playPayload(siteId: string, vodId: string, hintName = ''): Promise<PlayPayload> {
   const site = activeSites().find((s) => s.id === siteId)
   if (!site) return { detail: null, others: [], error: '站点不存在或已被禁用' }
   let vod: VodDetail | null = null
   try {
-    vod = await detail(siteId, vodId)
+    vod = await detail(siteId, vodId, hintName)
   } catch (e) {
     return { detail: null, others: [], error: String((e as Error)?.message || '片源没响应') }
   }
   if (!vod) return { detail: null, others: [], error: '站点没返回这部影片' }
-  return { detail: vod, others: [], siteApi: site.api }
+  const realSite = activeSites().find((s) => s.id === vod.siteId) || site
+  return { detail: vod, others: [], siteApi: realSite.api }
 }
 
 export async function otherSources(siteId: string, vodId: string, name: string): Promise<Vod[]> {
