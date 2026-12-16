@@ -1,9 +1,133 @@
-import { useCallback, useEffect, useState } from 'react'
+import { useCallback, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react'
 import { useNavigate } from 'react-router-dom'
 import { Icon } from '@/components/Icon'
-import { imgUrl } from '@/lib/img'
+import { httpBuffer } from '@native/http'
+import { acquireImageSlot } from '@/lib/imgQueue'
 import { toast } from '@/store'
 import type { DoubanInterest, Vod, VodBundle } from '@shared/types'
+
+/* ------------------------------------------------------------------ 豆瓣封面加载 */
+
+const DOUBAN_REFERER = 'https://movie.douban.com/'
+
+/**
+ * 豆瓣图床有防盗链：不带 Referer 直接 418，WebView 里 <img> 改不了请求头。
+ * 所以封面统一走 CapacitorHttp 原生下载（带 Referer）→ 转 dataURL 给 img 显示。
+ * 内存里留一份 LRU 缓存，滚回来不用重新下。
+ */
+const coverCache = new Map<string, string>()
+const MAX_COVER_CACHE = 300
+
+function sniffMime(bytes: Uint8Array): string {
+  if (bytes[0] === 0x89 && bytes[1] === 0x50) return 'image/png'
+  if (bytes[0] === 0x47 && bytes[1] === 0x49) return 'image/gif'
+  if (bytes[0] === 0x52 && bytes[1] === 0x49 && bytes[8] === 0x57) return 'image/webp'
+  if (bytes[4] === 0x66 && bytes[5] === 0x74 && bytes[6] === 0x79 && bytes[7] === 0x70) return 'image/avif'
+  return 'image/jpeg'
+}
+
+function toBase64(buf: ArrayBuffer): string {
+  const bytes = new Uint8Array(buf)
+  let bin = ''
+  const CHUNK = 0x8000
+  for (let i = 0; i < bytes.length; i += CHUNK) {
+    const end = Math.min(i + CHUNK, bytes.length)
+    let part = ''
+    for (let j = i; j < end; j++) part += String.fromCharCode(bytes[j] as number)
+    bin += part
+  }
+  return btoa(bin)
+}
+
+async function fetchDoubanCover(url: string): Promise<string> {
+  const hit = coverCache.get(url)
+  if (hit) {
+    coverCache.delete(url)
+    coverCache.set(url, hit)
+    return hit
+  }
+  const buf = await httpBuffer(url, {
+    referer: DOUBAN_REFERER,
+    timeout: 15000,
+    retries: 0,
+    headers: { Accept: 'image/avif,image/webp,image/apng,image/*,*/*;q=0.8' }
+  })
+  if (buf.byteLength < 200) throw new Error('封面内容为空')
+  const dataUrl = `data:${sniffMime(new Uint8Array(buf, 0, 12))};base64,${toBase64(buf)}`
+  coverCache.set(url, dataUrl)
+  if (coverCache.size > MAX_COVER_CACHE) {
+    const first = coverCache.keys().next().value
+    if (first) coverCache.delete(first)
+  }
+  return dataUrl
+}
+
+interface DoubanCoverProps {
+  pic: string
+  title: string
+  children?: ReactNode
+}
+
+/** 一张豆瓣海报：滚到附近才去下，进出共用 6 个下载位，靠前的卡片先出图 */
+function DoubanCover({ pic, title, children }: DoubanCoverProps): JSX.Element {
+  const boxRef = useRef<HTMLSpanElement>(null)
+  const [near, setNear] = useState(false)
+  const [src, setSrc] = useState('')
+  const [failed, setFailed] = useState(false)
+
+  useLayoutEffect(() => {
+    if (near) return
+    const el = boxRef.current
+    if (!el) return
+    if (typeof IntersectionObserver === 'undefined') {
+      setNear(true)
+      return
+    }
+    const io = new IntersectionObserver(
+      (entries) => {
+        if (entries.some((e) => e.isIntersecting)) {
+          setNear(true)
+          io.disconnect()
+        }
+      },
+      { rootMargin: '600px 0px' }
+    )
+    io.observe(el)
+    return () => io.disconnect()
+  }, [near])
+
+  useEffect(() => {
+    if (!near || !pic || src || failed) return
+    let alive = true
+    const ticket = acquireImageSlot()
+    ticket.promise.then(async (release) => {
+      if (!alive) {
+        release()
+        return
+      }
+      try {
+        const data = await fetchDoubanCover(pic)
+        if (alive) setSrc(data)
+      } catch {
+        if (alive) setFailed(true)
+      } finally {
+        release()
+      }
+    })
+    return () => {
+      alive = false
+      ticket.cancel()
+    }
+  }, [near, pic, src, failed])
+
+  return (
+    <span className="db-poster" ref={boxRef}>
+      <span className="db-noimg">{title.slice(0, 1)}</span>
+      {src ? <img src={src} alt={title} decoding="async" draggable={false} /> : null}
+      {children}
+    </span>
+  )
+}
 
 type Status = 'done' | 'wish'
 
@@ -221,20 +345,7 @@ export function Douban(): JSX.Element {
               title={`${it.title}${it.year ? ` (${it.year})` : ''}`}
               onClick={() => void open(it)}
             >
-              <span className="db-poster">
-                <span className="db-noimg">{it.title.slice(0, 1)}</span>
-                {it.pic ? (
-                  // 豆瓣图床没 Referer 直接 418，走 smximg 缓存协议让主进程带 referer 下，顺便落盘
-                  <img
-                    src={imgUrl(it.pic, 'https://movie.douban.com/')}
-                    alt={it.title}
-                    loading="lazy"
-                    referrerPolicy="no-referrer"
-                    onError={(e) => {
-                      e.currentTarget.style.display = 'none'
-                    }}
-                  />
-                ) : null}
+              <DoubanCover pic={it.pic} title={it.title}>
                 {it.rating > 0 ? <span className="db-rate">{it.rating.toFixed(1)}</span> : null}
                 {it.myRating > 0 ? <span className="db-mine">★{it.myRating}</span> : null}
                 {busy === it.id ? (
@@ -242,7 +353,7 @@ export function Douban(): JSX.Element {
                     <span className="db-spin" />
                   </span>
                 ) : null}
-              </span>
+              </DoubanCover>
               <span className="db-title">{it.title}</span>
               <span className="db-year">{it.year || '—'}</span>
             </button>
