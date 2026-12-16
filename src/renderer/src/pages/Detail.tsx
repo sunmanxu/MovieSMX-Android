@@ -27,6 +27,7 @@ export function Detail(): JSX.Element {
   const [others, setOthers] = useState<Vod[]>([])
   const [othersLoading, setOthersLoading] = useState(false)
   const [loading, setLoading] = useState(true)
+  const [reload, setReload] = useState(0)
   const [lineIndex, setLineIndex] = useState(0)
   const [showFull, setShowFull] = useState(false)
   const [crewMore, setCrewMore] = useState(false)
@@ -97,7 +98,7 @@ export function Detail(): JSX.Element {
     return () => {
       alive = false
     }
-  }, [siteId, vodId])
+  }, [siteId, vodId, reload])
 
   // 短评跟着详情页一起抓进来了，展开只是控制显示
   const db = meta?.douban
@@ -163,9 +164,14 @@ export function Detail(): JSX.Element {
         <div className="empty">
           <Icon name="folder" size={24} />
           <p>{payload?.error ?? '没拿到这部影片的信息，可能站点暂时挂了。'}</p>
-          <button type="button" className="btn" onClick={() => navigate(-1)}>
-            返回
-          </button>
+          <div className="empty-actions">
+            <button type="button" className="btn" onClick={() => setReload((n) => n + 1)}>
+              重试
+            </button>
+            <button type="button" className="btn" onClick={() => navigate(-1)}>
+              返回
+            </button>
+          </div>
         </div>
       </div>
     )
@@ -540,6 +546,14 @@ export function Detail(): JSX.Element {
               ? Array.from({ length: 12 }).map((_, i) => <span className="sk-ep" key={i} />)
               : null}
         </div>
+        {!loading && !line?.episodes.length ? (
+          <div className="ep-empty">
+            <span>{payload?.error ? `选集没读出来：${payload.error}` : '片源暂时没返回选集'}</span>
+            <button type="button" className="link-btn" onClick={() => setReload((n) => n + 1)}>
+              重新读取
+            </button>
+          </div>
+        ) : null}
       </section>
 
       {others.length || othersLoading ? (

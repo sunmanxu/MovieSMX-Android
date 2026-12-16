@@ -3123,3 +3123,125 @@ body.mx-idle .player-top {
     gap: 12px 10px;
   }
 }
+
+/* ------------------------------------------------ 播放页 · 弹幕信息不可触摸 / 倍速 / 长按手势 */
+.art-video-player .art-controls .art-control-mxDmInfo {
+  pointer-events: none !important;
+  cursor: default;
+}
+
+.art-video-player .art-control-mxDmInfo .mx-ctl,
+.art-video-player .art-control-mxDmInfo .mx-dm-info {
+  pointer-events: none !important;
+}
+
+.art-video-player .art-control-mxSpeed .mx-rate {
+  min-width: 34px;
+  justify-content: center;
+  padding: 0 3px;
+}
+
+.mx-rate-txt {
+  display: inline-block;
+  min-width: 26px;
+  text-align: center;
+  font-size: 13px;
+  font-weight: 700;
+  line-height: 1;
+  font-variant-numeric: tabular-nums;
+  letter-spacing: -0.2px;
+}
+
+/* 竖屏空间紧：上一集按钮收起，横屏仍有上一集 / 下一集 */
+@media (orientation: portrait) {
+  .art-video-player .art-controls .art-control-mxPrev {
+    display: none !important;
+  }
+}
+
+.player-speed-hud {
+  position: fixed;
+  left: 50%;
+  top: 17%;
+  z-index: 130;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 2px;
+  padding: 10px 18px 9px;
+  border-radius: 14px;
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  background: rgba(12, 14, 18, 0.78);
+  box-shadow: 0 10px 32px rgba(0, 0, 0, 0.45);
+  backdrop-filter: blur(10px);
+  -webkit-backdrop-filter: blur(10px);
+  color: #fff;
+  transform: translateX(-50%);
+  pointer-events: none;
+  user-select: none;
+}
+
+.player-speed-hud b {
+  font-size: 28px;
+  font-weight: 800;
+  line-height: 1;
+  font-variant-numeric: tabular-nums;
+  color: var(--accent);
+}
+
+.player-speed-hud span {
+  font-size: 11px;
+  color: rgba(255, 255, 255, 0.72);
+  white-space: nowrap;
+}
+
+@media (orientation: landscape) and (max-height: 560px) {
+  .player-speed-hud {
+    top: 13%;
+    padding: 7px 15px 6px;
+  }
+
+  .player-speed-hud b {
+    font-size: 22px;
+  }
+}
+
+/* ------------------------------------------------ 详情页 · 选集重试提示 */
+.empty-actions {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.ep-empty {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  margin-top: 4px;
+  padding: 10px 12px;
+  border-radius: 10px;
+  border: 1px solid var(--line);
+  background: rgba(255, 255, 255, 0.03);
+  color: var(--text-3);
+  font-size: 12px;
+  line-height: 1.45;
+}
+
+.ep-empty .link-btn {
+  flex: 0 0 auto;
+  color: var(--accent);
+  font-size: 12.5px;
+}
+
+/* 长按调速：避免浏览器把长按后的滑动吞成滚动，导致触摸事件被系统取消 */
+.player-stage,
+.player-stage .art-video-player,
+.player-stage .art-video-player .art-video {
+  touch-action: none;
+  -webkit-touch-callout: none;
+  user-select: none;
+  -webkit-user-select: none;
+}

@@ -167,6 +167,13 @@ function bucketOf(typeName: string): string | null {
   return null
 }
 
+/* 分类/首页片流不展示的成人向类型；单独搜索片名不受影响 */
+const BLOCKED_TYPE = /(伦理|色情|情色|三级|福利|理论片|成人|写真|热舞|女优|(^|[^a-z])av([^a-z]|$))/i
+
+function isBlockedType(name?: string): boolean {
+  return BLOCKED_TYPE.test(String(name ?? ''))
+}
+
 export async function home(): Promise<HomeSection[]> {
   const sites = activeSites().slice(0, 3)
   const limit = getSettings().homeLimit
@@ -183,6 +190,7 @@ export async function home(): Promise<HomeSection[]> {
   const all: Vod[] = []
   for (const list of pages) {
     for (const vod of list) {
+      if (isBlockedType(vod.typeName)) continue
       const key = `${vod.siteId}-${vod.vodId}`
       if (seen.has(key) || !vod.pic) continue
       seen.add(key)
@@ -247,7 +255,15 @@ export function homeCached(): HomeSection[] {
     if (!raw) return []
     const data = JSON.parse(raw) as { at?: number; sections?: HomeSection[] }
     if (!data.at || Date.now() - data.at > 3 * 86400_000) return []
-    return Array.isArray(data.sections) ? data.sections.filter((s) => s.items?.length) : []
+    if (Array.isArray(data.sections)) {
+      return data.sections
+        .map((s) => {
+          if (isBlockedType(s.title)) return { ...s, items: [] }
+          return { ...s, items: (s.items ?? []).filter((v) => !isBlockedType(v.typeName)) }
+        })
+        .filter((s) => s.items?.length)
+    }
+    return []
   } catch {
     return []
   }
@@ -338,12 +354,16 @@ async function bucketTypes(site: Site, bucket: CatKey): Promise<string[]> {
   const types = await siteClasses(site)
   const picked = new Set<string>()
   for (const t of types) {
+    if (isBlockedType(t.name)) continue
     if (catOf(t.name) !== bucket) continue
     const hasChild = types.some((c) => c.pid === t.id)
     if (!hasChild) picked.add(t.id)
   }
   if (!picked.size) {
-    for (const t of types) if (catOf(t.name) === bucket) picked.add(t.id)
+    for (const t of types) {
+      if (isBlockedType(t.name)) continue
+      if (catOf(t.name) === bucket) picked.add(t.id)
+    }
   }
   return [...picked]
 }
@@ -368,6 +388,7 @@ export async function categoryFeed(
     let added = false
     for (const vod of value) {
       if (!vod.pic) continue
+      if (isBlockedType(vod.typeName)) continue
       const ik = `${vod.siteId}-${vod.vodId}`
       if (seenItem.has(ik)) continue
       let nk = nameKey(vod.name)
@@ -748,7 +769,51 @@ export async function search(
 export async function detail(siteId: string, vodId: string): Promise<VodDetail | null> {
   const site = activeSites().find((s) => s.id === siteId)
   if (!site) throw new Error('站点不存在或已被禁用')
-  return cached(`detail:${siteId}:${vodId}`, 5 * 60_000, () => detailSite(site, vodId))
+  const key = `detail:${siteId}:${vodId}`
+  const ttl = 5 * 60_000
+  const hit = cache.get(key)
+  if (hit && Date.now() - hit.at < ttl) {
+    const old = hit.data as VodDetail | null
+    if (old?.lines?.length) return old
+    cache.delete(key)
+  }
+
+  const load = async (): Promise<VodDetail | null> => {
+    let first: VodDetail | null = null
+    let firstErr: unknown = null
+    try {
+      first = await detailSite(site, vodId)
+    } catch (e) {
+      firstErr = e
+    }
+    if (first?.lines?.length) return first
+    // 采集站偶尔返回半截或临时缺选集，稍等一下再补一次，别把空选集直接当结果
+    await new Promise((r) => setTimeout(r, 350))
+    try {
+      const second = await detailSite(site, vodId)
+      if (second?.lines?.length) return second
+      return second ?? first
+    } catch (e) {
+      if (first) return first
+      throw firstErr ?? e
+    }
+  }
+
+  const running = inflight.get(key)
+  let data: VodDetail | null
+  if (running) {
+    data = (await running) as VodDetail
+  } else {
+    const job = load()
+    inflight.set(key, job)
+    try {
+      data = await job
+    } finally {
+      inflight.delete(key)
+    }
+  }
+  if (data?.lines?.length) cache.set(key, { at: Date.now(), data })
+  return data
 }
 
 export async function playPayload(siteId: string, vodId: string): Promise<PlayPayload> {

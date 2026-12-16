@@ -135,6 +135,16 @@ function ctlHtml(icon: keyof typeof ICON_PATH, label: string): string {
   return `<span class="mx-ctl">${svg}<span class="mx-ctl-txt">${label}</span></span>`
 }
 
+/** 倍速档位与临时长按手势 */
+const PLAY_RATES = [0.1, 0.5, 1, 3, 5] as const
+const RATE_KEY = 'smx.playbackRate'
+function rateLabel(r: number): string {
+  return `${r}x`
+}
+function ctlRateHtml(r: number): string {
+  return `<span class="mx-ctl mx-rate"><b class="mx-rate-txt">${rateLabel(r)}</b></span>`
+}
+
 /** 只有图标的按钮（上一集 / 下一集） */
 function ctlIcon(icon: keyof typeof ICON_PATH): string {
   const svg = ctlSvg(icon, 18, 1.8)
@@ -295,6 +305,20 @@ export function Player(): JSX.Element {
   const [findBusy, setFindBusy] = useState(false)
   const [findErr, setFindErr] = useState('')
   const [miniOn, setMiniOn] = useState(false)
+  /** 当前播放倍速（按钮循环档位）与长按滑动时的临时倍速 */
+  const [rate, setRate] = useState<number>(() => {
+    try {
+      const n = Number(localStorage.getItem(RATE_KEY))
+      if (PLAY_RATES.includes(n as (typeof PLAY_RATES)[number])) return n
+    } catch {
+      /* ignore */
+    }
+    return 1
+  })
+  const rateRef = useRef(rate)
+  rateRef.current = rate
+  const [boostRate, setBoostRate] = useState<number | null>(null)
+  const boostRef = useRef<number | null>(null)
   /** 画面出第一帧之前一直盖着「正在加载此片源」，别对着黑屏发呆 */
   const [started, setStarted] = useState(false)
   /** 起播等了多久（秒），超过几秒才显示出来让人有底 */
@@ -359,6 +383,13 @@ export function Player(): JSX.Element {
     miniState.current = on
     ctlEl('mxMini')?.classList.toggle('mx-on', on)
     setMiniOn(on)
+  }
+
+  const cycleRate = (): void => {
+    const i = PLAY_RATES.indexOf(rateRef.current as (typeof PLAY_RATES)[number])
+    const next = PLAY_RATES[(i + 1) % PLAY_RATES.length] ?? 1
+    rateRef.current = next
+    setRate(next)
   }
 
   /*
@@ -637,6 +668,177 @@ export function Player(): JSX.Element {
     if (el) el.innerHTML = dmInfoHtml(dm, dmOn)
   }, [dm, dmOn])
 
+  /* 倍速按钮：把当前档位同步到视频和按钮文字；长按手势期间先不覆盖临时倍速 */
+  useEffect(() => {
+    try {
+      localStorage.setItem(RATE_KEY, String(rate))
+    } catch {
+      /* ignore */
+    }
+    const label = ctlEl('mxSpeed')?.querySelector<HTMLElement>('.mx-rate-txt')
+    if (label) label.textContent = rateLabel(rate)
+    if (boostRef.current == null) {
+      const v = artRef.current?.video
+      if (v) {
+        try {
+          v.playbackRate = rate
+        } catch {
+          /* 某些内核不支持极低倍速 */
+        }
+      }
+    }
+  }, [rate, art])
+
+  /* 长按 2x、长按左右滑动调速（右到 5x，左到 0.1x），松手恢复按钮倍速 */
+  useEffect(() => {
+    const stage = stageRef.current
+    if (!stage) return
+    let timer = 0
+    let pid = -1
+    let startX = 0
+    let startY = 0
+    let active = false
+    let lastRate = 0
+    let suppressUntil = 0
+    const videoEl = (): HTMLVideoElement | null => artRef.current?.video ?? stage.querySelector('video')
+
+    const applySpeed = (raw: number): void => {
+      const clamped = Math.max(0.1, Math.min(5, Math.round(raw * 10) / 10))
+      const v = videoEl()
+      if (v) {
+        try {
+          v.playbackRate = clamped
+        } catch {
+          /* ignore */
+        }
+      }
+      boostRef.current = clamped
+      if (clamped !== lastRate) {
+        lastRate = clamped
+        setBoostRate(clamped)
+      }
+    }
+
+    const finish = (restore: boolean): void => {
+      if (timer) {
+        window.clearTimeout(timer)
+        timer = 0
+      }
+      if (active && restore) {
+        suppressUntil = Date.now() + 450
+        const v = videoEl()
+        if (v) {
+          try {
+            v.playbackRate = rateRef.current
+          } catch {
+            /* ignore */
+          }
+        }
+        boostRef.current = null
+        setBoostRate(null)
+      }
+      clearTimeout(timer)
+      pid = -1
+      active = false
+      lastRate = 0
+    }
+
+    const onDown = (e: PointerEvent): void => {
+      if (!e.isPrimary) return
+      if (e.pointerType === 'mouse' && e.button !== 0) return
+      const t = e.target as Element | null
+      if (
+        t?.closest(
+          '.art-bottom, .art-controls, .art-progress, .art-settings, .art-contextmenus, .player-top, .dmx-panel, .drawer, .dms-mask, .dms-panel, .stage-load, button, input, textarea, a'
+        )
+      )
+        return
+      finish(true)
+      pid = e.pointerId
+      startX = e.clientX
+      startY = e.clientY
+      timer = window.setTimeout(() => {
+        timer = 0
+        if (pid !== e.pointerId) return
+        active = true
+        lastRate = 2
+        boostRef.current = 2
+        setBoostRate(2)
+        const v = videoEl()
+        if (v) {
+          try {
+            v.playbackRate = 2
+          } catch {
+            /* ignore */
+          }
+        }
+      }, 420)
+    }
+
+    const onMove = (e: PointerEvent): void => {
+      if (pid === -1 || e.pointerId !== pid) return
+      const dx = e.clientX - startX
+      const dy = e.clientY - startY
+      if (!active) {
+        if (Math.hypot(dx, dy) > 12) finish(false)
+        return
+      }
+      if (e.cancelable) e.preventDefault()
+      e.stopPropagation()
+      const travel = Math.max(260, window.innerWidth) * 0.45
+      // 中心 2x；右划到 5x，左划到 0.1x
+      const next = dx >= 0 ? 2 + (dx / travel) * 3 : 2 + (dx / travel) * 1.9
+      applySpeed(next)
+    }
+
+    const onUp = (e: PointerEvent): void => {
+      if (pid === -1 || e.pointerId !== pid) return
+      if (active) {
+        e.stopPropagation()
+        finish(true)
+      } else {
+        finish(false)
+      }
+    }
+
+    const onCancel = (e: PointerEvent): void => {
+      if (e.pointerId === pid) finish(true)
+    }
+
+    const onClickCapture = (e: MouseEvent): void => {
+      if (Date.now() < suppressUntil) {
+        e.preventDefault()
+        e.stopPropagation()
+        suppressUntil = 0
+      }
+    }
+
+    const onCtx = (e: Event): void => {
+      if (active) e.preventDefault()
+    }
+
+    stage.addEventListener('pointerdown', onDown)
+    window.addEventListener('pointermove', onMove, { passive: false, capture: true })
+    window.addEventListener('pointerup', onUp, true)
+    window.addEventListener('pointercancel', onCancel, true)
+    stage.addEventListener('click', onClickCapture, true)
+    stage.addEventListener('contextmenu', onCtx)
+    return () => {
+      if (active) {
+        const v = videoEl()
+        if (v) v.playbackRate = rateRef.current
+      }
+      clearTimeout(timer)
+      boostRef.current = null
+      stage.removeEventListener('pointerdown', onDown)
+      window.removeEventListener('pointermove', onMove, true)
+      window.removeEventListener('pointerup', onUp, true)
+      window.removeEventListener('pointercancel', onCancel, true)
+      stage.removeEventListener('click', onClickCapture, true)
+      stage.removeEventListener('contextmenu', onCtx)
+    }
+  }, [])
+
   /* Esc：先退出小窗，再收弹幕设置，再收抽屉，最后退回上一页 */
   useEffect(() => {
     const onKey = (e: KeyboardEvent): void => {
@@ -861,10 +1063,11 @@ export function Player(): JSX.Element {
          */
         fullscreen: false,
         fullscreenWeb: false,
-        setting: true,
+        // 手机端去掉内置设置齿轮：控制条上用自定义倍速按钮替代
+        setting: false,
         hotkey: true,
-        playbackRate: true,
-        aspectRatio: true,
+        playbackRate: false,
+        aspectRatio: false,
         miniProgressBar: true,
         theme: '#3b82f6',
         lang: 'zh-CN',
@@ -872,6 +1075,11 @@ export function Player(): JSX.Element {
       })
       artRef.current = art
       setArt(art)
+      try {
+        art.video.playbackRate = rateRef.current
+      } catch {
+        /* ignore */
+      }
 
       /*
        * 底部按钮全部挂进 Artplayer 自己的控制条，高度自动跟播放键一致，也会
@@ -912,10 +1120,9 @@ export function Player(): JSX.Element {
         setDmPanel(false)
         setDrawer((v) => !v)
       })
-      // 弹幕按钮左边一行小字：本集共有 N 条弹幕（来源为 xx），点它等于打开弹幕设置
+      // 弹幕信息只做展示，不能接触摸，否则拖进度条会误触弹幕设置
       mountCtl('mxDmInfo', 9, 'right', dmInfoHtml(dmRef.current, live.current.dmOn), '', () => {
-        setDrawer(false)
-        setDmPanel(true)
+        /* pointer-events: none，不会触发 */
       })
       mountCtl('mxDm', 10, 'right', dmCtlHtml('switch', live.current.dmOn), '弹幕开关', () => {
         updateSettings({ danmaku: !live.current.dmOn })
@@ -923,6 +1130,10 @@ export function Player(): JSX.Element {
       mountCtl('mxDmSet', 11, 'right', dmCtlHtml('gear', false), '弹幕设置', () => {
         setDrawer(false)
         setDmPanel((v) => !v)
+      })
+      // 倍速按钮：点击在 0.1 / 0.5 / 1 / 3 / 5 之间循环
+      mountCtl('mxSpeed', 30, 'right', ctlRateHtml(rateRef.current), '播放速度', () => {
+        cycleRate()
       })
       // 平板上去掉「小窗」和「全屏」：小窗是 Electron 的窗口缩小，安卓没有对应动作；
       // 全屏的 WebView requestFullscreen 也不生效，播放页本来就铺满整屏。
@@ -1443,6 +1654,12 @@ export function Player(): JSX.Element {
         </div>
       ) : null}
 
+      {boostRate !== null ? (
+        <div className="player-speed-hud" aria-live="polite">
+          <b>{boostRate.toFixed(1)}x</b>
+          <span>松手恢复 {rateLabel(rate)} · 左右滑动调速</span>
+        </div>
+      ) : null}
       {hint ? <div className="player-hint">{hint}</div> : null}
       {error ? (
         <div className="player-error">
