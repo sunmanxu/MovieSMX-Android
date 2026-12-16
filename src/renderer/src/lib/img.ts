@@ -24,6 +24,7 @@ export function imgCss(src?: string, referer?: string): string {
 // 预取用的 Image 要留引用，不然被 GC 时 Chromium 可能把还没下完的请求掐掉
 const KEEP_IMGS: HTMLImageElement[] = []
 const warmed = new Set<string>()
+const prefetched = new Set<string>()
 
 function preconnect(pic: string): void {
   try {
@@ -53,6 +54,11 @@ export function prefetchCovers(items: { pic?: string }[], limit = 9): void {
     if (!pic) continue
     const u = imgUrl(pic)
     if (!u) continue
+    if (prefetched.has(u)) {
+      n++
+      continue
+    }
+    prefetched.add(u)
     if (n < 3) preconnect(u)
     const im = new Image()
     im.decoding = 'async'

@@ -444,8 +444,9 @@ export async function warmFeeds(onItems?: (list: Vod[]) => void): Promise<void> 
 /* --------------------------------------------------------- 精选好片（名作墙） */
 
 const MIX_KEY = 'moviesmx.mix.v1'
+const MIX_TRY_KEY = 'moviesmx.mix.try'
 const MIX_TTL = 30 * 60_000
-const MIX_DISK_TTL = 12 * 3600_000
+const MIX_DISK_TTL = 24 * 3600_000
 
 function rand32(seed: number): () => number {
   let a = seed >>> 0
@@ -536,47 +537,83 @@ async function buildMix(
   const sites = activeSites().slice(0, 6)
   if (!sites.length || !MIX_POOL.length) return []
 
-  // 候选池按名气排好、分批搜：每批结果只往后接，先出来的始终是排名靠前的好片
+  // 候选池按名气排好；多留余量，但搜够 cap 个就停，避免把站点请求量打满
   const want = shuffled(MIX_POOL, seed)
-    .slice(0, Math.min(MIX_POOL.length, Math.max(Math.ceil(cap * 1.6), 36)))
+    .slice(0, Math.min(MIX_POOL.length, Math.max(cap * 2, 54)))
     .sort((a, b) => a.rank - b.rank)
 
   const useSites = sites.slice(0, 3)
   const out: Vod[] = []
   const taken = new Set<string>()
+  let emitTimer = 0
 
-  const pick = async (name: string): Promise<void> => {
-    for (const site of useSites) {
-      try {
-        const list = await searchSite(site, name, 3600)
-        const ok = list.filter((v) => v.pic && v.name && v.vodId)
-        const got =
-          ok.find((v) => nameKey(v.name) === nameKey(name)) ?? ok.find((v) => nameHit(v.name, name))
-        if (!got) continue
-        const nk = nameKey(got.name)
-        if (taken.has(nk)) return
-        taken.add(nk)
-        out.push(got)
-        return
-      } catch {
-        /* 这个站不行，换下一个 */
+  const emit = () => {
+    if (!onPartial) return
+    if (emitTimer) return
+    emitTimer = window.setTimeout(() => {
+      emitTimer = 0
+      onPartial(out.slice().sort((a, b) => curatedRank(a.name) - curatedRank(b.name)))
+    }, 80)
+  }
+
+  /** 一个片名在 3 个站并行搜，谁先返回匹配结果就用谁（单站超时 1.8s 不重试） */
+  const pick = (name: string): Promise<void> =>
+    new Promise((resolve) => {
+      if (out.length >= cap) return resolve()
+      let pending = useSites.length
+      let settled = false
+      const finish = () => {
+        pending -= 1
+        if (pending <= 0) resolve()
       }
+      for (const site of useSites) {
+        searchSite(site, name, 1800, 0)
+          .then((list) => {
+            if (settled) return
+            const ok = list.filter((v) => v.pic && v.name && v.vodId)
+            const got =
+              ok.find((v) => nameKey(v.name) === nameKey(name)) ?? ok.find((v) => nameHit(v.name, name))
+            if (!got) return finish()
+            settled = true
+            const nk = nameKey(got.name)
+            if (!taken.has(nk)) {
+              taken.add(nk)
+              out.push(got)
+              emit()
+            }
+            resolve()
+          })
+          .catch(() => {
+            if (!settled) finish()
+          })
+      }
+    })
+
+  // 限制同时搜的片名数量，稳稳地 streaming：每搜到一个立刻吐给界面，不等整批
+  let cursor = 0
+  const CONCURRENCY = 4
+  const worker = async (): Promise<void> => {
+    while (out.length < cap) {
+      const idx = cursor++
+      if (idx >= want.length) return
+      await pick(want[idx].name)
     }
   }
+  await Promise.all(
+    Array.from({ length: Math.min(CONCURRENCY, want.length) }, () => worker())
+  )
 
-  // 第一批 9 个正好铺满手机首屏；每批完就吐一次，先看上的先出图
-  const BATCH = 9
-  for (let i = 0; i < want.length && out.length < cap; i += BATCH) {
-    await Promise.all(want.slice(i, i + BATCH).map((it) => pick(it.name)))
-    if (out.length && onPartial) onPartial(out.slice())
+  if (emitTimer) {
+    window.clearTimeout(emitTimer)
+    emitTimer = 0
   }
-
   out.sort((a, b) => curatedRank(a.name) - curatedRank(b.name))
   const result = out.slice(0, cap)
   if (result.length) {
     mixMem.set(key, { at: Date.now(), data: result })
     if (salt === 0) writeMixDisk(result)
   }
+  if (onPartial && result.length) onPartial(result)
   return result
 }
 
@@ -593,23 +630,51 @@ export async function curatedMixPicks(
   const mem = mixMem.get(key)
   if (mem && Date.now() - mem.at < MIX_TTL) return mem.data.slice(0, cap)
 
-  // 上次开机算好的同一批：先秒开（封面大多还在 WebView 缓存里），后台再慢慢换新
+  // 上次算好的缓存无条件先秒开（哪怕只有几条也比空等强），不够满/过期再后台补
   if (salt === 0) {
     const disk = readMixDisk()
-    const age = disk ? Date.now() - disk.at : Infinity
-    if (disk && age < MIX_DISK_TTL && disk.data.length >= Math.min(cap, 12)) {
-      mixMem.set(key, { at: disk.at, data: disk.data })
-      if (age > 20 * 60_000 && !mixRefreshing) {
-        mixRefreshing = true
-        window.setTimeout(() => {
-          void buildMix(cap, 0, seed, key)
-            .catch(() => undefined)
-            .finally(() => {
-              mixRefreshing = false
+    if (disk && disk.data.length) {
+      const age = Date.now() - disk.at
+      const valid = disk.data.filter((v) => v && v.pic && v.siteId && v.vodId)
+      if (valid.length) {
+        mixMem.set(key, { at: Date.now(), data: valid })
+        const needMore = valid.length < Math.min(cap, 20) || age >= MIX_DISK_TTL
+        let lastTry = 0
+        try {
+          lastTry = Number(localStorage.getItem(MIX_TRY_KEY) || 0)
+        } catch {
+          /* ignore */
+        }
+        if (needMore && !mixRefreshing && Date.now() - lastTry > 15 * 60_000) {
+          mixRefreshing = true
+          try {
+            localStorage.setItem(MIX_TRY_KEY, String(Date.now()))
+          } catch {
+            /* ignore */
+          }
+          const base = valid.slice()
+          window.setTimeout(() => {
+            void buildMix(cap, 0, seed, key, (part) => {
+              if (!onPartial) return
+              const seen = new Set(base.map((v) => nameKey(v.name)))
+              const merged = base.slice()
+              for (const v of part) {
+                const k = nameKey(v.name)
+                if (seen.has(k)) continue
+                seen.add(k)
+                merged.push(v)
+              }
+              merged.sort((a, b) => curatedRank(a.name) - curatedRank(b.name))
+              onPartial(merged.slice(0, cap))
             })
-        }, 800)
+              .catch(() => undefined)
+              .finally(() => {
+                mixRefreshing = false
+              })
+          }, 3000)
+        }
+        return valid.slice(0, cap)
       }
-      return disk.data.slice(0, cap)
     }
   }
 

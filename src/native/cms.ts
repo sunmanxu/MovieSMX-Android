@@ -129,21 +129,39 @@ export async function listClasses(
 export async function searchSite(
   site: { id: string; name: string; api: string },
   wd: string,
-  timeout = 7000
+  timeout = 7000,
+  retries = 1
 ): Promise<Vod[]> {
   const one = async (ac: string): Promise<Vod[]> => {
     const url = buildApiUrl(site.api, { ac, wd })
-    const text = await fetchText(url, undefined, timeout)
+    const text = await fetchText(url, undefined, timeout, retries)
     const json = JSON.parse(text) as ApiPayload
     return (json.list ?? [])
       .map((r) => toVod(r, site.id, site.name))
       .filter((v) => v.name && v.vodId)
   }
-  const both = await Promise.allSettled([one('detail'), one('videolist')])
-  for (const r of both) {
-    if (r.status === 'fulfilled' && r.value.length) return r.value
-  }
-  return []
+  // 不等两个参数都回来：哪个先返回非空结果就立刻用哪个，慢的那个不再拖时间
+  return new Promise<Vod[]>((resolve) => {
+    let pending = 2
+    let done = false
+    const settle = (list: Vod[]) => {
+      if (done) return
+      if (list.length) {
+        done = true
+        resolve(list)
+        return
+      }
+      pending -= 1
+      if (pending <= 0) resolve([])
+    }
+    const fail = () => {
+      if (done) return
+      pending -= 1
+      if (pending <= 0) resolve([])
+    }
+    one('detail').then(settle, fail)
+    one('videolist').then(settle, fail)
+  })
 }
 
 /** 拉一个站点的最近更新 */

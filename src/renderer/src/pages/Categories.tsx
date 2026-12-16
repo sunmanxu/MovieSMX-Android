@@ -84,15 +84,13 @@ hydrateFeeds()
 /* ------------------------------------------------------- 精选好片本地缓存 */
 
 const MIX_KEY = 'moviesmx.mix.v1'
-const MIX_DISK_TTL = 12 * 3600_000
 
 function readMixCache(): Vod[] {
   try {
     const raw = localStorage.getItem(MIX_KEY)
     if (!raw) return []
     const db = JSON.parse(raw) as { at?: number; data?: Vod[] }
-    if (!db?.at || Date.now() - db.at > MIX_DISK_TTL) return []
-    if (!Array.isArray(db.data)) return []
+    if (!db?.at || !Array.isArray(db.data)) return []
     return db.data.filter((v) => v && v.pic && v.siteId && v.vodId)
   } catch {
     return []
@@ -124,7 +122,7 @@ export function warmCategoryFeeds(): void {
         .catch(() => {
           /* 预热失败无所谓，切过去的时候还会再拉一次 */
         })
-    }, 1500 + i * 700)
+    }, 4000 + i * 900)
   })
 }
 
@@ -300,25 +298,32 @@ export function Categories(): JSX.Element {
   useEffect(() => {
     if (cat !== 'picks') return
     let live = true
+    let primeTimer = 0
+    const primedNames = new Set<string>()
     setMixLoading(true)
     setMixErr('')
     const bail = window.setTimeout(() => {
       if (live) setMixLoading(false)
     }, 20_000)
+    const apply = (list: Vod[]) => {
+      if (!live || !list.length) return
+      setMix(list)
+      prefetchCovers(list, 9)
+      window.clearTimeout(primeTimer)
+      primeTimer = window.setTimeout(() => {
+        if (!live) return
+        const fresh = list.filter((v) => !primedNames.has(v.name))
+        if (!fresh.length) return
+        for (const v of fresh) primedNames.add(v.name)
+        void primeRatings(fresh.map((v) => ({ name: v.name, year: v.year ?? '', sub: v.sub ?? '' })))
+      }, 350)
+    }
     void window.api
-      .curatedMix(MIX_N, mixSalt, (list) => {
-        if (!live || !list.length) return
-        setMix(list)
-        prefetchCovers(list, 9)
-        void primeRatings(list.map((v) => ({ name: v.name, year: v.year ?? '', sub: v.sub ?? '' })))
-      })
+      .curatedMix(MIX_N, mixSalt, apply)
       .then((list) => {
         if (!live) return
-        if (list.length) {
-          setMix(list)
-          prefetchCovers(list, 9)
-          void primeRatings(list.map((v) => ({ name: v.name, year: v.year ?? '', sub: v.sub ?? '' })))
-        } else {
+        if (list.length) apply(list)
+        else {
           setMix((prev) => {
             if (!prev.length) setMixErr('这一批没搜到，点「换一批」再试试')
             return prev
@@ -335,6 +340,7 @@ export function Categories(): JSX.Element {
     return () => {
       live = false
       window.clearTimeout(bail)
+      window.clearTimeout(primeTimer)
     }
   }, [cat, mixSalt])
 
