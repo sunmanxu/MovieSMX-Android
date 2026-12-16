@@ -3245,3 +3245,114 @@ body.mx-idle .player-top {
   user-select: none;
   -webkit-user-select: none;
 }
+
+/* 详情直接打开、还在读接口时的占位页：补上状态栏高度，别让提示卡钻到状态栏底下 */
+.page.detail-standby {
+  padding-top: calc(var(--inset-top) + 18px);
+  padding-bottom: calc(var(--inset-bottom) + 24px);
+}
+
+/* ------------------------------------------------ 详情页返回键吸顶时的实底条，避免文字从返回键底下透出来 */
+.app-detail .detail-page > .detail-topbar {
+  position: fixed;
+  top: 0;
+  left: 0;
+  right: 0;
+  z-index: 3;
+  height: calc(var(--inset-top) + 50px);
+  background: rgba(9, 10, 13, 0.9);
+  -webkit-backdrop-filter: blur(16px);
+  backdrop-filter: blur(16px);
+  border-bottom: 1px solid rgba(255, 255, 255, 0.06);
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 160ms var(--ease);
+}
+
+.app-detail .detail-page > .detail-topbar.show {
+  opacity: 1;
+}
+
+/* ------------------------------------------------ 继续观看：竖屏列表改三行，别用桌面六列硬撑 */
+@media (orientation: portrait) {
+  .cw-head {
+    display: none;
+  }
+
+  .cw-list {
+    border-top: 0;
+  }
+
+  .cw-row {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto;
+    grid-template-areas:
+      "title title"
+      "ep remain"
+      "prog prog";
+    gap: 5px 10px;
+    align-items: center;
+    padding: 10px 2px;
+  }
+
+  .cw-c1 {
+    grid-area: title;
+  }
+
+  .cw-c1 .cw-name {
+    min-width: 0;
+  }
+
+  .cw-c2 {
+    grid-area: ep;
+    min-width: 0;
+    padding-left: 50px;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    font-size: 12px;
+    color: var(--text-3);
+  }
+
+  .cw-c3 {
+    grid-area: prog;
+    min-width: 0;
+    padding-left: 50px;
+  }
+
+  .cw-c4,
+  .cw-c5 {
+    display: none;
+  }
+
+  .cw-c6 {
+    grid-area: remain;
+    padding-left: 8px;
+    white-space: nowrap;
+  }
+}
+
+/* ------------------------------------------------ 播放错误/重试卡片：居中、限宽、竖屏换行，别被 left:50% 挤成一列 */
+.player-error {
+  top: 50%;
+  left: 50%;
+  width: min(calc(100vw - 28px), 460px);
+  max-width: none;
+  margin-top: 0;
+  transform: translate(-50%, -50%);
+}
+
+.player-error .pe-row {
+  flex-wrap: wrap;
+  row-gap: 8px;
+}
+
+.player-error .pe-row > span:first-child {
+  line-height: 1.5;
+}
+
+@media (orientation: portrait) {
+  .player-error .pe-row > span:first-child {
+    flex: 1 1 100%;
+  }
+}

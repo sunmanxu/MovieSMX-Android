@@ -467,6 +467,8 @@ export function Player(): JSX.Element {
    */
   const triedRef = useRef<Set<string>>(new Set())
   const swapLock = useRef(false)
+  /** 自动换源导致的跳转要保留 triedRef，手动换片才清空 */
+  const autoSwapNavRef = useRef(false)
   /** 换源前记下播到第几秒，新源接着播 */
   const carryRef = useRef(0)
   const swapMeta = useRef({
@@ -487,6 +489,12 @@ export function Player(): JSX.Element {
     name: detail?.name ?? saved?.name ?? nameFromUrl,
     navigate
   }
+
+  // 从播放页直接换到另一部片时，别把上一部片「已经试过的片源」带过来
+  useEffect(() => {
+    if (autoSwapNavRef.current) autoSwapNavRef.current = false
+    else triedRef.current.clear()
+  }, [siteId, vodId])
 
   const tryAutoSwap = async (reason: string): Promise<boolean> => {
     if (swapLock.current) return false
@@ -520,6 +528,7 @@ export function Player(): JSX.Element {
         }
         setSwapNote(`已切到「${picked.siteName}」`)
         const q = m.name ? `?n=${encodeURIComponent(m.name)}` : ''
+        autoSwapNavRef.current = true
         m.navigate(
           `/play/${encodeURIComponent(picked.siteId)}/${encodeURIComponent(picked.vodId)}/${picked.lineIndex}/${picked.epIndex}${q}`,
           { replace: true }
@@ -530,6 +539,7 @@ export function Player(): JSX.Element {
       const cand = pool[0]
       setSwapNote(`${reason}，正在自动切到「${cand.siteName || cand.siteId}」`)
       const q = m.name ? `?n=${encodeURIComponent(m.name)}` : ''
+      autoSwapNavRef.current = true
       m.navigate(
         `/play/${encodeURIComponent(cand.siteId)}/${encodeURIComponent(cand.vodId)}/${m.lineIndex}/${m.epIndex}${q}`,
         { replace: true }
@@ -1217,22 +1227,29 @@ export function Player(): JSX.Element {
       const unmarkPlaying = (): void => {
         stage.querySelector('.art-video-player')?.classList.remove('mx-playing')
       }
+      // 慢源晚一步出画面时，把之前挂出的「加载不出画面」错误条收掉，别盖着正在播的视频
+      const clearPlaybackError = (): void => setError((prev) => (prev ? '' : prev))
 
       art.on('video:playing', () => {
         watchdogGrace = false
         stopWatchdog()
         markPlaying()
         setStarted(true)
+        clearPlaybackError()
       })
       art.on('video:timeupdate', () => {
         stopWatchdog()
         markPlaying()
         setStarted(true)
+        if (art?.video.currentTime && art.video.currentTime > 0.2) clearPlaybackError()
       })
       // 有画面了就直接上屏，不用等 playing 事件（有的源第一帧来了不给事件）
       art.on('video:canplay', () => {
         stopWatchdog()
-        if ((art?.video.readyState ?? 0) >= 3) setStarted(true)
+        if ((art?.video.readyState ?? 0) >= 3) {
+          setStarted(true)
+          clearPlaybackError()
+        }
       })
       art.on('video:pause', unmarkPlaying)
       armWatchdog()

@@ -41,6 +41,7 @@ export function Detail(): JSX.Element {
   const [actorQuery, setActorQuery] = useState('')
   const [actorLoading, setActorLoading] = useState(false)
   const [workBusy, setWorkBusy] = useState('')
+  const [scrolled, setScrolled] = useState(false)
   const actorReq = useRef(0)
   const favorites = useStore((s) => s.favorites)
   const history = useStore((s) => s.history)
@@ -100,6 +101,16 @@ export function Detail(): JSX.Element {
     }
   }, [siteId, vodId, reload])
 
+  // 吸顶返回键滚下去以后补一条实底条，别让正文从按钮底下透出来
+  useEffect(() => {
+    const sc = document.querySelector<HTMLElement>('.app-content')
+    if (!sc) return
+    const onScroll = (): void => setScrolled(sc.scrollTop > 48)
+    onScroll()
+    sc.addEventListener('scroll', onScroll, { passive: true })
+    return () => sc.removeEventListener('scroll', onScroll)
+  }, [siteId, vodId])
+
   // 短评跟着详情页一起抓进来了，展开只是控制显示
   const db = meta?.douban
   const comments: DoubanComment[] = meta?.comments ?? []
@@ -152,7 +163,7 @@ export function Detail(): JSX.Element {
   // 什么都没有（直接敲地址 / 刷新页面）才用整页占位，其余一律先出骨架
   if (loading && !detail) {
     return (
-      <div className="page">
+      <div className="page detail-standby">
         <div className="notice">正在读取影片信息…</div>
       </div>
     )
@@ -160,7 +171,7 @@ export function Detail(): JSX.Element {
 
   if (!detail) {
     return (
-      <div className="page">
+      <div className="page detail-standby">
         <div className="empty">
           <Icon name="folder" size={24} />
           <p>{payload?.error ?? '没拿到这部影片的信息，可能站点暂时挂了。'}</p>
@@ -309,6 +320,7 @@ export function Detail(): JSX.Element {
   return (
     <div className="page detail-page">
       <div className="detail-bg" style={{ backgroundImage: imgCss(bg) }} />
+      <div className={`detail-topbar${scrolled ? ' show' : ''}`} aria-hidden />
 
       <button type="button" className="back-link" onClick={() => navigate(-1)} aria-label="返回">
         <Icon name="left" size={18} />

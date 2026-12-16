@@ -552,7 +552,7 @@ export function Settings(): JSX.Element {
             <button type="button" className="btn btn-sm" disabled={dmProbe === '连接中…'} onClick={() => void probeDmBase()}>
               测试
             </button>
-            <button type="button" className="btn btn-primary" onClick={saveDmBase}>
+            <button type="button" className="btn btn-sm btn-primary" onClick={saveDmBase}>
               保存
             </button>
           </div>
