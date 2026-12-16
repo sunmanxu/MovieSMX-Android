@@ -406,10 +406,8 @@ export function Categories(): JSX.Element {
               {c.label}
             </button>
           ))}
-        </div>
-        <div className={`cat-tools${isIp(cat) ? ' is-empty' : ''}`}>
           {cat === 'picks' ? (
-            <>
+            <span className="chip-extra" role="group" aria-label="精选好片操作">
               {mix.length ? <span className="cat-count">{mix.length} 部</span> : null}
               <button
                 type="button"
@@ -421,8 +419,11 @@ export function Categories(): JSX.Element {
                 {mixLoading ? <span className="spin" /> : <Icon name="refresh" size={12} />}{' '}
                 {mixLoading ? '正在加载…' : '换一批'}
               </button>
-            </>
-          ) : isIp(cat) ? null : (
+            </span>
+          ) : null}
+        </div>
+        <div className={`cat-tools${isIp(cat) || cat === 'picks' ? ' is-empty' : ''}`}>
+          {isIp(cat) ? null : (
             <>
               <span className="cat-sort-label">排序</span>
               <div className="seg seg-sm" role="group" aria-label="排序方式">

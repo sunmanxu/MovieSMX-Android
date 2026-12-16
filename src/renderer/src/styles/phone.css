@@ -642,6 +642,31 @@ textarea {
   gap: 6px;
   margin-bottom: 0;
   padding-bottom: 0;
+  align-items: center;
+}
+
+.chip-extra {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex: 0 0 auto;
+}
+
+.chip-extra .cat-shuffle {
+  height: 27px;
+  padding: 0 10px;
+  font-size: 11.5px;
+  white-space: nowrap;
+}
+
+.chip-extra .cat-shuffle .spin {
+  width: 11px;
+  height: 11px;
+}
+
+.chip-extra .cat-count {
+  font-size: 11.5px;
+  white-space: nowrap;
 }
 
 .cat-bar .chip {
@@ -2204,20 +2229,9 @@ body.mx-idle .player-top {
   padding-bottom: 22px;
 }
 
-.cat-tools .cat-shuffle {
-  height: 25px;
-  padding: 0 10px;
-  font-size: 11.5px;
-}
-
-.cat-tools .cat-shuffle .spin {
-  width: 11px;
-  height: 11px;
-}
-
 @media (orientation: landscape) and (max-height: 560px) {
-  .cat-tools .cat-shuffle {
-    height: 24px;
+  .chip-extra .cat-shuffle {
+    height: 26px;
     padding: 0 9px;
     font-size: 11px;
   }
