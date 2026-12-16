@@ -645,11 +645,18 @@ textarea {
   align-items: center;
 }
 
+/* 有「换一批」时分类行占满整行宽度，右侧操作才能 margin-left:auto 贴到最右边 */
+.cat-bar .chip-row:has(.chip-extra) {
+  flex: 1 1 100%;
+  width: 100%;
+}
+
 .chip-extra {
   display: inline-flex;
   align-items: center;
   gap: 6px;
   flex: 0 0 auto;
+  margin-left: auto; /* 始终贴分类栏最右侧：和 DC 同行，横屏满行时也靠边 */
 }
 
 .chip-extra .cat-shuffle {
