@@ -1,6 +1,8 @@
 import type {
+  ActorInfo,
   AppInfo,
   AppSettings,
+  Credit,
   DanmakuHit,
   DanmakuResult,
   DoubanComment,
@@ -96,6 +98,8 @@ declare global {
         hints: (list: { name: string; year: string }[]) => Promise<RatingHint[]>
         warm: (list: { name: string; year: string; sub?: string }[]) => Promise<number>
         onRating: (fn: (hint: RatingHint) => void) => () => void
+        credits: (subjectId: string, name: string, year: string) => Promise<{ directors: Credit[]; actors: Credit[] }>
+        actor: (actorId: string) => Promise<ActorInfo | null>
       }
       library: {
         history: () => Promise<HistoryGroup[]>

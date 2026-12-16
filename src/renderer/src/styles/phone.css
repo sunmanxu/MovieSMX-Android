@@ -2674,3 +2674,452 @@ body.mx-idle .player-top {
     border-radius: 10px;
   }
 }
+
+/* ---------------------------------------------------------------- 详情页：演员表与影人作品弹层 */
+.db-img {
+  position: relative;
+  display: grid;
+  place-items: center;
+  width: 100%;
+  height: 100%;
+  overflow: hidden;
+  background: rgba(255, 255, 255, 0.08);
+  color: var(--text-2);
+  font-weight: 700;
+  line-height: 1;
+}
+
+.db-img img {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+
+.db-img-ph {
+  font-size: inherit;
+  opacity: 0.82;
+}
+
+.cast-row {
+  display: flex;
+  gap: 9px;
+  overflow-x: auto;
+  padding: 2px 0 6px;
+  scrollbar-width: none;
+  -webkit-overflow-scrolling: touch;
+}
+
+.cast-row::-webkit-scrollbar {
+  display: none;
+}
+
+.cast-item {
+  flex: 0 0 86px;
+  width: 86px;
+  box-sizing: border-box;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 5px;
+  padding: 8px 6px 7px;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  background: rgba(255, 255, 255, 0.05);
+  color: inherit;
+  font: inherit;
+  text-align: center;
+  cursor: pointer;
+  transition: transform 120ms var(--ease-out), background 120ms var(--ease-out);
+}
+
+.cast-item:active {
+  transform: scale(0.96);
+  background: rgba(255, 255, 255, 0.1);
+}
+
+.cast-avatar {
+  width: 54px;
+  height: 54px;
+  flex: 0 0 54px;
+  border-radius: 50%;
+  overflow: hidden;
+  display: grid;
+  place-items: center;
+  background: rgba(255, 255, 255, 0.11);
+  color: var(--text-2);
+  font-size: 18px;
+}
+
+.cast-avatar .db-img {
+  border-radius: 50%;
+  font-size: 18px;
+}
+
+.cast-name {
+  max-width: 100%;
+  font-size: 11.5px;
+  font-weight: 600;
+  color: var(--text);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.cast-role {
+  max-width: 100%;
+  font-size: 10px;
+  line-height: 1.35;
+  color: var(--text-3);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.cast-skel {
+  pointer-events: none;
+}
+
+.cast-sk-avatar {
+  width: 54px;
+  height: 54px;
+  border-radius: 50%;
+  background: rgba(255, 255, 255, 0.1);
+  animation: actor-pulse 1.4s ease-in-out infinite;
+}
+
+.cast-sk-line {
+  width: 56px;
+  height: 11px;
+  border-radius: 4px;
+  background: rgba(255, 255, 255, 0.09);
+  animation: actor-pulse 1.4s ease-in-out infinite;
+}
+
+.cast-sk-line.short {
+  width: 34px;
+}
+
+@keyframes actor-pulse {
+  0%,
+  100% {
+    opacity: 0.55;
+  }
+  50% {
+    opacity: 1;
+  }
+}
+
+.actor-mask,
+.detail-page > .actor-mask {
+  position: fixed;
+  inset: 0;
+  z-index: 200;
+  display: flex;
+  align-items: flex-end;
+  justify-content: center;
+  background: rgba(0, 0, 0, 0.7);
+  backdrop-filter: blur(8px);
+  animation: actor-fade 160ms ease-out both;
+}
+
+.actor-modal {
+  position: relative;
+  width: 100%;
+  box-sizing: border-box;
+  height: 88dvh;
+  max-height: 88dvh;
+  display: flex;
+  flex-direction: column;
+  padding: 14px 14px calc(10px + var(--inset-bottom));
+  border: 1px solid var(--line);
+  border-bottom: 0;
+  border-radius: 22px 22px 0 0;
+  background: #15171c;
+  box-shadow: 0 -18px 60px rgba(0, 0, 0, 0.55);
+  animation: actor-up 200ms cubic-bezier(0.22, 0.8, 0.3, 1) both;
+}
+
+@keyframes actor-fade {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+
+@keyframes actor-up {
+  from {
+    transform: translateY(26px);
+    opacity: 0;
+  }
+  to {
+    transform: translateY(0);
+    opacity: 1;
+  }
+}
+
+.actor-close {
+  position: absolute;
+  top: 10px;
+  right: 10px;
+  z-index: 2;
+  width: 34px;
+  height: 34px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border: 0;
+  border-radius: 50%;
+  background: rgba(255, 255, 255, 0.09);
+  color: var(--text);
+  cursor: pointer;
+}
+
+.actor-close:active {
+  background: rgba(255, 255, 255, 0.16);
+}
+
+.actor-head {
+  flex: 0 0 auto;
+  display: flex;
+  align-items: flex-start;
+  gap: 12px;
+  padding: 4px 40px 12px 2px;
+  border-bottom: 1px solid var(--line);
+}
+
+.actor-avatar-big {
+  width: 76px;
+  height: 76px;
+  flex: 0 0 76px;
+  border-radius: 16px;
+  overflow: hidden;
+  display: grid;
+  place-items: center;
+  background: rgba(255, 255, 255, 0.1);
+  color: var(--text-2);
+  font-size: 28px;
+}
+
+.actor-avatar-big .db-img {
+  font-size: 28px;
+  border-radius: 16px;
+}
+
+.actor-head-copy {
+  min-width: 0;
+  flex: 1 1 auto;
+}
+
+.actor-name {
+  margin: 0;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 4px 8px;
+  font-size: 19px;
+  font-weight: 700;
+  line-height: 1.25;
+  color: var(--text);
+}
+
+.actor-latin {
+  font-size: 11.5px;
+  font-weight: 500;
+  color: var(--text-3);
+}
+
+.actor-facts {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+  margin-top: 7px;
+}
+
+.actor-tag {
+  max-width: 100%;
+  padding: 2px 7px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.08);
+  color: var(--text-2);
+  font-size: 10.5px;
+  line-height: 1.5;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.actor-sub {
+  margin: 7px 0 0;
+  font-size: 11.5px;
+  line-height: 1.5;
+}
+
+.actor-body {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  -webkit-overflow-scrolling: touch;
+  padding: 12px 2px 8px;
+}
+
+.actor-works {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 14px 10px;
+}
+
+.actor-work {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+.actor-work:active .actor-work-poster {
+  transform: scale(0.97);
+  opacity: 0.88;
+}
+
+.actor-work:disabled {
+  cursor: default;
+}
+
+.actor-work-poster {
+  position: relative;
+  display: block;
+  width: 100%;
+  aspect-ratio: 2 / 3;
+  border-radius: 10px;
+  overflow: hidden;
+  background: rgba(255, 255, 255, 0.07);
+  transition: transform 120ms var(--ease-out), opacity 120ms var(--ease-out);
+}
+
+.actor-work-poster .db-img {
+  font-size: 20px;
+}
+
+.actor-work-noimg {
+  position: absolute;
+  inset: 0;
+  display: grid;
+  place-items: center;
+  font-size: 20px;
+  font-weight: 700;
+  color: var(--text-3);
+}
+
+.actor-work-score {
+  position: absolute;
+  left: 5px;
+  bottom: 5px;
+  z-index: 1;
+  padding: 1px 5px;
+  border-radius: 6px;
+  background: rgba(0, 0, 0, 0.74);
+  color: #ffb547;
+  font-size: 10.5px;
+  font-weight: 700;
+  line-height: 1.5;
+}
+
+.actor-work-busy {
+  position: absolute;
+  inset: 0;
+  z-index: 2;
+  display: grid;
+  place-items: center;
+  background: rgba(0, 0, 0, 0.62);
+  color: #fff;
+  font-size: 11px;
+  font-weight: 600;
+}
+
+.actor-work-name {
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+  font-size: 12px;
+  line-height: 1.35;
+  color: var(--text);
+}
+
+.actor-work-sub {
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+  font-size: 10.5px;
+  line-height: 1.35;
+}
+
+.actor-work-sk {
+  display: block;
+  width: 100%;
+  aspect-ratio: 2 / 3;
+  border-radius: 10px;
+  background: rgba(255, 255, 255, 0.08);
+  animation: actor-pulse 1.4s ease-in-out infinite;
+}
+
+@media (orientation: landscape) {
+  .actor-mask {
+    align-items: center;
+    padding: calc(8px + var(--inset-top)) calc(14px + var(--inset-right)) calc(8px + var(--inset-bottom))
+      calc(14px + var(--inset-left));
+  }
+
+  .actor-modal {
+    width: min(760px, 94vw);
+    height: 86dvh;
+    max-height: 86dvh;
+    padding: 11px 16px 10px;
+    border: 1px solid var(--line);
+    border-radius: 20px;
+  }
+
+  .actor-head {
+    padding-bottom: 9px;
+  }
+
+  .actor-avatar-big {
+    width: 62px;
+    height: 62px;
+    flex-basis: 62px;
+    border-radius: 14px;
+  }
+
+  .actor-name {
+    font-size: 17px;
+  }
+
+  .actor-facts {
+    margin-top: 5px;
+  }
+
+  .actor-sub {
+    margin-top: 4px;
+  }
+
+  .actor-body {
+    padding-top: 9px;
+  }
+
+  .actor-works {
+    grid-template-columns: repeat(auto-fill, minmax(96px, 1fr));
+    gap: 12px 10px;
+  }
+}

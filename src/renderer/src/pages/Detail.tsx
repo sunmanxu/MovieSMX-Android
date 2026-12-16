@@ -1,7 +1,8 @@
-import { useEffect, useMemo, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import { useLocation, useNavigate, useParams } from 'react-router-dom'
-import type { DoubanComment, FilmMeta, PlayPayload, Vod, VodDetail } from '@shared/types'
+import type { ActorInfo, Credit, DoubanComment, FilmMeta, PlayPayload, Vod, VodBundle, VodDetail } from '@shared/types'
 import { Poster } from '@/components/Poster'
+import { DoubanImage } from '@/components/DoubanImage'
 import { Icon } from '@/components/Icon'
 import { lineLabel, metaLine, tidyText } from '@/lib/format'
 import { imgCss } from '@/lib/img'
@@ -32,6 +33,14 @@ export function Detail(): JSX.Element {
   const [meta, setMeta] = useState<FilmMeta | null>(null)
   const [metaLoading, setMetaLoading] = useState(false)
   const [cmtOpen, setCmtOpen] = useState(false)
+  const [credits, setCredits] = useState<{ directors: Credit[]; actors: Credit[] } | null>(null)
+  const [creditsLoading, setCreditsLoading] = useState(false)
+  const [actorOpen, setActorOpen] = useState(false)
+  const [actorInfo, setActorInfo] = useState<ActorInfo | null>(null)
+  const [actorQuery, setActorQuery] = useState('')
+  const [actorLoading, setActorLoading] = useState(false)
+  const [workBusy, setWorkBusy] = useState('')
+  const actorReq = useRef(0)
   const favorites = useStore((s) => s.favorites)
   const history = useStore((s) => s.history)
 
@@ -44,6 +53,14 @@ export function Detail(): JSX.Element {
     setShowFull(false)
     setMeta(null)
     setCmtOpen(false)
+    setCredits(null)
+    setCreditsLoading(false)
+    setActorOpen(false)
+    setActorInfo(null)
+    setActorQuery('')
+    setActorLoading(false)
+    setWorkBusy('')
+    actorReq.current += 1
     window.api
       .play(siteId, vodId)
       .then((p) => {
@@ -112,6 +129,25 @@ export function Detail(): JSX.Element {
   const lines = detail?.lines ?? []
   const line = lines[Math.min(lineIndex, Math.max(0, lines.length - 1))]
 
+  // 豆瓣演员表（带头像、角色名和影人 ID）：不用等完整豆瓣详情，按片名+年份直接取
+  useEffect(() => {
+    if (!detail?.name) return
+    let alive = true
+    setCreditsLoading(true)
+    void window.api.meta
+      .credits(meta?.douban?.id ?? '', detail.name, detail.year ?? '')
+      .then((c) => {
+        if (alive && c && (c.actors.length || c.directors.length)) setCredits(c)
+      })
+      .catch(() => undefined)
+      .finally(() => {
+        if (alive) setCreditsLoading(false)
+      })
+    return () => {
+      alive = false
+    }
+  }, [detail?.name, detail?.year, meta?.douban?.id])
+
   // 什么都没有（直接敲地址 / 刷新页面）才用整页占位，其余一律先出骨架
   if (loading && !detail) {
     return (
@@ -139,6 +175,121 @@ export function Detail(): JSX.Element {
     // 带上片名：万一这个源进详情就挂了，播放页还能拿它去别的站找回这部片
     const q = detail?.name ? `?n=${encodeURIComponent(detail.name)}` : ''
     navigate(`/play/${encodeURIComponent(siteId)}/${encodeURIComponent(vodId)}/${li}/${ep}${q}`)
+  }
+
+  const splitNames = (raw?: string): string[] =>
+    String(raw ?? '')
+      .split(/[\/,，、|]+/)
+      .map((x) => x.trim())
+      .filter((x) => x && x !== '未知' && x !== '佚名')
+
+  // 演员表优先用豆瓣（带头像 + 影人 ID + 角色名）；豆瓣没回来之前先用站点给的主演名单兜底
+  const castDirectors: Credit[] = credits?.directors?.length
+    ? credits.directors
+    : db?.directors?.length
+      ? db.directors
+      : splitNames(detail.director).slice(0, 6).map((name) => ({ name, role: '导演' }))
+  const castActors: Credit[] = credits?.actors?.length
+    ? credits.actors
+    : db?.actors?.length
+      ? db.actors
+      : splitNames(detail.actor).slice(0, 24).map((name) => ({ name, role: '演员' }))
+  const castList: Credit[] = [
+    ...castActors.map((a) => ({ ...a, role: a.role || '演员' })),
+    ...castDirectors.map((d) => ({ ...d, role: d.role || '导演' }))
+  ]
+
+  const closeActor = (): void => {
+    actorReq.current += 1
+    setActorOpen(false)
+  }
+
+  async function openActor(person: Credit): Promise<void> {
+    if (!person.name) return
+    const seq = ++actorReq.current
+    setActorOpen(true)
+    setActorQuery(person.name)
+    setActorInfo(null)
+    setActorLoading(true)
+    try {
+      let id = person.id
+      if (!id) {
+        const c = credits ?? (await window.api.meta.credits('', detail?.name || '', detail?.year || ''))
+        id = [...(c.directors ?? []), ...(c.actors ?? [])].find((x) => x.name === person.name)?.id
+      }
+      if (!id) return
+      const info = await window.api.meta.actor(id)
+      if (seq === actorReq.current && info) setActorInfo(info)
+    } catch {
+      /* 拿不到就显示空态 */
+    } finally {
+      if (seq === actorReq.current) setActorLoading(false)
+    }
+  }
+
+  async function openWork(title: string, workYear: string): Promise<void> {
+    if (!title || workBusy) return
+    setWorkBusy(title)
+    const streamId = `actor-work-${Date.now()}-${Math.random().toString(36).slice(2)}`
+    const norm = (x: string): string =>
+      String(x || '').toLowerCase().replace(/[\s:：·\-—.。!！?？,，'"“”（）()]/g, '')
+    const nt = norm(title)
+    const pick = (bundles: VodBundle[] | null | undefined): Vod | null => {
+      let best: Vod | null = null
+      let bestScore = -1
+      for (const b of bundles ?? []) {
+        const nb = norm(b.name)
+        if (nb !== nt && !nb.includes(nt) && !nt.includes(nb)) continue
+        for (const it of b.items ?? []) {
+          let sc = nb === nt ? 10 : 4
+          if (workYear && String(it.year || '') === String(workYear)) sc += 5
+          if (it.pic) sc += 1
+          if (sc > bestScore) {
+            bestScore = sc
+            best = it
+          }
+        }
+      }
+      return best
+    }
+    try {
+      // 站点是陆续返回的：哪个先出现同名结果就直接进详情，最多等 6 秒，慢站点不拖住整次点击
+      const found = await new Promise<Vod | null>((resolve) => {
+        let done = false
+        let off: () => void = () => undefined
+        let timer = 0
+        const finish = (v: Vod | null): void => {
+          if (done) return
+          done = true
+          window.clearTimeout(timer)
+          off()
+          resolve(v)
+        }
+        timer = window.setTimeout(() => finish(null), 6000)
+        off = window.api.onSearchChunk((sid, bundles) => {
+          if (sid !== streamId) return
+          const b = pick(bundles)
+          if (b) finish(b)
+        })
+        void window.api
+          .search(title, streamId)
+          .then((bundles) => finish(pick(bundles)))
+          .catch(() => finish(null))
+      })
+      closeActor()
+      if (found) {
+        const target = found
+        navigate(`/detail/${encodeURIComponent(target.siteId)}/${encodeURIComponent(target.vodId)}`, {
+          state: target
+        })
+      } else {
+        navigate(`/search?wd=${encodeURIComponent(title)}`)
+      }
+    } catch {
+      toast('搜索这部片失败了，换个片名试试')
+    } finally {
+      setWorkBusy('')
+    }
   }
 
   const intro = tidyText(db?.intro ?? '') || tidyText(detail.content)
@@ -426,26 +577,51 @@ export function Detail(): JSX.Element {
         </section>
       ) : null}
 
-      {db && (db.directors.length || db.actors.length) ? (
-        <section className="section">
+      {castList.length || creditsLoading ? (
+        <section className="section cast-section">
           <div className="section-head">
-            <h3 className="section-title">演职员</h3>
-            <span className="section-more muted">资料来自豆瓣</span>
+            <h3 className="section-title">演员表</h3>
+            <span className="section-more muted">
+              {credits
+                ? '资料来自豆瓣 · 点人看出演作品'
+                : creditsLoading
+                  ? '正在读取演员表…'
+                  : '点人看出演作品'}
+            </span>
           </div>
-          <div className="cast-row">
-            {[...db.directors.map((d) => ({ ...d, role: '导演' })), ...db.actors].slice(0, 14).map((p) => (
-              <div className="cast-item" key={`${p.name}-${p.role ?? ''}`}>
-                <div className="cast-avatar">
-                  {p.avatar ? <img src={p.avatar} alt={p.name} loading="lazy" referrerPolicy="no-referrer" /> : null}
-                  <span>{p.name.slice(0, 1)}</span>
+          {castList.length ? (
+            <div className="cast-row">
+              {castList.slice(0, 30).map((p, i) => (
+                <button
+                  type="button"
+                  className="cast-item"
+                  key={`${p.name}-${p.role ?? ''}-${i}`}
+                  title={`查看 ${p.name} 的出演作品`}
+                  onClick={() => void openActor(p)}
+                >
+                  <div className="cast-avatar">
+                    {p.avatar ? <DoubanImage pic={p.avatar} alt={p.name} /> : <span>{p.name.slice(0, 1)}</span>}
+                  </div>
+                  <div className="cast-name" title={p.name}>
+                    {p.name}
+                  </div>
+                  <div className="cast-role" title={p.role || '演员'}>
+                    {p.role || '演员'}
+                  </div>
+                </button>
+              ))}
+            </div>
+          ) : (
+            <div className="cast-row" aria-hidden>
+              {Array.from({ length: 7 }).map((_, i) => (
+                <div className="cast-item cast-skel" key={i}>
+                  <span className="cast-sk-avatar" />
+                  <span className="cast-sk-line" />
+                  <span className="cast-sk-line short" />
                 </div>
-                <div className="cast-name" title={p.name}>
-                  {p.name}
-                </div>
-                <div className="cast-role">{p.role || '演员'}</div>
-              </div>
-            ))}
-          </div>
+              ))}
+            </div>
+          )}
         </section>
       ) : null}
 
@@ -500,6 +676,98 @@ export function Detail(): JSX.Element {
             </p>
           )}
         </section>
+      ) : null}
+
+      {actorOpen ? (
+        <div className="actor-mask" onClick={closeActor}>
+          <div
+            className="actor-modal"
+            role="dialog"
+            aria-modal="true"
+            aria-label="演员详情与出演作品"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <button type="button" className="actor-close" aria-label="关闭演员详情" onClick={closeActor}>
+              <Icon name="close" size={18} />
+            </button>
+            <div className="actor-head">
+              <div className="actor-avatar-big">
+                {actorInfo?.avatar ? (
+                  <DoubanImage pic={actorInfo.avatar} alt={actorInfo.name || actorQuery} eager />
+                ) : (
+                  <span>{(actorInfo?.name || actorQuery || '?').slice(0, 1)}</span>
+                )}
+              </div>
+              <div className="actor-head-copy">
+                <h2 className="actor-name">
+                  {actorInfo?.name || actorQuery}
+                  {actorInfo?.latin ? <span className="actor-latin">{actorInfo.latin}</span> : null}
+                </h2>
+                {actorInfo?.info?.length ? (
+                  <div className="actor-facts">
+                    {actorInfo.info.slice(0, 4).map(([k, v]) => (
+                      <span className="actor-tag" key={`${k}-${v}`}>
+                        {k}：{v}
+                      </span>
+                    ))}
+                  </div>
+                ) : null}
+                <p className="actor-sub muted">
+                  {actorLoading
+                    ? '正在读取影人资料与出演作品…'
+                    : actorInfo
+                      ? `作品按知名度排序（豆瓣评价人数），共 ${actorInfo.works.length} 部`
+                      : '暂时没匹配到这位影人的豆瓣资料，可以关掉重试一次。'}
+                </p>
+              </div>
+            </div>
+            <div className="actor-body">
+              {actorLoading ? (
+                <div className="actor-works">
+                  {Array.from({ length: 9 }).map((_, i) => (
+                    <span className="actor-work-sk" key={i} />
+                  ))}
+                </div>
+              ) : actorInfo?.works?.length ? (
+                <div className="actor-works">
+                  {actorInfo.works.map((w) => {
+                    const r0 = w.roles?.length
+                      ? String(w.roles[0]).replace(/^演员\s*/, '').replace(/^[－\-—·\s]+/, '')
+                      : ''
+                    return (
+                      <button
+                        type="button"
+                        className="actor-work"
+                        key={w.id}
+                        title={`${w.title}${w.year ? `（${w.year}）` : ''} · 点开看片`}
+                        disabled={Boolean(workBusy)}
+                        onClick={() => void openWork(w.title, w.year)}
+                      >
+                        <span className="actor-work-poster">
+                          {w.pic ? (
+                            <DoubanImage pic={w.pic} alt={w.title} />
+                          ) : (
+                            <span className="actor-work-noimg">{w.title.slice(0, 1)}</span>
+                          )}
+                          {w.rating > 0 ? <span className="actor-work-score">{w.rating.toFixed(1)}</span> : null}
+                          {workBusy === w.title ? <span className="actor-work-busy">查找中…</span> : null}
+                        </span>
+                        <span className="actor-work-name">{w.title}</span>
+                        <span className="actor-work-sub muted">
+                          {w.year || '—'}
+                          {r0 ? ` · ${r0}` : ''}
+                          {w.count ? ` · ${countText(w.count)}` : ''}
+                        </span>
+                      </button>
+                    )
+                  })}
+                </div>
+              ) : (
+                <p className="muted fs-13">豆瓣暂时没有给出这位影人的作品列表。</p>
+              )}
+            </div>
+          </div>
+        </div>
       ) : null}
     </div>
   )

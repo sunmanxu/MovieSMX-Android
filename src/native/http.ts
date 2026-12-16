@@ -81,7 +81,14 @@ export async function httpText(url: string, o: HttpOpts = {}): Promise<string> {
   try {
     const res = await request(url, 'text', o)
     if (res.status < 200 || res.status >= 300) throw new Error(`HTTP ${res.status}`)
-    return String(res.data ?? '')
+    // CapacitorHttp 遇到 application/json 响应会直接回成对象，这里统一转回 JSON 文本
+    if (typeof res.data === 'string') return res.data
+    if (res.data == null) return ''
+    try {
+      return JSON.stringify(res.data)
+    } catch {
+      return String(res.data)
+    }
   } catch (err) {
     const msg = String((err as Error)?.message ?? '')
     const left = o.retries ?? 1

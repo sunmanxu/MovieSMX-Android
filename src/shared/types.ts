@@ -68,6 +68,29 @@ export interface Credit {
   name: string
   avatar?: string
   role?: string
+  /** 豆瓣影人 ID（点开看演员详情与作品） */
+  id?: string
+  latin?: string
+}
+
+export interface ActorWork {
+  id: string
+  title: string
+  year: string
+  rating: number
+  count: number
+  pic: string
+  roles: string[]
+  url: string
+}
+
+export interface ActorInfo {
+  id: string
+  name: string
+  latin: string
+  avatar: string
+  info: [string, string][]
+  works: ActorWork[]
 }
 
 export interface DoubanMeta {

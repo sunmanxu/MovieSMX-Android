@@ -8,6 +8,7 @@ import { checkUpdate } from './update'
 import { openInBrowser } from './appUpdate'
 import { doubanWebLogin } from './shell'
 import { doubanInterests } from './douban'
+import { metaActor, metaCredits } from './meta'
 import { ipFeed } from './ipfeed'
 import { danmakuBase, fetchDanmaku, fetchDanmakuFrom, forgetPick, searchDanmaku, setDanmakuBase } from './danmaku'
 import { APP_VERSION } from './version'
@@ -99,7 +100,10 @@ function buildApi(): Window['api'] {
       touch: async () => null,
       hints: async () => [],
       warm: async () => 0,
-      onRating: unsub
+      onRating: unsub,
+      credits: async (subjectId: string, name: string, year: string) =>
+        metaCredits(subjectId, name, year),
+      actor: async (actorId: string) => metaActor(actorId)
     },
 
     library: {
