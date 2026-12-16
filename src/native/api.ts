@@ -8,7 +8,7 @@ import { checkUpdate } from './update'
 import { openInBrowser } from './appUpdate'
 import { doubanWebLogin } from './shell'
 import { doubanInterests } from './douban'
-import { metaActor, metaCredits } from './meta'
+import { metaActor, metaComments, metaCredits, metaDetail } from './meta'
 import { ipFeed } from './ipfeed'
 import { danmakuBase, fetchDanmaku, fetchDanmakuFrom, forgetPick, searchDanmaku, setDanmakuBase } from './danmaku'
 import { APP_VERSION } from './version'
@@ -95,8 +95,8 @@ function buildApi(): Window['api'] {
       pickPlayable(cands, lineIndex, epIndex),
 
     meta: {
-      detail: async () => null,
-      comments: async () => [],
+      detail: async (name: string, year: string) => metaDetail(name, year),
+      comments: async (name: string, year: string) => metaComments(name, year),
       touch: async () => null,
       hints: async () => [],
       warm: async () => 0,

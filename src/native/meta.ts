@@ -1,4 +1,4 @@
-import type { ActorInfo, ActorWork, Credit } from '@shared/types'
+import type { ActorInfo, ActorWork, Credit, DoubanComment, DoubanMeta, FilmMeta } from '@shared/types'
 import { httpText } from './http'
 import { JsonFile } from './store'
 import { getSettings } from './stores'
@@ -26,6 +26,38 @@ type ActorStore = Record<string, { at: number; data: ActorInfo }>
 
 let castJob: Promise<JsonFile<CastStore>> | null = null
 let actorJob: Promise<JsonFile<ActorStore>> | null = null
+let detailJob: Promise<JsonFile<MetaStore>> | null = null
+let cmtJob: Promise<JsonFile<CmtStore>> | null = null
+
+type MetaStore = Record<string, { at: number; data: FilmMeta }>
+type CmtStore = Record<string, { at: number; data: DoubanComment[] }>
+const META_TTL = 6 * 3600_000
+const DB_CMT_TTL = 6 * 3600_000
+const MY_CMT_TTL = 30 * 60_000
+const MAX_META_ENTRIES = 200
+const MAX_CMT_ENTRIES = 400
+
+function detailFile(): Promise<JsonFile<MetaStore>> {
+  if (!detailJob) {
+    detailJob = (async () => {
+      const f = new JsonFile<MetaStore>('meta-detail.json', {})
+      await f.load({})
+      return f
+    })()
+  }
+  return detailJob
+}
+
+function cmtFile(): Promise<JsonFile<CmtStore>> {
+  if (!cmtJob) {
+    cmtJob = (async () => {
+      const f = new JsonFile<CmtStore>('meta-comments.json', {})
+      await f.load({})
+      return f
+    })()
+  }
+  return cmtJob
+}
 
 function castFile(): Promise<JsonFile<CastStore>> {
   if (!castJob) {
@@ -86,12 +118,20 @@ async function getJson(url: string, referer: string): Promise<any> {
 
 interface SearchCand {
   id: string
+  title: string
+  year: string
+  isTv: boolean
   score: number
 }
 
-async function subjectCandidates(name: string, year: string): Promise<string[]> {
+const searchCache = new Map<string, { at: number; data: SearchCand[] }>()
+
+async function searchDouban(name: string, year: string): Promise<SearchCand[]> {
   const want = normTitle(name)
   if (!want) return []
+  const ck = `${want}|${yearOf(year)}`
+  const hit = searchCache.get(ck)
+  if (hit && Date.now() - hit.at < 10 * 60_000) return hit.data
   const q = encodeURIComponent(name)
   const urls = [
     `https://m.douban.com/rexxar/api/v2/search/movie?q=${q}&for_mobile=1`,
@@ -117,16 +157,29 @@ async function subjectCandidates(name: string, year: string): Promise<string[]> 
         if (year && String(t.year ?? '') === String(year)) sc += 40
         const votes = Number(t?.rating?.count ?? 0) || 0
         if (votes > 0) sc += Math.min(20, Math.log10(votes))
+        const uri = String(t.uri ?? '')
+        const isTv =
+          it.target_type === 'tv' ||
+          /douban\.com\/tv\//.test(uri) ||
+          /剧/.test(String(it.type_name ?? ''))
         seen.add(id)
-        found.push({ id, score: sc })
+        found.push({ id, title, year: String(t.year ?? ''), isTv, score: sc })
       }
       found.sort((a, b) => b.score - a.score)
-      if (found.length) return found.slice(0, 3).map((x) => x.id)
+      if (found.length) {
+        const out = found.slice(0, 4)
+        searchCache.set(ck, { at: Date.now(), data: out })
+        return out
+      }
     } catch {
       /* 换下一个接口 */
     }
   }
   return []
+}
+
+async function subjectCandidates(name: string, year: string): Promise<string[]> {
+  return (await searchDouban(name, year)).slice(0, 3).map((x) => x.id)
 }
 
 /* ---------------------------------------------------------------- 演员表 */
@@ -291,4 +344,353 @@ export async function metaActor(actorId: string): Promise<ActorInfo | null> {
   } catch {
     return null
   }
+}
+
+/* ------------------------------------------------------- 影片详情 / 短评 */
+
+function yearOf(s: string): number {
+  const m = /(19|20)\d{2}/.exec(String(s ?? ''))
+  return m ? Number(m[0]) : 0
+}
+
+function metaKey(name: string, year: string): string {
+  return `${normTitle(name)}|${yearOf(year)}`
+}
+
+function parseSubjectJson(j: any, id: string): DoubanMeta | null {
+  if (!j || !j.title) return null
+  const tv = Boolean(j.is_tv) || j.type === 'tv'
+  const rawRating = Number(j?.rating?.value ?? 0) || 0
+  const rating = Math.round(rawRating * 10) / 10
+  const ratingCount = Number(j?.rating?.count ?? 0) || 0
+  const pickPic = (v: any): string =>
+    String(v?.large ?? v?.normal ?? v?.small ?? (typeof v === 'string' ? v : '')).replace(/^http:\/\//, 'https://')
+  const creditOf = (raw: any, role: string): Credit => {
+    const rawAvatar = raw?.avatar
+    const avatar =
+      typeof rawAvatar === 'string'
+        ? rawAvatar
+        : pickPic(rawAvatar?.large ? rawAvatar.large : rawAvatar?.normal ? rawAvatar.normal : rawAvatar?.small)
+    const char = String(raw?.character ?? '').trim()
+    return {
+      name: String(raw?.name ?? '').trim(),
+      avatar: avatar ? avatar.replace(/^http:\/\//, 'https://') : undefined,
+      role: char ? char.replace(/^饰\s*/, '') : role,
+      id: raw?.id !== undefined ? String(raw.id) : undefined,
+      latin: String(raw?.latin_name ?? '').trim() || undefined
+    }
+  }
+  const pubRaw = Array.isArray(j.pubdate) ? j.pubdate[0] : j.pubdate
+  const pubdate = String(pubRaw ?? '')
+  return {
+    id: String(j.id ?? id),
+    title: String(j.title).trim(),
+    year: String(j.year ?? ''),
+    rating,
+    ratingCount,
+    stars: Number(j?.rating?.star_count ?? 0) || Math.round(rating / 2),
+    genres: Array.isArray(j.genres) ? j.genres.map(String) : [],
+    countries: Array.isArray(j.countries) ? j.countries.map(String) : [],
+    durations: Array.isArray(j.durations) ? j.durations.map(String) : [],
+    pubdate,
+    languages: Array.isArray(j.languages) ? j.languages.map(String) : [],
+    directors: (Array.isArray(j.directors) ? j.directors : [])
+      .map((x: any) => creditOf(x, '导演'))
+      .filter((x: Credit) => x.name),
+    actors: (Array.isArray(j.actors) ? j.actors : [])
+      .map((x: any) => creditOf(x, '演员'))
+      .filter((x: Credit) => x.name),
+    intro: String(j.intro ?? ''),
+    aka: Array.isArray(j.aka) ? j.aka.map(String) : [],
+    originalTitle: String(j.original_title ?? ''),
+    isTv: tv,
+    url: `https://movie.douban.com/subject/${String(j.id ?? id)}/`,
+    pic: pickPic(j.pic) || String(j.cover_url ?? '').replace(/^http:\/\//, 'https://')
+  }
+}
+
+async function fetchDoubanDetail(cand: SearchCand): Promise<DoubanMeta | null> {
+  const path = cand.isTv ? 'tv' : 'movie'
+  const data = await getJson(
+    `https://m.douban.com/rexxar/api/v2/${path}/${cand.id}?for_mobile=1`,
+    `https://m.douban.com/movie/subject/${cand.id}/`
+  )
+  return parseSubjectJson(data, cand.id)
+}
+
+async function fetchInterestsComments(id: string, isTv: boolean, limit = 12): Promise<DoubanComment[]> {
+  const path = isTv ? 'tv' : 'movie'
+  try {
+    const data = await getJson(
+      `https://m.douban.com/rexxar/api/v2/${path}/${id}/interests?count=${limit}&start=0&order_by=hot`,
+      `https://m.douban.com/movie/subject/${id}/`
+    )
+    const list: any[] = Array.isArray(data?.interests) ? data.interests : []
+    const out: DoubanComment[] = []
+    for (const it of list) {
+      const text = String(it?.comment ?? '').trim()
+      if (!text) continue
+      const u = it?.user ?? {}
+      out.push({
+        user: String(u?.name ?? '豆瓣用户').trim() || '豆瓣用户',
+        avatar: String(u?.avatar ?? '').replace(/^http:\/\//, 'https://'),
+        rating: Number(it?.rating?.value ?? 0) || 0,
+        text,
+        votes: Number(it?.vote_count ?? 0) || 0,
+        at: String(it?.create_time ?? '').slice(0, 10),
+        source: '豆瓣'
+      })
+      if (out.length >= limit) break
+    }
+    return out
+  } catch {
+    return []
+  }
+}
+
+const dbCmtInflight = new Map<string, Promise<DoubanComment[]>>()
+
+async function doubanCommentsFor(
+  name: string,
+  year: string,
+  candHint?: SearchCand
+): Promise<DoubanComment[]> {
+  const key = metaKey(name, year)
+  if (!key || key === '|0') return []
+  const file = await cmtFile()
+  const hit = file.get()[`d:${key}`]
+  if (hit && Date.now() - hit.at < (hit.data.length ? DB_CMT_TTL : 30 * 60_000)) return hit.data
+
+  const jobKey = `d:${key}`
+  const running = dbCmtInflight.get(jobKey)
+  if (running) return running
+
+  const job = (async () => {
+    const cands = candHint ? [candHint, ...(await searchDouban(name, year)).filter((c) => c.id !== candHint.id)] : await searchDouban(name, year)
+    const wy = yearOf(year)
+    for (const cand of cands.slice(0, 2)) {
+      const py = yearOf(cand.year)
+      if (wy && py && Math.abs(py - wy) > 3) continue
+      const list = await fetchInterestsComments(cand.id, cand.isTv, 12)
+      if (list.length) return list
+    }
+    return []
+  })()
+  dbCmtInflight.set(jobKey, job)
+  try {
+    const data = await job
+    file.update((all) => {
+      const next: CmtStore = { ...all, [jobKey]: { at: Date.now(), data } }
+      prune(next, MAX_CMT_ENTRIES)
+      return next
+    })
+    return data
+  } finally {
+    dbCmtInflight.delete(jobKey)
+  }
+}
+
+const detailInflight = new Map<string, Promise<FilmMeta | null>>()
+
+export async function metaDetail(name: string, year: string): Promise<FilmMeta | null> {
+  const key = metaKey(name, year)
+  if (!key || key === '|0') return null
+  const file = await detailFile()
+  const hit = file.get()[key]
+  if (hit && Date.now() - hit.at < META_TTL) return hit.data
+
+  const running = detailInflight.get(key)
+  if (running) return running
+
+  const job = (async (): Promise<FilmMeta | null> => {
+    const cands = await searchDouban(name, year)
+    if (!cands.length) return null
+    const wy = yearOf(year)
+    const cand = cands.find((c) => !wy || !yearOf(c.year) || Math.abs(yearOf(c.year) - wy) <= 3) ?? cands[0]
+    let douban: DoubanMeta | null = null
+    try {
+      douban = await fetchDoubanDetail(cand)
+    } catch {
+      douban = null
+    }
+    if (!douban) return null
+    let comments: DoubanComment[] = []
+    try {
+      comments = await doubanCommentsFor(name, year, cand)
+    } catch {
+      /* 短评失败不影响详情 */
+    }
+    const meta: FilmMeta = {
+      key,
+      name,
+      year: douban.year || year,
+      douban,
+      comments: comments.length ? comments : undefined,
+      at: Date.now()
+    }
+    file.update((all) => {
+      const next: MetaStore = { ...all, [key]: { at: Date.now(), data: meta } }
+      prune(next, MAX_META_ENTRIES)
+      return next
+    })
+    return meta
+  })()
+  detailInflight.set(key, job)
+  try {
+    return await job
+  } finally {
+    detailInflight.delete(key)
+  }
+}
+
+/* ------------------------------------------------------------ 猫眼短评 */
+
+function maoyanTitleNorm(s: string): string {
+  const cn: Record<string, string> = {
+    一: '1',
+    二: '2',
+    三: '3',
+    四: '4',
+    五: '5',
+    六: '6',
+    七: '7',
+    八: '8',
+    九: '9',
+    十: '10'
+  }
+  let t = String(s ?? '').toLowerCase()
+  t = t.replace(/第([一二三四五六七八九十\d]+)季/g, (_, d: string) => cn[d] || d)
+  t = t.replace(/season\s*(\d+)/g, '$1')
+  return t.replace(/[\s:：·\-—.。!！?？,，'"“”‘’（）()【】[\]]/g, '')
+}
+
+function firstYearOfMovie(x: Record<string, unknown>): number {
+  const years: number[] = []
+  for (const key of ['rt', 'frt', 'pubDesc']) {
+    const raw = String(x[key] ?? '')
+    for (const m of raw.matchAll(/(19|20)\d{2}/g)) years.push(Number(m[0]))
+  }
+  return years.length ? Math.min(...years) : 0
+}
+
+async function maoyanGet(url: string, referer: string): Promise<string> {
+  return httpText(url, {
+    timeout: 7000,
+    retries: 1,
+    headers: {
+      'User-Agent': UA_MOBILE,
+      Referer: referer,
+      'accept-language': 'zh-CN,zh;q=0.9'
+    }
+  })
+}
+
+async function maoyanMovieId(name: string, year: string): Promise<string> {
+  const raw = await maoyanGet(
+    `https://m.maoyan.com/ajax/search?kw=${encodeURIComponent(name)}&cityId=1&stype=-1`,
+    'https://m.maoyan.com/'
+  )
+  const data = JSON.parse(raw) as { movies?: { list?: Record<string, unknown>[] } }
+  const list = Array.isArray(data?.movies?.list) ? data.movies!.list! : []
+  const want = maoyanTitleNorm(name)
+  const wy = yearOf(year)
+  let best: { id: string; diff: number; wish: number } | null = null
+  for (const it of list) {
+    if (maoyanTitleNorm(String(it.nm ?? '')) !== want) continue
+    const id = String(it.id ?? '').trim()
+    if (!/^\d+$/.test(id)) continue
+    const py = firstYearOfMovie(it)
+    const diff = wy && py ? Math.abs(py - wy) : 0
+    if (wy && py && diff > 3) continue
+    const wish = Number(it.wish ?? 0) || 0
+    if (!best || diff < best.diff || (diff === best.diff && wish > best.wish)) {
+      best = { id, diff, wish }
+    }
+  }
+  return best?.id ?? ''
+}
+
+const myCmtInflight = new Map<string, Promise<DoubanComment[]>>()
+
+async function maoyanComments(name: string, year: string, limit = 12): Promise<DoubanComment[]> {
+  const key = metaKey(name, year)
+  if (!key || key === '|0') return []
+  const file = await cmtFile()
+  const storeKey = `m:${key}`
+  const hit = file.get()[storeKey]
+  if (hit && Date.now() - hit.at < (hit.data.length ? MY_CMT_TTL : 10 * 60_000)) return hit.data
+
+  const running = myCmtInflight.get(storeKey)
+  if (running) return running
+
+  const job = (async () => {
+    try {
+      const id = await maoyanMovieId(name, year)
+      if (!id) return []
+      const raw = await maoyanGet(
+        `https://m.maoyan.com/mmdb/comments/movie/${id}.json?v=yes&offset=0&limit=${limit}`,
+        `https://m.maoyan.com/movie/${id}`
+      )
+      const data = JSON.parse(raw) as { cmts?: Record<string, unknown>[]; hcmts?: Record<string, unknown>[] }
+      const rawList = [
+        ...(Array.isArray(data?.hcmts) ? data.hcmts : []),
+        ...(Array.isArray(data?.cmts) ? data.cmts : [])
+      ]
+      const seen = new Set<string>()
+      const out: DoubanComment[] = []
+      for (const c of rawList) {
+        const cid = String(c.id ?? '')
+        if (cid && seen.has(cid)) continue
+        if (cid) seen.add(cid)
+        const text = String(c.content ?? '')
+          .replace(/\s+/g, ' ')
+          .trim()
+        if (!text) continue
+        out.push({
+          user: String(c.nickName ?? c.nick ?? '猫眼用户').trim() || '猫眼用户',
+          avatar: String(c.avatarurl ?? '').replace(/^http:\/\//, 'https://'),
+          rating: Number(c.score ?? 0) || 0,
+          text,
+          votes: Number(c.approve ?? 0) || 0,
+          at: String(c.time ?? c.startTime ?? '').slice(0, 10),
+          source: '猫眼'
+        })
+        if (out.length >= limit) break
+      }
+      return out
+    } catch {
+      return []
+    }
+  })()
+  myCmtInflight.set(storeKey, job)
+  try {
+    const data = await job
+    file.update((all) => {
+      const next: CmtStore = { ...all, [storeKey]: { at: Date.now(), data } }
+      prune(next, MAX_CMT_ENTRIES)
+      return next
+    })
+    return data
+  } finally {
+    myCmtInflight.delete(storeKey)
+  }
+}
+
+/** 短评多源聚合：豆瓣 + 猫眼，交错排列让两边热门都能露出来 */
+export async function metaComments(name: string, year: string): Promise<DoubanComment[]> {
+  if (!String(name ?? '').trim()) return []
+  const [douban, maoyan] = await Promise.all([
+    doubanCommentsFor(name, year).catch(() => []),
+    maoyanComments(name, year).catch(() => [])
+  ])
+  const db = douban.map((c) => ({ ...c, source: c.source || '豆瓣' }))
+  if (!db.length) return maoyan
+  if (!maoyan.length) return db
+  const out: DoubanComment[] = []
+  const max = Math.max(db.length, maoyan.length)
+  for (let i = 0; i < max; i++) {
+    if (db[i]) out.push(db[i])
+    if (maoyan[i]) out.push(maoyan[i])
+  }
+  return out
 }

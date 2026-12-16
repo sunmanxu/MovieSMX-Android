@@ -148,6 +148,8 @@ export interface DoubanComment {
   text: string
   votes: number
   at: string
+  /** 来源平台：豆瓣 / 猫眼 */
+  source?: string
 }
 
 /** 同名影片在各站点的分布，用于「换片源」 */

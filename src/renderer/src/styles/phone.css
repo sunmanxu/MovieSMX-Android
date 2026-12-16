@@ -3356,3 +3356,64 @@ body.mx-idle .player-top {
     flex: 1 1 100%;
   }
 }
+
+/* ------------------------------------------------ 短评多源（豆瓣 / 猫眼） */
+.detail-comments {
+  scroll-margin-top: calc(var(--inset-top) + 60px);
+}
+
+.comment-sources {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-bottom: 12px;
+}
+
+.comment-sources .chip {
+  height: 32px;
+  min-height: 32px;
+  padding: 0 12px;
+}
+
+.comment-loading {
+  margin-left: 2px;
+  white-space: nowrap;
+}
+
+.comment-body {
+  flex: 1 1 auto;
+}
+
+.comment-head {
+  flex-wrap: wrap;
+  row-gap: 4px;
+}
+
+.comment-source {
+  flex: 0 0 auto;
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 6px;
+  border-radius: 4px;
+  font-size: 10px;
+  font-weight: 700;
+  line-height: 1.5;
+  color: #fff;
+  background: #2e8b57;
+}
+
+.comment-source[data-source='猫眼'] {
+  background: #e06a1b;
+}
+
+.comment-head .comment-votes {
+  margin-left: auto;
+  white-space: nowrap;
+}
+
+@media (min-width: 720px) {
+  .comment-list {
+    grid-template-columns: repeat(auto-fill, minmax(260px, 1fr));
+  }
+}

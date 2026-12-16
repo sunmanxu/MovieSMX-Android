@@ -33,7 +33,10 @@ export function Detail(): JSX.Element {
   const [crewMore, setCrewMore] = useState(false)
   const [meta, setMeta] = useState<FilmMeta | null>(null)
   const [metaLoading, setMetaLoading] = useState(false)
-  const [cmtOpen, setCmtOpen] = useState(false)
+  const [cmtOpen, setCmtOpen] = useState(true)
+  const [comments, setComments] = useState<DoubanComment[]>([])
+  const [cmtLoading, setCmtLoading] = useState(false)
+  const [cmtSource, setCmtSource] = useState('全部')
   const [credits, setCredits] = useState<{ directors: Credit[]; actors: Credit[] } | null>(null)
   const [creditsLoading, setCreditsLoading] = useState(false)
   const [actorOpen, setActorOpen] = useState(false)
@@ -54,7 +57,10 @@ export function Detail(): JSX.Element {
     setLineIndex(0)
     setShowFull(false)
     setMeta(null)
-    setCmtOpen(false)
+    setCmtOpen(true)
+    setComments([])
+    setCmtLoading(false)
+    setCmtSource('全部')
     setCredits(null)
     setCreditsLoading(false)
     setActorOpen(false)
@@ -111,9 +117,7 @@ export function Detail(): JSX.Element {
     return () => sc.removeEventListener('scroll', onScroll)
   }, [siteId, vodId])
 
-  // 短评跟着详情页一起抓进来了，展开只是控制显示
   const db = meta?.douban
-  const comments: DoubanComment[] = meta?.comments ?? []
 
   const saved = useMemo(() => {
     for (const group of history) {
@@ -159,6 +163,29 @@ export function Detail(): JSX.Element {
       alive = false
     }
   }, [detail?.name, detail?.year, meta?.douban?.id])
+
+  // 短评多源：豆瓣 + 猫眼，按片名年份匹配后各拉一批，电影和剧集都走这条路
+  useEffect(() => {
+    if (!detail?.name) return
+    let alive = true
+    setCmtLoading(true)
+    setComments([])
+    setCmtSource('全部')
+    void window.api.meta
+      .comments(detail.name, detail.year ?? '')
+      .then((list) => {
+        if (alive) setComments(Array.isArray(list) ? list : [])
+      })
+      .catch(() => {
+        if (alive) setComments([])
+      })
+      .finally(() => {
+        if (alive) setCmtLoading(false)
+      })
+    return () => {
+      alive = false
+    }
+  }, [detail?.name, detail?.year])
 
   // 什么都没有（直接敲地址 / 刷新页面）才用整页占位，其余一律先出骨架
   if (loading && !detail) {
@@ -316,6 +343,9 @@ export function Detail(): JSX.Element {
   const genres = db?.genres?.length ? db.genres.join(' / ') : detail.typeName
   const runtime = db?.durations?.[0] || ''
   const hasRating = Boolean(db?.rating) || Boolean(meta?.tomato?.critics)
+  const cmtSources = Array.from(new Set(comments.map((c) => c.source || '豆瓣')))
+  const shownComments =
+    cmtSource === '全部' ? comments : comments.filter((c) => (c.source || '豆瓣') === cmtSource)
 
   return (
     <div className="page detail-page">
@@ -491,22 +521,16 @@ export function Detail(): JSX.Element {
         <button
           type="button"
           className="detail-ico"
-          aria-label="豆瓣短评"
+          aria-label="短评"
           onClick={() => {
-            if (db?.id) {
-              setCmtOpen(true)
-              document.querySelector('.detail-comments')?.scrollIntoView({ behavior: 'smooth' })
-              return
-            }
-            // 豆瓣没匹配上（大多是没填登录 Cookie 被 403）：别把入口藏了，直接把人送到豆瓣
-            toast('豆瓣没匹配到这部，已在浏览器打开搜索')
-            void window.api.openExternal(
-              `https://www.douban.com/search?q=${encodeURIComponent(detail.name)}`
-            )
+            setCmtOpen(true)
+            window.setTimeout(() => {
+              document.querySelector('.detail-comments')?.scrollIntoView({ behavior: 'smooth', block: 'start' })
+            }, 60)
           }}
         >
           <Icon name="chat" size={19} />
-          <span>短评</span>
+          <span>短评{comments.length ? ` ${comments.length}` : ''}</span>
         </button>
       </div>
 
@@ -651,39 +675,66 @@ export function Detail(): JSX.Element {
         </section>
       ) : null}
 
-      {db ? (
-        <section className="section detail-comments">
-          <div className="section-head">
-            <h3 className="section-title">豆瓣短评</h3>
-            <div className="section-actions">
-              {!cmtOpen ? (
-                <button type="button" className="link-btn" onClick={() => setCmtOpen(true)}>
-                  看热门短评
-                </button>
-              ) : null}
+      {<section className="section detail-comments">
+        <div className="section-head">
+          <h3 className="section-title">短评</h3>
+          <div className="section-actions">
+            <button type="button" className="link-btn" onClick={() => setCmtOpen((v) => !v)}>
+              {cmtOpen ? '收起短评' : '展开短评'}
+            </button>
+            {db?.url ? (
               <button
                 type="button"
                 className="link-btn"
                 onClick={() => void window.api.openExternal(`${db.url}comments?status=P`)}
               >
-                豆瓣全部短评 →
+                到豆瓣看全部 →
               </button>
-            </div>
+            ) : null}
           </div>
+        </div>
 
-          {cmtOpen ? (
-            comments.length ? (
+        {cmtOpen ? (
+          <>
+            <div className="comment-sources">
+              <button
+                type="button"
+                className={`chip ${cmtSource === '全部' ? 'active' : ''}`}
+                onClick={() => setCmtSource('全部')}
+              >
+                全部 {comments.length}
+              </button>
+              {cmtSources.map((s) => (
+                <button
+                  type="button"
+                  key={s}
+                  className={`chip ${cmtSource === s ? 'active' : ''}`}
+                  onClick={() => setCmtSource(s)}
+                >
+                  {s} {comments.filter((c) => (c.source || '豆瓣') === s).length}
+                </button>
+              ))}
+              {cmtLoading ? <span className="comment-loading muted fs-12">正在加载短评…</span> : null}
+            </div>
+            {shownComments.length ? (
               <div className="comment-list">
-                {comments.map((c, i) => (
-                  <div className="comment-item" key={`${c.user}-${i}`}>
+                {shownComments.map((c, i) => (
+                  <div className="comment-item" key={`${c.source || '豆瓣'}-${c.user}-${i}`}>
                     <div className="comment-avatar">
                       {c.avatar ? <img src={c.avatar} alt={c.user} loading="lazy" referrerPolicy="no-referrer" /> : null}
                       <span>{c.user.slice(0, 1)}</span>
                     </div>
                     <div className="comment-body">
                       <div className="comment-head">
+                        <span className="comment-source" data-source={c.source || '豆瓣'}>
+                          {c.source || '豆瓣'}
+                        </span>
                         <span className="comment-user">{c.user}</span>
-                        {c.rating ? <span className="comment-stars">{starsOf(c.rating)}</span> : null}
+                        {c.rating ? (
+                          <span className="comment-stars">
+                            {starsOf(c.rating <= 5 ? c.rating * 2 : c.rating)}
+                          </span>
+                        ) : null}
                         {c.votes ? <span className="comment-votes">👍 {c.votes}</span> : null}
                       </div>
                       <p className="comment-text">{c.text}</p>
@@ -691,18 +742,18 @@ export function Detail(): JSX.Element {
                   </div>
                 ))}
               </div>
+            ) : cmtLoading ? (
+              <p className="muted fs-13">正在从豆瓣、猫眼抓取短评…</p>
             ) : (
-              <p className="muted fs-13">这部片在豆瓣还没有短评。</p>
-            )
-          ) : (
-            <p className="muted fs-13">
-              {db.ratingCount
-                ? `豆瓣 ${countText(db.ratingCount)}，点「看热门短评」抓一批过来。`
-                : '点「看热门短评」抓一批过来。'}
-            </p>
-          )}
-        </section>
-      ) : null}
+              <p className="muted fs-13">暂时还没有从豆瓣、猫眼抓到这部片的短评。</p>
+            )}
+          </>
+        ) : (
+          <p className="muted fs-13">
+            汇总豆瓣、猫眼等平台的热门短评，点「展开短评」查看。
+          </p>
+        )}
+      </section>}
 
       {actorOpen ? (
         <div className="actor-mask" onClick={closeActor}>
