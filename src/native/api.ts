@@ -7,6 +7,7 @@ import { pickPlayable } from './pickSource'
 import { checkUpdate } from './update'
 import { openInBrowser } from './appUpdate'
 import { doubanWebLogin } from './shell'
+import { doubanInterests } from './douban'
 import { ipFeed } from './ipfeed'
 import { danmakuBase, fetchDanmaku, fetchDanmakuFrom, forgetPick, searchDanmaku, setDanmakuBase } from './danmaku'
 import { APP_VERSION } from './version'
@@ -31,17 +32,8 @@ function buildApi(): Window['api'] {
 
     // 豆瓣登录：App 内 WebView 登录窗口，登录成功后同进程直接读出 Cookie
     doubanLogin: async () => doubanWebLogin(),
-    // 豆瓣片单（看过 / 想看）这一版还没接，登录只用来拉评分；文案别让用户以为再登一次就能出片
-    doubanInterests: async () => {
-      const s = await getSettings()
-      const has = Boolean((s.doubanCookie ?? '').trim())
-      return {
-        ok: false,
-        total: 0,
-        items: [],
-        error: has ? '豆瓣片单这一版还没接上，回首页照样能看豆瓣分' : '还没登录豆瓣'
-      }
-    },
+    // 豆瓣片单（看过 / 想看）：rexxar 接口拉全量后按 status 分栏，走本地缓存
+    doubanInterests: async (status: 'done' | 'wish', force?: boolean) => doubanInterests(status, force),
 
     subs: {
       list: async () => svc.listSubs(),

@@ -32,11 +32,23 @@ export function Douban(): JSX.Element {
 
   const load = useCallback(async (status: Status, force = false): Promise<void> => {
     setData((d) => ({ ...d, [status]: { ...d[status], loading: true, error: undefined } }))
-    const r = await window.api.doubanInterests(status, force)
-    setData((d) => ({
-      ...d,
-      [status]: { items: r.items, total: r.total, loading: false, error: r.ok ? undefined : r.error }
-    }))
+    try {
+      const r = await window.api.doubanInterests(status, force)
+      setData((d) => ({
+        ...d,
+        [status]: { items: r.items, total: r.total, loading: false, error: r.ok ? undefined : r.error }
+      }))
+    } catch (err) {
+      // 接口抛错也必须把 loading 收掉，不然界面会一直卡在骨架屏
+      setData((d) => ({
+        ...d,
+        [status]: {
+          ...d[status],
+          loading: false,
+          error: (err as Error)?.message || '拉取片单出错了，稍后再试'
+        }
+      }))
+    }
   }, [])
 
   // 两栏串行拉：第一次真去豆瓣敲一次门，第二次是内存里分桶，几毫秒就回来
@@ -118,9 +130,14 @@ export function Douban(): JSX.Element {
   const login = async (): Promise<void> => {
     const r = await window.api.doubanLogin()
     if (r.ok) {
+      // 之前这里忘了把 Cookie 存进设置，导致登录完片单接口仍然读到空 Cookie
+      if (r.cookie) await window.api.settings.set({ doubanCookie: r.cookie })
       toast('豆瓣已登录，正在拉取片单…')
-      void load('done', true)
-      void load('wish', true)
+      // 串行拉：看过 拉全量并写缓存，想看 直接用刚写好的缓存分桶，避免并发重复请求豆瓣
+      void (async () => {
+        await load('done', true)
+        await load('wish')
+      })()
     } else if (r.error) {
       toast(r.error)
     }
