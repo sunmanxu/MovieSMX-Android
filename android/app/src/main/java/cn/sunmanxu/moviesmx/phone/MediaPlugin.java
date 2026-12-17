@@ -27,24 +27,26 @@ import com.getcapacitor.PluginMethod;
 import com.getcapacitor.annotation.CapacitorPlugin;
 
 /**
- * 播放系统集成：画中画（PiP）+ MediaSession（锁屏 / 通知栏 / 耳机控制）。
+ * 播放系统集成：画中画（PiP）+ MediaSession（锁屏 / 通知栏 / 耳机控制）+ 后台播放常驻前台服务。
  * 通知栏按钮通过动态广播回传给 WebView，WebView 里的 Player 监听 window.__mxMedia。
  */
 @CapacitorPlugin(name = "Media")
 public class MediaPlugin extends Plugin {
 
     private static final String CHANNEL = "mx-playback";
-    private static final int NOTIFY_ID = 4802;
+    static final int NOTIFY_ID = 4802;
     private static final String ACTION_TOGGLE = "cn.sunmanxu.moviesmx.phone.MEDIA_TOGGLE";
     private static final String ACTION_NEXT = "cn.sunmanxu.moviesmx.phone.MEDIA_NEXT";
     private static final String ACTION_PREV = "cn.sunmanxu.moviesmx.phone.MEDIA_PREV";
 
     private static volatile boolean playing = false;
     private static volatile boolean autoPip = false;
+    private static volatile boolean backgroundPlay = false;
     private static volatile String title = "";
     private static volatile String subtitle = "";
     private static volatile boolean hasNext = false;
     private static volatile boolean hasPrev = false;
+    private static volatile MediaSession.Token sessionToken = null;
     private static MediaPlugin instance;
 
     private MediaSession session;
@@ -55,7 +57,8 @@ public class MediaPlugin extends Plugin {
     }
 
     static boolean shouldAutoPip() {
-        return playing && autoPip;
+        // 开了后台播放就老老实实退后台听声音，不要再弹画中画挡住别的应用
+        return playing && autoPip && !backgroundPlay;
     }
 
     @Override
@@ -95,6 +98,8 @@ public class MediaPlugin extends Plugin {
         try {
             if (receiver != null) getContext().unregisterReceiver(receiver);
         } catch (Throwable ignore) {}
+        backgroundPlay = false;
+        syncKeepAlive(getContext());
         clearNotification();
         if (session != null) {
             try {
@@ -102,6 +107,7 @@ public class MediaPlugin extends Plugin {
             } catch (Throwable ignore) {}
             session = null;
         }
+        sessionToken = null;
         if (instance == this) instance = null;
     }
 
@@ -142,6 +148,7 @@ public class MediaPlugin extends Plugin {
                 }
             });
             session.setActive(true);
+            sessionToken = session.getSessionToken();
         } catch (Throwable t) {
             android.util.Log.w("MovieSMX-Media", "session init failed", t);
         }
@@ -172,12 +179,55 @@ public class MediaPlugin extends Plugin {
     @PluginMethod
     public void clearMediaState(PluginCall call) {
         playing = false;
+        backgroundPlay = false;
         title = "";
         subtitle = "";
         hasNext = false;
         hasPrev = false;
+        syncKeepAlive(getContext());
         publish(false);
         call.resolve();
+    }
+
+    /** 后台播放开关：开启后切后台不再自动进画中画，并由前台服务保活声音 */
+    @PluginMethod
+    public void setBackgroundPlay(PluginCall call) {
+        backgroundPlay = Boolean.TRUE.equals(call.getBoolean("enabled", false));
+        syncKeepAlive(getContext());
+        call.resolve();
+    }
+
+    /** 直接退到后台，保持当前播放状态与声音 */
+    @PluginMethod
+    public void background(PluginCall call) {
+        backgroundPlay = true;
+        syncKeepAlive(getContext());
+        final Activity act = getActivity();
+        boolean ok = false;
+        if (act != null) {
+            try {
+                act.runOnUiThread(() -> act.moveTaskToBack(true));
+                ok = true;
+            } catch (Throwable ignore) {}
+        }
+        JSObject r = new JSObject();
+        r.put("ok", ok);
+        call.resolve(r);
+    }
+
+    /** 后台播放保活服务启停（由 PlaybackService 以 mediaPlayback 前台服务运行） */
+    static void syncKeepAlive(Context ctx) {
+        if (ctx == null) return;
+        try {
+            Intent i = new Intent(ctx, PlaybackService.class);
+            if (backgroundPlay && !title.isEmpty()) {
+                ContextCompat.startForegroundService(ctx, i);
+            } else {
+                ctx.stopService(i);
+            }
+        } catch (Throwable t) {
+            android.util.Log.w("MovieSMX-Media", "syncKeepAlive failed", t);
+        }
     }
 
     @PluginMethod
@@ -244,65 +294,79 @@ public class MediaPlugin extends Plugin {
             session.setPlaybackState(st);
             if (title.isEmpty()) {
                 clearNotification();
+                syncKeepAlive(getContext());
                 return;
             }
             if (Build.VERSION.SDK_INT >= 33 && ContextCompat.checkSelfPermission(
                     getContext(), "android.permission.POST_NOTIFICATIONS") != PackageManager.PERMISSION_GRANTED) {
+                syncKeepAlive(getContext());
                 return;
             }
-            NotificationManager nm = (NotificationManager) getContext().getSystemService(Context.NOTIFICATION_SERVICE);
-            if (nm == null) return;
-            if (Build.VERSION.SDK_INT >= 26) {
-                NotificationChannel ch = new NotificationChannel(CHANNEL, "播放控制", NotificationManager.IMPORTANCE_LOW);
-                ch.setShowBadge(false);
-                nm.createNotificationChannel(ch);
+            Notification n = buildNotification(getContext());
+            if (n != null) {
+                NotificationManager nm = (NotificationManager) getContext().getSystemService(Context.NOTIFICATION_SERVICE);
+                if (nm != null) nm.notify(NOTIFY_ID, n);
             }
-            Notification.Builder nb = Build.VERSION.SDK_INT >= 26
-                    ? new Notification.Builder(getContext(), CHANNEL)
-                    : new Notification.Builder(getContext());
-            int flags = PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE;
-            Intent open = new Intent(getContext(), MainActivity.class);
-            open.setFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP | Intent.FLAG_ACTIVITY_CLEAR_TOP);
-            PendingIntent piOpen = PendingIntent.getActivity(getContext(), 1, open, flags);
-
-            Notification.Action prev = new Notification.Action.Builder(
-                    android.R.drawable.ic_media_previous, "上一集",
-                    broadcast(ACTION_PREV, 2, flags)).build();
-            Notification.Action toggle = new Notification.Action.Builder(
-                    playing ? android.R.drawable.ic_media_pause : android.R.drawable.ic_media_play,
-                    playing ? "暂停" : "播放", broadcast(ACTION_TOGGLE, 3, flags)).build();
-            Notification.Action next = new Notification.Action.Builder(
-                    android.R.drawable.ic_media_next, "下一集",
-                    broadcast(ACTION_NEXT, 4, flags)).build();
-
-            nb.setSmallIcon(android.R.drawable.ic_media_play)
-                    .setContentTitle(title)
-                    .setContentText(subtitle.isEmpty() ? "MovieSMX" : subtitle)
-                    .setContentIntent(piOpen)
-                    .setOngoing(playing)
-                    .setVisibility(Notification.VISIBILITY_PUBLIC)
-                    .setShowWhen(false)
-                    .setOnlyAlertOnce(true);
-            if (session != null) {
-                Notification.MediaStyle style = new Notification.MediaStyle()
-                        .setMediaSession(session.getSessionToken())
-                        .setShowActionsInCompactView(hasPrev ? 1 : 0);
-                nb.setStyle(style);
-            }
-            if (hasPrev) nb.addAction(prev);
-            nb.addAction(toggle);
-            if (hasNext) nb.addAction(next);
-            Notification n = nb.build();
-            nm.notify(NOTIFY_ID, n);
+            syncKeepAlive(getContext());
         } catch (Throwable t) {
             android.util.Log.w("MovieSMX-Media", "publish failed", t);
         }
     }
 
-    private PendingIntent broadcast(String action, int req, int flags) {
+    static void ensureChannel(Context ctx) {
+        if (Build.VERSION.SDK_INT < 26 || ctx == null) return;
+        NotificationManager nm = (NotificationManager) ctx.getSystemService(Context.NOTIFICATION_SERVICE);
+        if (nm == null) return;
+        NotificationChannel ch = new NotificationChannel(CHANNEL, "播放控制", NotificationManager.IMPORTANCE_LOW);
+        ch.setShowBadge(false);
+        nm.createNotificationChannel(ch);
+    }
+
+    static Notification buildNotification(Context ctx) {
+        if (ctx == null || title.isEmpty()) return null;
+        ensureChannel(ctx);
+        Notification.Builder nb = Build.VERSION.SDK_INT >= 26
+                ? new Notification.Builder(ctx, CHANNEL)
+                : new Notification.Builder(ctx);
+        int flags = PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE;
+        Intent open = new Intent(ctx, MainActivity.class);
+        open.setFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP | Intent.FLAG_ACTIVITY_CLEAR_TOP);
+        PendingIntent piOpen = PendingIntent.getActivity(ctx, 1, open, flags);
+
+        Notification.Action prev = new Notification.Action.Builder(
+                android.R.drawable.ic_media_previous, "上一集",
+                broadcast(ctx, ACTION_PREV, 2, flags)).build();
+        Notification.Action toggle = new Notification.Action.Builder(
+                playing ? android.R.drawable.ic_media_pause : android.R.drawable.ic_media_play,
+                playing ? "暂停" : "播放", broadcast(ctx, ACTION_TOGGLE, 3, flags)).build();
+        Notification.Action next = new Notification.Action.Builder(
+                android.R.drawable.ic_media_next, "下一集",
+                broadcast(ctx, ACTION_NEXT, 4, flags)).build();
+
+        nb.setSmallIcon(android.R.drawable.ic_media_play)
+                .setContentTitle(title)
+                .setContentText(subtitle.isEmpty() ? "MovieSMX" : subtitle)
+                .setContentIntent(piOpen)
+                .setOngoing(playing)
+                .setVisibility(Notification.VISIBILITY_PUBLIC)
+                .setShowWhen(false)
+                .setOnlyAlertOnce(true);
+        if (sessionToken != null) {
+            Notification.MediaStyle style = new Notification.MediaStyle()
+                    .setMediaSession(sessionToken)
+                    .setShowActionsInCompactView(hasPrev ? 1 : 0);
+            nb.setStyle(style);
+        }
+        if (hasPrev) nb.addAction(prev);
+        nb.addAction(toggle);
+        if (hasNext) nb.addAction(next);
+        return nb.build();
+    }
+
+    private static PendingIntent broadcast(Context ctx, String action, int req, int flags) {
         Intent i = new Intent(action);
-        i.setPackage(getContext().getPackageName());
-        return PendingIntent.getBroadcast(getContext(), req, i, flags);
+        i.setPackage(ctx.getPackageName());
+        return PendingIntent.getBroadcast(ctx, req, i, flags);
     }
 
     private void clearNotification() {

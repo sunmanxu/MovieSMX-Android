@@ -322,6 +322,8 @@ declare global {
         }) => Promise<void>
         clear: () => Promise<void>
         pip: (width?: number, height?: number) => Promise<boolean>
+        setBackgroundPlay?: (enabled: boolean) => Promise<void>
+        background?: () => Promise<boolean>
       }
       win: {
         min: () => Promise<void>

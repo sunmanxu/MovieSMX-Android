@@ -52,6 +52,12 @@
             android:name=".UpdateService"
             android:exported="false"
             android:foregroundServiceType="dataSync" />
+
+        <!-- 后台播放保活：切后台 / 锁屏后保持声音继续播放 -->
+        <service
+            android:name=".PlaybackService"
+            android:exported="false"
+            android:foregroundServiceType="mediaPlayback" />
     </application>
 
     <!-- Permissions -->
@@ -63,6 +69,7 @@
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_DATA_SYNC" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PLAYBACK" />
     <!-- 追剧 JobScheduler 持久任务：重启后继续定时检查 -->
     <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
 </manifest>

@@ -146,6 +146,7 @@ function ctlHtml(icon: keyof typeof ICON_PATH, label: string): string {
 /** 倍速档位与临时长按手势 */
 const PLAY_RATES = [0.1, 0.5, 1, 3, 5] as const
 const RATE_KEY = 'smx.playbackRate'
+const BG_KEY = 'smx.backgroundPlay'
 function rateLabel(r: number): string {
   return `${r}x`
 }
@@ -315,6 +316,20 @@ export function Player(): JSX.Element {
   const [findBusy, setFindBusy] = useState(false)
   const [findErr, setFindErr] = useState('')
   const [miniOn, setMiniOn] = useState(false)
+  /** 后台播放：单击开启/关闭，双击立即退到后台并保持声音播放 */
+  const [bgPlay, setBgPlay] = useState<boolean>(() => {
+    try {
+      return localStorage.getItem(BG_KEY) === '1'
+    } catch {
+      return false
+    }
+  })
+  const bgRef = useRef(bgPlay)
+  bgRef.current = bgPlay
+  const bgTapRef = useRef<{ t: number; timer: number }>({ t: 0, timer: 0 })
+  const bgWasPlayingRef = useRef(false)
+  const bgManualPauseAtRef = useRef(0)
+  const bgResumeTimerRef = useRef(0)
   /** 当前播放倍速（按钮循环档位）与长按滑动时的临时倍速 */
   const [rate, setRate] = useState<number>(() => {
     try {
@@ -403,6 +418,121 @@ export function Player(): JSX.Element {
     rateRef.current = next
     setRate(next)
   }
+
+  const applyBgPlay = (on: boolean, announce = true): void => {
+    bgRef.current = on
+    setBgPlay(on)
+    try {
+      localStorage.setItem(BG_KEY, on ? '1' : '0')
+    } catch {
+      /* ignore */
+    }
+    try {
+      void window.api.media.setBackgroundPlay?.(on)
+    } catch {
+      /* 桌面端没有这个接口时忽略 */
+    }
+    if (announce) setHint(on ? '后台播放已开启，双击按钮退到后台' : '后台播放已关闭')
+  }
+
+  const enterBackgroundPlay = async (): Promise<void> => {
+    bgRef.current = true
+    setBgPlay(true)
+    try {
+      localStorage.setItem(BG_KEY, '1')
+    } catch {
+      /* ignore */
+    }
+    const cur = artRef.current
+    bgWasPlayingRef.current = Boolean(cur && !cur.video.paused)
+    try {
+      const a = artRef.current
+      if (a?.video.paused) await a.video.play().catch(() => undefined)
+    } catch {
+      /* ignore */
+    }
+    try {
+      await window.api.media.setBackgroundPlay?.(true)
+      await window.api.media.background?.()
+    } catch {
+      /* ignore */
+    }
+  }
+
+  /**
+   * 单击延迟 260ms 生效，好区分双击；双击则直接开启后台播放并退到后台。
+   * 触屏不会稳定触发 dblclick，所以自己按点击间隔判定。
+   */
+  const onBgClick = (): void => {
+    const now = Date.now()
+    const st = bgTapRef.current
+    if (now - st.t < 340) {
+      window.clearTimeout(st.timer)
+      st.t = 0
+      st.timer = 0
+      void enterBackgroundPlay()
+      return
+    }
+    st.t = now
+    st.timer = window.setTimeout(() => {
+      st.t = 0
+      st.timer = 0
+      applyBgPlay(!bgRef.current)
+    }, 260)
+  }
+
+  useEffect(() => {
+    try {
+      void window.api.media.setBackgroundPlay?.(bgRef.current)
+    } catch {
+      /* ignore */
+    }
+    return () => {
+      window.clearTimeout(bgTapRef.current.timer)
+    }
+  }, [])
+
+  /**
+   * 后台播放保活：WebView 切到后台后系统会在约 1 秒后把 <video> 暂停一次。
+   * 只要开关开着且离开前台前正在播，就把这一下非用户暂停自动拉回播放；
+   * 通知栏手动暂停会先打时间戳，这里不会跟用户抢。
+   */
+  useEffect(() => {
+    const resume = (): void => {
+      if (!bgRef.current || !document.hidden) return
+      const v = document.querySelector('video') as HTMLVideoElement | null
+      if (!v || !v.paused) return
+      try {
+        void v.play().catch(() => undefined)
+      } catch {
+        /* ignore */
+      }
+    }
+    const onVis = (): void => {
+      const v = document.querySelector('video') as HTMLVideoElement | null
+      if (document.hidden) {
+        if (bgRef.current && v && !v.paused) bgWasPlayingRef.current = true
+      } else {
+        bgWasPlayingRef.current = false
+        window.clearTimeout(bgResumeTimerRef.current)
+      }
+    }
+    const onPauseCap = (e: Event): void => {
+      const v = e.target as HTMLVideoElement | null
+      if (!v || v.tagName !== 'VIDEO') return
+      if (!document.hidden || !bgRef.current || !bgWasPlayingRef.current) return
+      if (Date.now() - bgManualPauseAtRef.current < 1500) return
+      window.clearTimeout(bgResumeTimerRef.current)
+      bgResumeTimerRef.current = window.setTimeout(resume, 80)
+    }
+    document.addEventListener('visibilitychange', onVis)
+    document.addEventListener('pause', onPauseCap, true)
+    return () => {
+      document.removeEventListener('visibilitychange', onVis)
+      document.removeEventListener('pause', onPauseCap, true)
+      window.clearTimeout(bgResumeTimerRef.current)
+    }
+  }, [])
 
   /*
    * 鼠标停一会儿就只留画面：上边（返回键、剧集名、置顶/最小化/最大化/关闭）和下边
@@ -915,9 +1045,11 @@ export function Player(): JSX.Element {
 
   const goTo = useCallback(
     (li: number, ei: number): void => {
-      navigate(
-        `/play/${encodeURIComponent(siteId)}/${encodeURIComponent(vodId)}/${li}/${ei}`
-      )
+      // 选集/上下集都在播放页内替换当前历史记录，不要压栈：
+      // 否则返回时会沿着看过的集数一路倒退，而不是回到详情页/首页
+      navigate(`/play/${encodeURIComponent(siteId)}/${encodeURIComponent(vodId)}/${li}/${ei}`, {
+        replace: true
+      })
     },
     [navigate, siteId, vodId]
   )
@@ -931,7 +1063,11 @@ export function Player(): JSX.Element {
       if (action === 'toggle') {
         try {
           if (a.video.paused) void a.video.play().catch(() => undefined)
-          else a.video.pause()
+          else {
+            // 记录这是通知栏 / 耳机 / 锁屏主动暂停，后台自动续播不要把它拉回来
+            bgManualPauseAtRef.current = Date.now()
+            a.video.pause()
+          }
         } catch {
           /* ignore */
         }
@@ -1551,6 +1687,15 @@ export function Player(): JSX.Element {
           <span className="pt-name">{detail?.name ?? nameFromUrl ?? (error ? '加载失败' : '加载中')}</span>
           <span className="pt-sub">{episode?.name ?? ''}</span>
         </div>
+        <button
+          type="button"
+          className={`bg-play-btn${bgPlay ? ' on' : ''}`}
+          title="单击开启/关闭后台播放，双击直接退到后台"
+          aria-pressed={bgPlay}
+          onClick={onBgClick}
+        >
+          后台播放
+        </button>
       </div>
 
       {dmFind ? (

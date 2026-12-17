@@ -289,7 +289,9 @@ function buildApi(): Window['api'] {
       clear: async () => {
         await media.clearMediaState()
       },
-      pip: async (width?: number, height?: number) => media.enterPip(width ?? 16, height ?? 9)
+      pip: async (width?: number, height?: number) => media.enterPip(width ?? 16, height ?? 9),
+      setBackgroundPlay: async (enabled: boolean) => media.setBackgroundPlay(enabled),
+      background: async () => media.background()
     },
 
     win: {
