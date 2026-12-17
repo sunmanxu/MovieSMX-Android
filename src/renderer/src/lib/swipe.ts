@@ -37,6 +37,7 @@ export function useSwipeDismiss(
   closeRef.current = onClose
 
   useEffect(() => {
+    if (opts.active === false) return
     const el = ref.current
     if (!el) return
     const handleEl = opts.handle?.current ?? el

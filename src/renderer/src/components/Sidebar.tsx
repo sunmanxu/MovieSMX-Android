@@ -24,15 +24,17 @@ const REPO = 'https://github.com/sunmanxu/MovieSMX-Android'
 interface Props {
   open: boolean
   onClose: () => void
+  /** 平板布局：侧栏常驻，不显示遮罩/关闭按钮，也不响应左滑收起 */
+  persistent?: boolean
 }
 
 /**
- * 手机端导航：整页抽屉。
+ * 导航：手机布局是整页抽屉，平板布局是 176px 常驻侧栏。
  *
- * 176px 侧栏是桌面/平板的写法，手机只有 360–430px 宽，常驻侧栏会把内容挤成一条。
- * 所以侧栏改成从左滑出的抽屉，平时不占位；抽屉宽度按视口走，点空白遮罩或任意导航项收起。
+ * 手机只有 360–430px 宽，常驻侧栏会把内容挤成一条，所以平时收起；
+ * 同一份 DOM 在平板模式下去掉位移和遮罩，直接作为固定侧栏使用。
  */
-export function Sidebar({ open, onClose }: Props): JSX.Element {
+export function Sidebar({ open, onClose, persistent = false }: Props): JSX.Element {
   const subs = useStore((s) => s.subs)
   const favorites = useStore((s) => s.favorites)
   const follows = useStore((s) => s.follows)
@@ -41,14 +43,16 @@ export function Sidebar({ open, onClose }: Props): JSX.Element {
   const siteCount = subs.filter((s) => s.enabled).reduce((n, s) => n + s.sites.length, 0)
   const asideRef = useRef<HTMLElement | null>(null)
 
-  // 抽屉往左滑回去：跟手、松手按距离+速度决定收起还是回弹
-  useSwipeDismiss(asideRef, onClose, { axis: 'x' })
+  // 抽屉往左滑回去：跟手、松手按距离+速度决定收起还是回弹；平板常驻侧栏不启用
+  useSwipeDismiss(asideRef, onClose, { axis: 'x', active: !persistent })
 
   return (
     <>
-      <div className={`drawer-scrim${open ? ' is-open' : ''}`} onClick={onClose} aria-hidden />
+      {!persistent ? (
+        <div className={`drawer-scrim${open ? ' is-open' : ''}`} onClick={onClose} aria-hidden />
+      ) : null}
       <aside
-        className={`sidebar${open ? ' is-open' : ''}`}
+        className={`sidebar${open ? ' is-open' : ''}${persistent ? ' is-persistent' : ''}`}
         aria-hidden={!open}
         ref={asideRef}
       >
@@ -66,9 +70,11 @@ export function Sidebar({ open, onClose }: Props): JSX.Element {
             <div className="brand-name">MovieSMX</div>
             <div className="brand-sub">{siteCount} 个站点在线</div>
           </div>
-          <button type="button" className="drawer-close" onClick={onClose} aria-label="关闭菜单">
-            <Icon name="close" size={18} />
-          </button>
+          {!persistent ? (
+            <button type="button" className="drawer-close" onClick={onClose} aria-label="关闭菜单">
+              <Icon name="close" size={18} />
+            </button>
+          ) : null}
         </div>
 
         <nav className="sidebar-nav">

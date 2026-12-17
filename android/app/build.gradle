@@ -11,11 +11,11 @@ android {
     namespace = "cn.sunmanxu.moviesmx.phone"
     compileSdk = rootProject.ext.compileSdkVersion
     defaultConfig {
-        applicationId "cn.sunmanxu.moviesmx.phone"
+        applicationId "cn.sunmanxu.moviesmx.unified"
         minSdkVersion rootProject.ext.minSdkVersion
         targetSdkVersion rootProject.ext.targetSdkVersion
-        versionCode 103
-        versionName "1.0.3"
+        versionCode 104
+        versionName "1.0.4"
         ndk {
             // 内置 Node 运行时只有 arm64 版本，只打这一种架构，APK 不会被其它 ABI 撑大
             abiFilters 'arm64-v8a'

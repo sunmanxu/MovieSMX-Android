@@ -19,19 +19,27 @@ import { Settings } from '@/pages/Settings'
 import { init, refreshFollows, useStore } from '@/store'
 import { App as CapApp } from '@capacitor/app'
 import { restoreDownloaded } from '@native/appUpdate'
+import { useLayout } from '@/lib/layout'
 
 function Layout(): JSX.Element {
   const location = useLocation()
   const navigate = useNavigate()
   const toastText = useStore((s) => s.toast)
+  const layout = useLayout()
+  const tablet = layout.effective === 'tablet'
   const inPlayer = /^\/play\//.test(location.pathname)
-  /** 手机端导航是抽屉：默认收起，点汉堡或遮罩开关 */
+  /** 手机布局导航是抽屉：默认收起，点汉堡或遮罩开关；平板布局侧栏常驻 */
   const [drawer, setDrawer] = useState(false)
 
   // 路由一变就把抽屉收起来（点了卡片、跳了详情都算）
   useEffect(() => {
     setDrawer(false)
   }, [location.pathname, location.search])
+
+  // 切到平板布局时抽屉不再需要，收起避免回手机布局时莫名弹开
+  useEffect(() => {
+    if (tablet) setDrawer(false)
+  }, [tablet])
 
   // 开机就把五个分类的首屏摸进内存，切过去不用等
   useEffect(() => {
@@ -136,7 +144,9 @@ function Layout(): JSX.Element {
   const inDetail = location.pathname.startsWith('/detail')
 
   return (
-    <div className={`app${inPlayer ? ' app-player' : ''}${inDetail ? ' app-detail' : ''}`}>
+    <div
+      className={`app${inPlayer ? ' app-player' : ''}${inDetail ? ' app-detail' : ''} layout-${layout.effective}`}
+    >
       <main className="app-main">
         {!inPlayer && !inDetail ? <TopBar onMenu={() => setDrawer(true)} /> : null}
         <div className="app-content">
@@ -157,7 +167,15 @@ function Layout(): JSX.Element {
           </ErrorBoundary>
         </div>
       </main>
-      {!inPlayer ? <Sidebar open={drawer} onClose={() => setDrawer(false)} /> : null}
+      {!inPlayer ? (
+        <Sidebar
+          open={tablet || drawer}
+          persistent={tablet}
+          onClose={() => {
+            if (!tablet) setDrawer(false)
+          }}
+        />
+      ) : null}
       {!inPlayer ? <UpdateBar /> : null}
       <WinBar />
       <CloseConfirm />

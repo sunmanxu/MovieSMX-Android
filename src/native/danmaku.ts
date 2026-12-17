@@ -2,14 +2,14 @@
  * 弹幕：App 内置了 danmu-api（Node 24 运行时由 Capacitor 插件在后台线程拉起）。
  *
  * 两个默认地址，按顺序试：
- * 1) 本机内置服务 http://127.0.0.1:9321 —— 出门、离开家里 Wi-Fi 也能用
+ * 1) 本机内置服务 http://127.0.0.1:9421 —— 出门、离开家里 Wi-Fi 也能用
  * 2) 家里 PC 的局域网 9322（PC 上已把 9322 转到 9321 并放行防火墙）—— 内置起不来时兜底
  * 用户手填过地址就只用手填的那个。
  */
 
 import type { DanmakuHit, DanmakuItem, DanmakuResult } from '@shared/types'
 
-const LOCAL_BASE = 'http://127.0.0.1:9321/87654321'
+const LOCAL_BASE = 'http://127.0.0.1:9421/87654321'
 const LAN_BASE = 'http://192.168.31.144:9322'
 const BASE_KEY = 'smx.danmaku.base'
 const PICK_KEY = 'smx.danmaku.pick'

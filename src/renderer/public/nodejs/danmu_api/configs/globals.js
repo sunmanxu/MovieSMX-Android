@@ -150,9 +150,10 @@ export const Globals = {
         return `${cleanProxy}/${targetUrl}`;
     }
 
-    // 3. 正向代理 (仅本地环境回退到 5321 中转)
+    // 3. 正向代理 (仅本地环境回退到代理端口中转，融合版默认 5421，可由 DANMU_PROXY_PORT 覆盖)
     if (forwardProxy) {
-        return `http://127.0.0.1:5321/proxy?url=${encodeURIComponent(targetUrl)}`;
+        const proxyPort = this.env?.DANMU_PROXY_PORT || this.originalEnvVars?.DANMU_PROXY_PORT || 5421;
+        return `http://127.0.0.1:${proxyPort}/proxy?url=${encodeURIComponent(targetUrl)}`;
     }
 
     return targetUrl;

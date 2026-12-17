@@ -524,9 +524,9 @@ async function startServer() {
     console.error('[server] Globals init failed:', e);
   }
 
-  // 启动主业务服务器（默认 9321，可通过 DANMU_API_PORT 覆盖）
+  // 启动主业务服务器（融合版默认 9421，避免与手机版 9321 冲突，可通过 DANMU_API_PORT 覆盖）
   const configuredMainPort = Number.parseInt(process.env.DANMU_API_PORT ?? '', 10);
-  const mainPort = Number.isNaN(configuredMainPort) ? 9321 : configuredMainPort;
+  const mainPort = Number.isNaN(configuredMainPort) ? 9421 : configuredMainPort;
   mainServer = createServer();
   const mainBinding = await listenOnAllInterfaces(mainServer, mainPort, {
     serviceName: 'main server'
@@ -538,9 +538,11 @@ async function startServer() {
     });
   }
 
-  // 启动5321端口的代理服务
+  // 启动代理服务（融合版默认 5421，可通过 DANMU_PROXY_PORT 覆盖）
+  const configuredProxyPort = Number.parseInt(process.env.DANMU_PROXY_PORT ?? '', 10);
+  const proxyPort = Number.isNaN(configuredProxyPort) ? 5421 : configuredProxyPort;
   proxyServer = createProxyServer();
-  const proxyBinding = await listenOnAllInterfaces(proxyServer, 5321, {
+  const proxyBinding = await listenOnAllInterfaces(proxyServer, proxyPort, {
     serviceName: 'proxy server'
   });
   console.log(`Proxy server running on http://${formatHostForUrl(proxyBinding.address)}:${proxyBinding.port}`);

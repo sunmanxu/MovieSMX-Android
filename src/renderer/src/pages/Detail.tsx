@@ -778,7 +778,19 @@ export function Detail(): JSX.Element {
                 {shownComments.map((c, i) => (
                   <div className="comment-item" key={`${c.source || '豆瓣'}-${c.user}-${i}`}>
                     <div className="comment-avatar">
-                      {c.avatar ? <img src={c.avatar} alt={c.user} loading="lazy" referrerPolicy="no-referrer" /> : null}
+                      {c.avatar ? (
+                        <img
+                          src={c.avatar}
+                          alt={c.user}
+                          loading="lazy"
+                          decoding="async"
+                          referrerPolicy="no-referrer"
+                          onError={(e) => {
+                            // 猫眼/豆瓣等头像有防盗链，破图时藏掉 img，露出下面的昵称首字占位
+                            e.currentTarget.style.display = 'none'
+                          }}
+                        />
+                      ) : null}
                       <span>{c.user.slice(0, 1)}</span>
                     </div>
                     <div className="comment-body">

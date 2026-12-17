@@ -13,9 +13,9 @@ import type {
   VodDetail
 } from '@shared/types'
 import { CURATED, curatedRank } from '@shared/curated'
-import { detailSite, fetchText, listClasses, listSite, searchSite } from './cms'
+import { detailSite, fetchText, listClasses, listSite, searchSite, searchSiteFast } from './cms'
 import { loadLive } from './live'
-import { PRESET_LIVE, PRESET_SITES } from './preset'
+import { PRESET_CCTV, PRESET_LIVE, PRESET_SITES } from './preset'
 import { byRank, rankOf } from './siteRank'
 import { followsStore, getSettings, libStore, newId, subsStore } from './stores'
 
@@ -563,7 +563,10 @@ async function buildMix(
     .slice(0, Math.min(MIX_POOL.length, Math.max(cap * 2, 54)))
     .sort((a, b) => a.rank - b.rank)
 
-  const useSites = sites.slice(0, 3)
+  // 平板实测非凡资源搜索响应约 1s 且名作命中率高，但播放 CDN 可能 403，
+  // 所以只把它放在搜索第一位抢首屏；其余仍优先能直连播放的站。
+  const ffzy = sites.find((s) => s.api.includes('ffzyapi'))
+  const useSites = [...(ffzy ? [ffzy] : []), ...sites.filter((s) => s !== ffzy).slice(0, 4)]
   const out: Vod[] = []
   const taken = new Set<string>()
   let emitTimer = 0
@@ -573,11 +576,15 @@ async function buildMix(
     if (emitTimer) return
     emitTimer = window.setTimeout(() => {
       emitTimer = 0
-      onPartial(out.slice().sort((a, b) => curatedRank(a.name) - curatedRank(b.name)))
-    }, 80)
+      onPartial(out.slice().sort((a, b) => curatedRank(a.name) - curatedRank(b.name)).slice(0, cap))
+    }, 60)
   }
 
-  /** 一个片名在 3 个站并行搜，谁先返回匹配结果就用谁（单站超时 1.8s 不重试） */
+  /**
+   * 一个片名在 4 个站并行搜，谁先返回匹配结果就用谁。
+   * 单站只打 videolist 单接口（searchSiteFast），超时 4.5s 不重试：
+   * 4×10 并发约等于搜索页同时请求量，但 30 部名作能在一两批内到齐。
+   */
   const pick = (name: string): Promise<void> =>
     new Promise((resolve) => {
       if (out.length >= cap) return resolve()
@@ -588,7 +595,7 @@ async function buildMix(
         if (pending <= 0) resolve()
       }
       for (const site of useSites) {
-        searchSite(site, name, 1800, 0)
+        searchSiteFast(site, name, 4500)
           .then((list) => {
             if (settled) return
             const ok = list.filter((v) => v.pic && v.name && v.vodId)
@@ -597,7 +604,7 @@ async function buildMix(
             if (!got) return finish()
             settled = true
             const nk = nameKey(got.name)
-            if (!taken.has(nk)) {
+            if (out.length < cap && !taken.has(nk)) {
               taken.add(nk)
               out.push(got)
               emit()
@@ -612,7 +619,7 @@ async function buildMix(
 
   // 限制同时搜的片名数量，稳稳地 streaming：每搜到一个立刻吐给界面，不等整批
   let cursor = 0
-  const CONCURRENCY = 4
+  const CONCURRENCY = 14
   const worker = async (): Promise<void> => {
     while (out.length < cap) {
       const idx = cursor++
@@ -740,6 +747,21 @@ function bundleOf(all: Vod[]): VodBundle[] {
   })
 }
 
+/** 搜索相关性：只保留片名/别名/演员/导演里确实包含关键词的条目，防止个别站忽略 wd 返回整页新片 */
+function isSearchRelevant(v: Vod, keyword: string): boolean {
+  const tokens = keyword
+    .toLowerCase()
+    .split(/\s+/)
+    .map((t) => t.trim())
+    .filter(Boolean)
+  if (!tokens.length) return true
+  const hay = [v.name, v.sub, v.actor, v.director]
+    .filter(Boolean)
+    .join(' ')
+    .toLowerCase()
+  return tokens.every((t) => hay.includes(t))
+}
+
 export async function search(
   wd: string,
   onChunk?: (bundles: VodBundle[]) => void
@@ -751,7 +773,9 @@ export async function search(
   await Promise.all(
     sites.map(async (site) => {
       try {
-        const list = await searchSite(site, keyword)
+        const list = (await searchSite(site, keyword)).filter((v) =>
+          isSearchRelevant(v, keyword)
+        )
         if (list.length) {
           all.push(...list)
           onChunk?.(bundleOf(all))
@@ -1039,6 +1063,13 @@ export async function live(refresh = false): Promise<LiveGroup[]> {
       .filter((s) => s.enabled)
       .flatMap((s) => s.live)
     const groups: LiveGroup[] = []
+    // 内置央视 1~17 补充源放最前面：同名频道优先走这两年被验证可播的直链
+    if (PRESET_CCTV.length) {
+      groups.push({
+        name: '内置源·央视频道',
+        channels: PRESET_CCTV.map((c) => ({ ...c }))
+      })
+    }
     for (const src of sources) {
       try {
         const parsed = await loadLive(src.url)

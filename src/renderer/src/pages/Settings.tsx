@@ -11,6 +11,7 @@ import {
   useStore
 } from '@/store'
 import { copyToClipboard } from '@native/shell'
+import { setLayoutPreference, useLayout, type LayoutPreference } from '@/lib/layout'
 import qrcode from 'qrcode-generator'
 
 /* ------------------------------------------------------------- 其他端 */
@@ -238,6 +239,7 @@ export function Settings(): JSX.Element {
   const [notifyPerm, setNotifyPerm] = useState(true)
   const [followJob, setFollowJob] = useState(false)
   const [permBusy, setPermBusy] = useState(false)
+  const layout = useLayout()
 
   useEffect(() => {
     let alive = true
@@ -361,6 +363,48 @@ export function Settings(): JSX.Element {
           </p>
         </div>
       </div>
+
+      <section className="section">
+        <div className="section-head">
+          <h3 className="section-title">界面布局</h3>
+          <span className="section-more muted">自动按屏幕短边判断，切换后立即生效</span>
+        </div>
+        <div className="panel">
+          <div className="kv kv-layout-row">
+            <div className="kv-key">布局模式</div>
+            <div className="kv-value layout-choice">
+              <div className="seg seg-sm" role="radiogroup" aria-label="界面布局模式">
+                {(
+                  [
+                    { value: 'auto', label: '自动' },
+                    { value: 'phone', label: '手机模式' },
+                    { value: 'tablet', label: '平板模式' }
+                  ] as { value: LayoutPreference; label: string }[]
+                ).map((opt) => (
+                  <button
+                    key={opt.value}
+                    type="button"
+                    role="radio"
+                    aria-checked={layout.preference === opt.value}
+                    className={layout.preference === opt.value ? 'on' : ''}
+                    onClick={() => setLayoutPreference(opt.value)}
+                  >
+                    {opt.label}
+                  </button>
+                ))}
+              </div>
+            </div>
+          </div>
+          <div className="kv kv-layout-row">
+            <div className="kv-key">当前判断</div>
+            <div className="kv-value muted layout-hint">
+              {layout.preference === 'auto'
+                ? `视口 ${layout.width}×${layout.height}，自动进入${layout.detected === 'tablet' ? '平板布局' : '手机布局'}`
+                : `已手动指定为${layout.effective === 'tablet' ? '平板布局' : '手机布局'}（当前视口 ${layout.width}×${layout.height}）`}
+            </div>
+          </div>
+        </div>
+      </section>
 
       <section className="section">
         <div className="section-head">

@@ -164,6 +164,23 @@ export async function searchSite(
   })
 }
 
+/**
+ * 精选好片用的轻量搜索：只打 videolist 一个接口，避免 detail + videolist 双请求把并发翻倍。
+ * 超时放宽到 4.5s（平板网络首次请求会比桌面慢一截），不重试。
+ */
+export async function searchSiteFast(
+  site: { id: string; name: string; api: string },
+  wd: string,
+  timeout = 4500
+): Promise<Vod[]> {
+  const url = buildApiUrl(site.api, { ac: 'videolist', wd })
+  const text = await fetchText(url, undefined, timeout, 0)
+  const json = JSON.parse(text) as ApiPayload
+  return (json.list ?? [])
+    .map((r) => toVod(r, site.id, site.name))
+    .filter((v) => v.name && v.vodId)
+}
+
 /** 拉一个站点的最近更新 */
 export async function listSite(
   site: { id: string; name: string; api: string },

@@ -3,6 +3,7 @@ import Artplayer from 'artplayer'
 import Hls from 'hls.js'
 import type { LiveChannel, LiveGroup } from '@shared/types'
 import { Icon } from '@/components/Icon'
+import { makeNativeLoader } from '@/lib/hlsLoader'
 
 /** 「公开直播源·IPv4（txt）·央视频道」→「央视频道」，分组名前那串源名对本机没意义 */
 function groupLabel(name: string): string {
@@ -214,6 +215,9 @@ export function Live(): JSX.Element {
   const [activeCat, setActiveCat] = useState('')
   const [query, setQuery] = useState('')
   const [playing, setPlaying] = useState<PlayingState | null>(null)
+  const [liveStatus, setLiveStatus] = useState<'loading' | 'ok' | 'error'>('loading')
+  const [liveErr, setLiveErr] = useState('')
+  const [retrySeq, setRetrySeq] = useState(0)
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState('')
   const stageRef = useRef<HTMLDivElement>(null)
@@ -278,7 +282,31 @@ export function Live(): JSX.Element {
     if (!playing || !stageRef.current) return
     const stage = stageRef.current
     let art: Artplayer | null = null
-    const isHls = /\.m3u8(\?|$)/i.test(playing.ch.url)
+    let dead = false
+    let playTimer = 0
+    // 不少直播源是 /cctv1 这种无扩展名 HLS 地址，只有显式视频文件才走直链，其余都按 HLS 处理
+    const isHls = !/\.(mp4|flv|mkv|webm|mov)(\?|$)/i.test(playing.ch.url)
+
+    setLiveErr('')
+    setLiveStatus('loading')
+
+    const markOk = (): void => {
+      if (dead) return
+      window.clearTimeout(playTimer)
+      setLiveStatus('ok')
+      setLiveErr('')
+    }
+    const fail = (msg: string): void => {
+      if (dead) return
+      window.clearTimeout(playTimer)
+      setLiveErr(msg)
+      setLiveStatus('error')
+    }
+
+    playTimer = window.setTimeout(() => {
+      fail('直播源响应超时，可能已失效')
+    }, 20000)
+
     art = new Artplayer({
       container: stage,
       url: playing.ch.url,
@@ -291,10 +319,45 @@ export function Live(): JSX.Element {
                   video.src = url
                   return
                 }
-                const hls = new Hls({ maxBufferLength: 20, manifestLoadingMaxRetry: 3 })
-                hls.loadSource(url)
-                hls.attachMedia(video)
-                instance.on('destroy', () => hls.destroy())
+                try {
+                  const loader = makeNativeLoader()
+                  const hls = new Hls({
+                    // 平板端必须走原生 OkHttp 加载器绕过 CORS，否则一直黑屏 00:00
+                    loader,
+                    maxBufferLength: 20,
+                    manifestLoadingTimeOut: 10000,
+                    manifestLoadingMaxRetry: 2,
+                    fragLoadingTimeOut: 15000,
+                    fragLoadingMaxRetry: 3
+                  })
+                  hls.on(Hls.Events.MANIFEST_PARSED, () => {
+                    void video.play().catch(() => {
+                      /* 用户点台标已触发手势，失败时用户再点播放键即可 */
+                    })
+                  })
+                  hls.on(Hls.Events.ERROR, (_e, data) => {
+                    if (!data.fatal) return
+                    if (data.type === Hls.ErrorTypes.MEDIA_ERROR) {
+                      hls.recoverMediaError()
+                      return
+                    }
+                    fail(
+                      data.type === Hls.ErrorTypes.NETWORK_ERROR
+                        ? '直播源连接失败，可能已失效或当前网络无法访问'
+                        : '播放器初始化失败'
+                    )
+                    try {
+                      hls.destroy()
+                    } catch {
+                      /* ignore */
+                    }
+                  })
+                  hls.loadSource(url)
+                  hls.attachMedia(video)
+                  instance.on('destroy', () => hls.destroy())
+                } catch (err) {
+                  fail('播放器初始化失败：' + String((err as Error)?.message ?? err))
+                }
               }
             }
           }
@@ -308,14 +371,25 @@ export function Live(): JSX.Element {
       theme: '#3b82f6',
       lang: 'zh-CN'
     })
+
+    try {
+      const video = (art as unknown as { video?: HTMLVideoElement }).video
+      video?.addEventListener('playing', markOk)
+      video?.addEventListener('error', () => fail('直播源播放失败，可能已失效'))
+    } catch {
+      /* ignore */
+    }
+
     return () => {
+      dead = true
+      window.clearTimeout(playTimer)
       try {
         art?.destroy()
       } catch {
         /* ignore */
       }
     }
-  }, [playing])
+  }, [playing, retrySeq])
 
   const total = regions.domestic.total + regions.foreign.total
 
@@ -349,7 +423,38 @@ export function Live(): JSX.Element {
 
       {playing ? (
         <div className="live-player">
-          <div className="live-stage" ref={stageRef} />
+          <div className="live-stage-wrap">
+            <div className="live-stage" ref={stageRef} />
+            {liveStatus !== 'ok' ? (
+              <div
+                className={`live-overlay${liveStatus === 'error' ? ' is-error' : ''}`}
+                aria-live="polite"
+              >
+                {liveStatus === 'error' ? (
+                  <>
+                    <strong>这个频道暂时播不了</strong>
+                    <span>{liveErr || '直播源可能已失效'}</span>
+                    <div className="live-overlay-actions">
+                      <button
+                        type="button"
+                        className="btn btn-sm"
+                        onClick={() => setRetrySeq((n) => n + 1)}
+                      >
+                        重试
+                      </button>
+                      <button type="button" className="btn btn-sm" onClick={() => setPlaying(null)}>
+                        关闭播放器
+                      </button>
+                    </div>
+                  </>
+                ) : (
+                  <span className="live-overlay-loading">
+                    <span className="spin" /> 正在连接直播源…
+                  </span>
+                )}
+              </div>
+            ) : null}
+          </div>
           <div className="live-bar">
             <span className="live-dot" />
             <strong>{playing.ch.name}</strong>

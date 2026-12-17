@@ -1,0 +1,493 @@
+/*
+ * 平板模式覆盖层（在 app.css → phone.css 之后加载，仅在 <html data-layout="tablet"> 时生效）。
+ *
+ * 统一版把手机端的数据/功能主干和平板端的大屏形态合并进同一个 APK：
+ *   - 手机模式：完全走 phone.css 的抽屉导航、三列海报墙、底部操作条
+ *   - 平板模式：由这里把同一套 DOM 改成常驻 176px 侧栏、多列海报墙、宽屏详情页
+ *
+ * 判断逻辑在 lib/layout.ts，按 CSS 视口短边 + 手动覆盖得出 data-layout，
+ * 所以不依赖设备型号/DPI，旋转或分屏时也会自动切换。
+ */
+
+html[data-layout='tablet'] {
+  --tablet-side: 176px;
+  background: #121318;
+}
+
+html[data-layout='tablet'] body {
+  background: #121318;
+}
+
+/* ---------------------------------------------------------------- 外壳 */
+
+html[data-layout='tablet'] .app {
+  display: flex;
+  background:
+    radial-gradient(1000px 420px at 10% -10%, rgba(59, 130, 246, 0.09), transparent 62%),
+    var(--bg);
+}
+
+html[data-layout='tablet'] .drawer-scrim {
+  display: none !important;
+}
+
+html[data-layout='tablet'] .sidebar {
+  position: fixed;
+  top: 0;
+  bottom: 0;
+  left: 0;
+  width: calc(var(--tablet-side) + var(--inset-left));
+  padding: calc(12px + var(--inset-top)) 9px calc(12px + var(--inset-bottom))
+    calc(9px + var(--inset-left));
+  transform: none !important;
+  transition: none !important;
+  box-shadow: none;
+  z-index: 50;
+  background: linear-gradient(180deg, #121318, #0b0d10 62%);
+}
+
+html[data-layout='tablet'] .sidebar.is-open {
+  transform: none !important;
+}
+
+html[data-layout='tablet'] .app-main {
+  flex: 1;
+  min-width: 0;
+  margin-left: calc(var(--tablet-side) + var(--inset-left));
+  display: flex;
+  flex-direction: column;
+}
+
+html[data-layout='tablet'] .sidebar-brand {
+  padding: 2px 4px 14px;
+  gap: 9px;
+}
+
+html[data-layout='tablet'] .brand-name {
+  font-size: 15px;
+}
+
+html[data-layout='tablet'] .brand-sub {
+  font-size: 10.5px;
+}
+
+html[data-layout='tablet'] .sidebar-nav {
+  gap: 3px;
+}
+
+html[data-layout='tablet'] .nav-item {
+  height: 40px;
+  padding: 0 10px;
+  gap: 9px;
+  font-size: 13px;
+  border-radius: 9px;
+}
+
+html[data-layout='tablet'] .nav-item span:not(.nav-count) {
+  font-size: 13px;
+}
+
+html[data-layout='tablet'] .nav-item.active {
+  padding-left: 12px;
+}
+
+html[data-layout='tablet'] .menu-btn,
+html[data-layout='tablet'] .drawer-close {
+  display: none !important;
+}
+
+/* 顶栏：侧栏已让出空间，左侧回到 24px 呼吸位 */
+html[data-layout='tablet'] .topbar {
+  height: calc(54px + var(--inset-top));
+  flex: 0 0 calc(54px + var(--inset-top));
+  padding: var(--inset-top) calc(20px + var(--inset-right)) 0 22px;
+  gap: 12px;
+  border-bottom: 1px solid var(--line);
+  /* 竖屏状态栏区域和侧栏顶部、顶栏用同一块实色，不再出现独立色条 */
+  background: #121318;
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
+}
+
+html[data-layout='tablet'] .search-box {
+  width: min(420px, 38vw);
+  flex: 0 1 auto;
+}
+
+html[data-layout='tablet'] .search-box input {
+  height: 36px;
+  font-size: 13px;
+}
+
+html[data-layout='tablet'] .search-box input:focus,
+html[data-layout='tablet'] .search-box input:focus-visible {
+  outline: none;
+  border-color: rgba(255, 255, 255, 0.16);
+  background: rgba(255, 255, 255, 0.075);
+  box-shadow: none;
+}
+
+/* 平板屏宽足够，演员表用多列网格铺开，不再挤成单行横向滚动被裁掉一半 */
+html[data-layout='tablet'] .cast-row {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(84px, 1fr));
+  gap: 14px 10px;
+  overflow: visible;
+  padding-bottom: 0;
+}
+
+html[data-layout='tablet'] .cast-row::-webkit-scrollbar {
+  display: none;
+}
+
+html[data-layout='tablet'] .cast-item {
+  flex: none;
+  width: auto;
+}
+
+html[data-layout='tablet'] .cast-avatar {
+  margin: 0 auto;
+}
+
+/* 平板隐藏常驻的浅灰滚动条，触摸滚动本身不受影响 */
+html[data-layout='tablet'] ::-webkit-scrollbar {
+  width: 0 !important;
+  height: 0 !important;
+  display: none !important;
+}
+
+html[data-layout='tablet'] * {
+  scrollbar-width: none;
+}
+
+html[data-layout='tablet'] .upd-chip {
+  height: 34px;
+  font-size: 11.5px;
+}
+
+html[data-layout='tablet'] .app-content {
+  padding-bottom: calc(10px + var(--inset-bottom));
+  padding-left: var(--inset-left);
+  padding-right: var(--inset-right);
+}
+
+/* ---------------------------------------------------------------- 通用页面 */
+
+html[data-layout='tablet'] .page {
+  box-sizing: border-box;
+  width: 100%;
+  max-width: 1240px;
+  margin: 0 auto;
+  padding: 20px 24px 38px;
+}
+
+html[data-layout='tablet'] .page:has(> .cat-bar),
+html[data-layout='tablet'] .picks-page {
+  padding-top: 0;
+}
+
+html[data-layout='tablet'] .page-head {
+  margin-bottom: 18px;
+}
+
+html[data-layout='tablet'] .page-title {
+  font-size: 22px;
+}
+
+html[data-layout='tablet'] .page-sub {
+  font-size: 12.5px;
+}
+
+html[data-layout='tablet'] .cat-bar {
+  padding-top: 8px;
+  padding-bottom: 8px;
+  margin-bottom: 14px;
+}
+
+html[data-layout='tablet'] .cat-bar .chip {
+  height: 30px;
+  padding: 0 13px;
+  font-size: 13px;
+}
+
+html[data-layout='tablet'] .cat-tools .seg.seg-sm button {
+  height: 28px;
+  padding: 0 11px;
+  font-size: 12px;
+}
+
+html[data-layout='tablet'] .chip-extra .cat-shuffle {
+  height: 30px;
+  padding: 0 12px;
+  font-size: 12px;
+}
+
+/* 海报墙：按可用宽度自动排 4~8 列，不再固定三列 */
+html[data-layout='tablet'] .home-grid,
+html[data-layout='tablet'] .poster-grid,
+html[data-layout='tablet'] .continue-grid {
+  grid-template-columns: repeat(auto-fill, minmax(136px, 1fr));
+  gap: 20px 14px;
+}
+
+html[data-layout='tablet'] .result-name {
+  font-size: 13px;
+}
+
+html[data-layout='tablet'] .result-sub {
+  font-size: 11.5px;
+}
+
+html[data-layout='tablet'] .db-grid {
+  grid-template-columns: repeat(auto-fill, minmax(132px, 1fr));
+  gap: 20px 14px;
+}
+
+html[data-layout='tablet'] .episode-grid {
+  grid-template-columns: repeat(auto-fill, minmax(76px, 1fr));
+  gap: 9px;
+}
+
+html[data-layout='tablet'] .episode {
+  height: 38px;
+  font-size: 13px;
+}
+
+/* ---------------------------------------------------------------- 详情页 */
+
+html[data-layout='tablet'] .page.detail-page {
+  padding: calc(70px + var(--inset-top)) 0 calc(92px + var(--inset-bottom));
+}
+
+html[data-layout='tablet'] .detail-bg {
+  height: 420px;
+  opacity: 0.78;
+}
+
+html[data-layout='tablet'] .detail-page::before {
+  height: 420px;
+}
+
+html[data-layout='tablet'] .detail-hero {
+  box-sizing: border-box;
+  max-width: 1120px;
+  margin: 0 auto;
+  padding: 0 28px;
+  gap: 24px;
+  align-items: flex-start;
+}
+
+html[data-layout='tablet'] .poster-detail {
+  width: 150px;
+  flex: 0 0 150px;
+  border-radius: 12px;
+}
+
+html[data-layout='tablet'] .detail-title {
+  font-size: 30px;
+  line-height: 1.24;
+  -webkit-line-clamp: 3;
+}
+
+html[data-layout='tablet'] .detail-en {
+  margin-top: 5px;
+  font-size: 13px;
+}
+
+html[data-layout='tablet'] .detail-sub {
+  margin-top: 8px;
+  font-size: 13px;
+  -webkit-line-clamp: 3;
+}
+
+html[data-layout='tablet'] .detail-remarks {
+  font-size: 11.5px;
+  padding: 2px 7px;
+}
+
+html[data-layout='tablet'] .rating-bar {
+  margin-top: 12px;
+  gap: 9px;
+}
+
+html[data-layout='tablet'] .rt-item {
+  padding: 7px 12px;
+}
+
+html[data-layout='tablet'] .rt-score {
+  font-size: 20px;
+}
+
+html[data-layout='tablet'] .detail-body {
+  box-sizing: border-box;
+  max-width: 1120px;
+  margin: 0 auto;
+  padding: 20px 28px 0;
+}
+
+html[data-layout='tablet'] .detail-crew,
+html[data-layout='tablet'] .detail-desc {
+  font-size: 13.5px;
+  line-height: 1.72;
+}
+
+html[data-layout='tablet'] .detail-page > .section {
+  box-sizing: border-box;
+  max-width: 1120px;
+  margin: 26px auto 0;
+  padding: 0 28px;
+}
+
+html[data-layout='tablet'] .detail-page > .back-link {
+  top: calc(14px + var(--inset-top));
+  left: calc(var(--tablet-side) + 20px + var(--inset-left));
+  width: 38px;
+  height: 38px;
+  z-index: 40;
+}
+
+html[data-layout='tablet'] .detail-page > .detail-bar {
+  left: calc(var(--tablet-side) + var(--inset-left));
+  right: var(--inset-right);
+  justify-content: center;
+  gap: 10px;
+  padding: 10px 28px calc(10px + var(--inset-bottom));
+}
+
+html[data-layout='tablet'] .detail-play {
+  flex: 0 1 360px;
+  height: 42px;
+  font-size: 14.5px;
+}
+
+html[data-layout='tablet'] .detail-ico {
+  width: 64px;
+  height: 42px;
+  font-size: 11px;
+}
+
+/* 演员表 / 短评 / 演员作品弹层：宽屏多列 */
+html[data-layout='tablet'] .actor-works {
+  grid-template-columns: repeat(auto-fill, minmax(106px, 1fr));
+}
+
+html[data-layout='tablet'] .actor-modal {
+  width: min(860px, 86vw);
+  max-height: 86dvh;
+}
+
+html[data-layout='tablet'] .comment-list {
+  grid-template-columns: repeat(auto-fill, minmax(300px, 1fr));
+}
+
+/* ---------------------------------------------------------------- 追剧 / 设置 / 直播 */
+
+html[data-layout='tablet'] .follow-list {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(330px, 1fr));
+  gap: 12px;
+}
+
+html[data-layout='tablet'] .sub-item {
+  flex-wrap: nowrap;
+  align-items: center;
+}
+
+html[data-layout='tablet'] .sub-actions {
+  flex: 0 0 auto;
+  justify-content: flex-end;
+}
+
+html[data-layout='tablet'] .section-head {
+  flex-wrap: nowrap;
+}
+
+html[data-layout='tablet'] .section-more {
+  flex: 0 1 auto;
+}
+
+html[data-layout='tablet'] .kv-layout-row {
+  gap: 12px;
+}
+
+html[data-layout='tablet'] .layout-choice {
+  display: flex;
+  justify-content: flex-end;
+}
+
+html[data-layout='tablet'] .layout-choice .seg {
+  flex-wrap: nowrap;
+}
+
+html[data-layout='tablet'] .live-grid {
+  grid-template-columns: repeat(auto-fill, minmax(104px, 1fr));
+  gap: 12px;
+}
+
+html[data-layout='tablet'] .live-region-tabs {
+  max-width: 480px;
+}
+
+html[data-layout='tablet'] .live-cat-scroll {
+  margin-left: 0;
+  margin-right: 0;
+  padding-left: 0;
+  padding-right: 0;
+  flex-wrap: wrap;
+  overflow: visible;
+}
+
+/* 平板竖屏也保留上一集按钮（手机竖屏才收起） */
+html[data-layout='tablet'] .art-video-player .art-controls .art-control-mxPrev {
+  display: flex !important;
+}
+/* 手机竖屏手动切到平板模式时：压缩侧栏并让设置控件换行，避免布局切换按钮被裁掉 */
+@media (max-width: 520px) {
+  html[data-layout='tablet'] {
+    --tablet-side: 112px;
+  }
+  html[data-layout='tablet'] .sidebar {
+    padding-left: 6px;
+    padding-right: 4px;
+  }
+  html[data-layout='tablet'] .brand-name {
+    font-size: 12px;
+  }
+  html[data-layout='tablet'] .brand-sub {
+    display: none;
+  }
+  html[data-layout='tablet'] .nav-item {
+    height: 36px;
+    padding: 0 6px;
+    gap: 5px;
+    font-size: 11.5px;
+  }
+  html[data-layout='tablet'] .nav-item span:not(.nav-count) {
+    font-size: 11.5px;
+  }
+  html[data-layout='tablet'] .page {
+    padding: 16px 10px 32px;
+  }
+  html[data-layout='tablet'] .page-title {
+    font-size: 22px;
+  }
+  html[data-layout='tablet'] .kv {
+    flex-direction: column;
+    align-items: stretch;
+    gap: 8px;
+  }
+  html[data-layout='tablet'] .layout-choice {
+    justify-content: flex-start;
+    flex-wrap: wrap;
+  }
+  html[data-layout='tablet'] .layout-choice .seg {
+    flex-wrap: wrap;
+    width: 100%;
+  }
+  html[data-layout='tablet'] .layout-choice .seg button {
+    flex: 1 1 30%;
+    min-width: 0;
+    padding: 0 4px;
+    font-size: 12px;
+  }
+}

@@ -39,8 +39,12 @@ export function TopBar({ onMenu }: { onMenu: () => void }): JSX.Element {
   useEffect(() => {
     if (location.pathname === '/search') {
       setWd(new URLSearchParams(location.search).get('wd') ?? '')
+    } else {
+      // 离开搜索页就清空关键词并收起输入焦点，避免回到首页还残留旧词和蓝色焦点框
+      setWd('')
+      inputRef.current?.blur()
     }
-  }, [location])
+  }, [location.pathname, location.search])
 
   // / 直接进搜索框
   useEffect(() => {
@@ -59,6 +63,7 @@ export function TopBar({ onMenu }: { onMenu: () => void }): JSX.Element {
   function submit(): void {
     const q = wd.trim()
     if (!q) return
+    inputRef.current?.blur()
     navigate(`/search?wd=${encodeURIComponent(q)}`)
   }
 

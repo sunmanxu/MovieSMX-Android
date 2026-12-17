@@ -318,6 +318,15 @@ a {
   background: rgba(255, 255, 255, 0.05);
 }
 
+/* 顶栏搜索不做蓝色焦点描边，只轻微提亮底和边线 */
+.search-box input:focus,
+.search-box input:focus-visible {
+  outline: none;
+  border-color: rgba(255, 255, 255, 0.16);
+  background: rgba(255, 255, 255, 0.075);
+  box-shadow: none;
+}
+
 .search-icon {
   position: absolute;
   left: 13px;
@@ -1961,10 +1970,62 @@ a.section-more:hover {
   background: #000;
 }
 
+.live-stage-wrap {
+  position: relative;
+  background: #000;
+}
+
 .live-stage {
   width: 100%;
   aspect-ratio: 16 / 9;
   max-height: 56vh;
+}
+
+.live-overlay {
+  position: absolute;
+  inset: 0;
+  z-index: 10;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  padding: 16px;
+  text-align: center;
+  color: #f1f4f8;
+  background: rgba(7, 9, 13, 0.28);
+  pointer-events: none;
+  font-size: 13px;
+}
+
+.live-overlay.is-error {
+  background: rgba(7, 9, 13, 0.88);
+  pointer-events: auto;
+}
+
+.live-overlay strong {
+  font-size: 15px;
+}
+
+.live-overlay span {
+  color: var(--text-3);
+  max-width: 420px;
+  line-height: 1.55;
+}
+
+.live-overlay-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-top: 4px;
+}
+
+.live-overlay-loading {
+  display: inline-flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 8px;
+  color: #dfe5ee !important;
 }
 
 .live-bar {

@@ -33,3 +33,21 @@ export const PRESET_SITES: PresetSite[] = [
 export const PRESET_LIVE: { name: string; url: string }[] = [
   { name: '公开直播源·IPv4', url: 'https://live.zbds.top/tv/iptv4.txt' }
 ]
+
+/**
+ * 内置央视补充源：上游 txt 清单里只有 CCTV3/8/13/17，缺 CCTV1/2/5/6/7/9~12/14~16。
+ * 这里把实测可播的 CCTV1~17 直链固定在包里，断网/上游缺频道时央视分组仍然完整。
+ * 放在上游分组前面合并，同名频道优先使用这里的可用线路。
+ */
+export const PRESET_CCTV: { name: string; url: string }[] = [
+  // 实测平板端切片 0.2-0.9s 可下完的央视频道直链；channel 23 = CCTV5+
+  ...[
+    ['CCTV1', 1], ['CCTV2', 2], ['CCTV3', 3], ['CCTV4', 4], ['CCTV5', 5],
+    ['CCTV6', 6], ['CCTV7', 7], ['CCTV8', 8], ['CCTV9', 9], ['CCTV10', 10],
+    ['CCTV11', 11], ['CCTV12', 12], ['CCTV13', 13], ['CCTV14', 14], ['CCTV15', 15],
+    ['CCTV16', 16], ['CCTV17', 17], ['CCTV5+', 23]
+  ].map(([name, ch]) => ({
+    name: name as string,
+    url: `http://114.241.110.52:85/tsfile/live/${ch}/${1000 + (ch as number)}_1.m3u8?key=txiptv`
+  }))
+]
