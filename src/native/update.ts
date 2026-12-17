@@ -1,4 +1,5 @@
-import type { UpdateInfo } from '@shared/types'
+import type { ReleaseItem, UpdateInfo } from '@shared/types'
+import { httpJson } from './http'
 
 /**
  * 从 GitHub 查最新版本（公开仓库，匿名 API 即可，60 次/小时够用）。
@@ -62,6 +63,33 @@ interface GhRelease {
 }
 interface GhTag {
   name?: string
+}
+
+/** 全部历史版本（维护诊断页用） */
+export async function listReleases(): Promise<ReleaseItem[]> {
+  try {
+    const list = await httpJson<any[]>(`${API}/releases?per_page=30`, {
+      timeout: 12000,
+      headers: { Accept: 'application/vnd.github+json' }
+    })
+    if (!Array.isArray(list)) return []
+    return list.map((r) => {
+      const assets: any[] = Array.isArray(r.assets) ? r.assets : []
+      const apk = assets.find((a) => /\.apk$/i.test(String(a.name ?? '')))
+      return {
+        tag: String(r.tag_name ?? ''),
+        name: String(r.name ?? r.tag_name ?? ''),
+        publishedAt: String(r.published_at ?? ''),
+        notes: String(r.body ?? ''),
+        url: String(r.html_url ?? ''),
+        apkName: apk?.name,
+        apkUrl: apk?.browser_download_url,
+        size: Number(apk?.size ?? 0) || undefined
+      }
+    })
+  } catch {
+    return []
+  }
 }
 
 export async function checkUpdate(current: string): Promise<UpdateInfo> {

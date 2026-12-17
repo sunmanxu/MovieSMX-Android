@@ -1,0 +1,341 @@
+import { useCallback, useEffect, useMemo, useState } from 'react'
+import type { NasEntry } from '@shared/types'
+import { Icon } from '@/components/Icon'
+import { fmtBytes } from '@/lib/format'
+import { toast } from '@/store'
+import { setDirectPayload } from './DirectPlayer'
+
+type NasType = 'jellyfin' | 'emby' | 'plex' | 'webdav'
+
+const TYPES: { id: NasType; label: string; hint: string }[] = [
+  { id: 'jellyfin', label: 'Jellyfin', hint: '服务器地址如 http://192.168.1.10:8096' },
+  { id: 'emby', label: 'Emby', hint: '服务器地址如 http://192.168.1.10:8096' },
+  { id: 'plex', label: 'Plex', hint: '服务器地址如 http://192.168.1.10:32400' },
+  { id: 'webdav', label: 'WebDAV', hint: '如 http://192.168.1.10:5005（群晖/飞牛/坚果云）' }
+]
+
+interface Cfg {
+  type: NasType
+  url: string
+  username: string
+  password: string
+  token: string
+}
+
+export function Nas(): JSX.Element {
+  const [cfg, setCfg] = useState<Cfg>({ type: 'jellyfin', url: '', username: '', password: '', token: '' })
+  const [loaded, setLoaded] = useState(false)
+  const [showCfg, setShowCfg] = useState(false)
+  const [testing, setTesting] = useState(false)
+  const [testMsg, setTestMsg] = useState('')
+  const [testOk, setTestOk] = useState(false)
+  const [stack, setStack] = useState<{ path: string; name: string }[]>([{ path: '', name: '根目录' }])
+  const [items, setItems] = useState<NasEntry[]>([])
+  const [loading, setLoading] = useState(false)
+  const [error, setError] = useState('')
+  const [connected, setConnected] = useState(false)
+
+  useEffect(() => {
+    void (async () => {
+      try {
+        const c = await window.api.nas.config()
+        setCfg({ type: c.type, url: c.url, username: c.username, password: c.password, token: c.token })
+        if (!c.url) setShowCfg(true)
+      } catch {
+        /* ignore */
+      }
+      setLoaded(true)
+    })()
+  }, [])
+
+  const cur = stack[stack.length - 1]!
+
+  const browse = useCallback(async (path: string, c?: Cfg): Promise<void> => {
+    const useCfg = c || cfg
+    setLoading(true)
+    setError('')
+    try {
+      const list = await window.api.nas.list(path, useCfg)
+      setItems(list)
+      setConnected(true)
+    } catch (e) {
+      const msg = (e as Error)?.message || '读取 NAS 失败'
+      setError(msg)
+      setItems([])
+      setConnected(false)
+    } finally {
+      setLoading(false)
+    }
+  }, [cfg])
+
+  useEffect(() => {
+    if (loaded && cfg.url && !connected && !loading && !error) {
+      void browse('', cfg)
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [loaded])
+
+  const isHttpUrl = (v: string): boolean => /^https?:\/\//i.test(v.trim())
+
+  const save = async (): Promise<Cfg> => {
+    const next = { ...cfg, url: cfg.url.trim().replace(/\/+$/, '') }
+    const saved = await window.api.nas.setConfig(next)
+    setCfg({ type: saved.type, url: saved.url, username: saved.username, password: saved.password, token: saved.token })
+    return saved as Cfg
+  }
+
+  const onTest = async (): Promise<void> => {
+    if (!cfg.url.trim()) {
+      toast('先填写服务器地址')
+      return
+    }
+    if (!isHttpUrl(cfg.url)) {
+      toast('地址需要以 http:// 或 https:// 开头')
+      return
+    }
+    setTesting(true)
+    setTestMsg('')
+    try {
+      const saved = await save()
+      const r = await window.api.nas.test(saved)
+      setTestOk(r.ok)
+      setTestMsg(r.message)
+      if (r.ok) {
+        setConnected(false)
+        setStack([{ path: '', name: '根目录' }])
+        void browse('', saved)
+      }
+    } catch (e) {
+      setTestOk(false)
+      setTestMsg((e as Error)?.message || '连接失败')
+    } finally {
+      setTesting(false)
+    }
+  }
+
+  const openDir = (e: NasEntry): void => {
+    const nextStack = [...stack, { path: e.path, name: e.name }]
+    setStack(nextStack)
+    void browse(e.path)
+  }
+
+  const jump = (i: number): void => {
+    const next = stack.slice(0, i + 1)
+    setStack(next)
+    void browse(next[next.length - 1]!.path)
+  }
+
+  const webdavHeaders = useMemo((): Record<string, string> | undefined => {
+    if (cfg.type !== 'webdav' || (!cfg.username && !cfg.password)) return undefined
+    try {
+      const raw = `${cfg.username}:${cfg.password}`
+      const bytes = new TextEncoder().encode(raw)
+      let bin = ''
+      for (let i = 0; i < bytes.length; i++) bin += String.fromCharCode(bytes[i]!)
+      return { Authorization: `Basic ${btoa(bin)}` }
+    } catch {
+      return undefined
+    }
+  }, [cfg.type, cfg.username, cfg.password])
+
+  const play = (e: NasEntry): void => {
+    if (!e.playUrl) return
+    let url = e.playUrl
+    const headers = webdavHeaders ? { ...webdavHeaders } : undefined
+    if (cfg.type === 'webdav' && headers) {
+      try {
+        const u = new URL(url)
+        u.username = ''
+        u.password = ''
+        url = u.toString()
+      } catch {
+        /* ignore */
+      }
+    }
+    setDirectPayload({
+      url,
+      title: e.name,
+      subtitle: cur.name,
+      headers,
+      local: false,
+      hls: /\.m3u8(\?|$)/i.test(url),
+      preferNative: true
+    })
+  }
+
+  const playable = (e: NasEntry): boolean => Boolean(e.playUrl)
+
+  return (
+    <div className="page nas-page">
+      <div className="page-head">
+        <div>
+          <h1>NAS 片库</h1>
+          <div className="page-sub">连接家里的 Jellyfin / Emby / Plex / WebDAV，直接浏览和在线播放，不占手机空间</div>
+        </div>
+        <button type="button" className="btn" onClick={() => setShowCfg((v) => !v)}>
+          <Icon name="settings" size={15} /> {showCfg ? '收起设置' : '连接设置'}
+        </button>
+      </div>
+
+      {showCfg ? (
+        <div className="panel nas-cfg">
+          <div className="seg seg-inline nas-types">
+            {TYPES.map((t) => (
+              <button
+                key={t.id}
+                type="button"
+                className={cfg.type === t.id ? 'on' : ''}
+                onClick={() => {
+                  setCfg((c) => ({ ...c, type: t.id }))
+                  setTestMsg('')
+                  setConnected(false)
+                }}
+              >
+                {t.label}
+              </button>
+            ))}
+          </div>
+          <div className="nas-cfg-grid">
+            <label>
+              <span>服务器地址</span>
+              <input
+                className="input"
+                value={cfg.url}
+                inputMode="url"
+                autoCapitalize="off"
+                autoCorrect="off"
+                placeholder={TYPES.find((t) => t.id === cfg.type)?.hint}
+                onChange={(e) => setCfg((c) => ({ ...c, url: e.target.value }))}
+              />
+            </label>
+            {cfg.type === 'plex' ? (
+              <label>
+                <span>Plex Token</span>
+                <input
+                  className="input"
+                  type="password"
+                  value={cfg.token}
+                  autoComplete="off"
+                  placeholder="X-Plex-Token"
+                  onChange={(e) => setCfg((c) => ({ ...c, token: e.target.value }))}
+                />
+              </label>
+            ) : (
+              <>
+                <label>
+                  <span>{cfg.type === 'webdav' ? '用户名（可选）' : '用户名'}</span>
+                  <input
+                    className="input"
+                    value={cfg.username}
+                    autoCapitalize="off"
+                    autoCorrect="off"
+                    autoComplete="off"
+                    onChange={(e) => setCfg((c) => ({ ...c, username: e.target.value }))}
+                  />
+                </label>
+                <label>
+                  <span>{cfg.type === 'webdav' ? '密码（可选）' : '密码'}</span>
+                  <input
+                    className="input"
+                    type="password"
+                    value={cfg.password}
+                    autoComplete="off"
+                    onChange={(e) => setCfg((c) => ({ ...c, password: e.target.value }))}
+                  />
+                </label>
+                {cfg.type !== 'webdav' ? (
+                  <label>
+                    <span>API Key（可选，填了可跳过账号密码）</span>
+                    <input
+                      className="input"
+                      type="password"
+                      value={cfg.token}
+                      autoComplete="off"
+                      onChange={(e) => setCfg((c) => ({ ...c, token: e.target.value }))}
+                    />
+                  </label>
+                ) : null}
+              </>
+            )}
+          </div>
+          <div className="nas-cfg-foot">
+            <button type="button" className="btn" disabled={testing} onClick={() => void save().then(() => toast('设置已保存'))}>
+              保存
+            </button>
+            <button type="button" className="btn btn-primary" disabled={testing} onClick={() => void onTest()}>
+              {testing ? <span className="spin" /> : null} 测试连接并浏览
+            </button>
+            {testMsg ? <span className={`nas-test ${testOk ? 'ok' : 'bad'}`}>{testMsg}</span> : null}
+          </div>
+        </div>
+      ) : null}
+
+      <div className="nas-bar panel">
+        <div className="nas-crumbs">
+          {stack.map((s, i) => (
+            <span key={`${s.path}-${i}`} className="nas-crumb-wrap">
+              {i > 0 ? <Icon name="chevron-right" size={14} /> : <Icon name="folder" size={15} />}
+              <button type="button" className={`nas-crumb${i === stack.length - 1 ? ' on' : ''}`} onClick={() => jump(i)}>
+                {s.name}
+              </button>
+            </span>
+          ))}
+        </div>
+        <button type="button" className="btn btn-sm" disabled={loading} onClick={() => void browse(cur.path)}>
+          <Icon name="refresh" size={14} /> 刷新
+        </button>
+      </div>
+
+      {loading ? (
+        <div className="state-line">
+          <span className="spin" /> 正在读取 {cur.name}…
+        </div>
+      ) : error ? (
+        <div className="empty-panel">
+          <Icon name="alert" size={32} />
+          <div className="empty-title">连不上 NAS</div>
+          <div className="empty-sub">{error}</div>
+          <div className="nas-err-actions">
+            <button type="button" className="btn btn-primary" onClick={() => void browse(cur.path)}>
+              重试
+            </button>
+            <button type="button" className="btn" onClick={() => setShowCfg(true)}>
+              检查连接设置
+            </button>
+          </div>
+        </div>
+      ) : items.length === 0 ? (
+        <div className="empty-panel">
+          <Icon name="folder" size={32} />
+          <div className="empty-title">这个目录是空的</div>
+          <div className="empty-sub">{cfg.url ? '换个目录看看，或者检查 NAS 上是否有这个媒体库' : '点右上角「连接设置」填写 NAS 地址'}</div>
+        </div>
+      ) : (
+        <div className="nas-list">
+          {items.map((e, i) => (
+            <button
+              key={`${e.path}-${i}`}
+              type="button"
+              className={`nas-row${e.isDir ? ' is-dir' : ''}${playable(e) ? ' is-playable' : ''}`}
+              disabled={!e.isDir && !playable(e)}
+              onClick={() => (e.isDir ? openDir(e) : play(e))}
+            >
+              <span className="nas-ico">
+                <Icon name={e.isDir ? 'folder' : playable(e) ? 'play-circle' : 'file'} size={18} />
+              </span>
+              <span className="nas-name">
+                {e.name}
+                {e.isDir && !playable(e) && !(cfg.type === 'plex' && e.path.startsWith('item:')) ? '' : ''}
+              </span>
+              <span className="nas-sub">
+                {e.isDir ? '文件夹' : e.size ? fmtBytes(e.size) : playable(e) ? '可播放' : '不支持的文件'}
+              </span>
+              {e.isDir || playable(e) ? <Icon name="chevron-right" size={16} /> : null}
+            </button>
+          ))}
+        </div>
+      )}
+      {connected && !loading ? <div className="nas-foot muted">已连接：{cfg.type.toUpperCase()} · {cfg.url}</div> : null}
+    </div>
+  )
+}

@@ -31,7 +31,7 @@ type LoaderCallbacksLike = {
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const BaseLoader = (Hls.DefaultConfig?.loader ?? class {}) as unknown as new (...args: any[]) => any
 
-function createLoader(referer?: string): unknown {
+function createLoader(referer?: string, extraHeaders?: Record<string, string>): unknown {
   return class NativeHttpLoader extends BaseLoader {
     load(context: LoaderContextLike, config: unknown, callbacks: LoaderCallbacksLike): void {
       const headers: Record<string, string> = {}
@@ -39,6 +39,9 @@ function createLoader(referer?: string): unknown {
         for (const [k, v] of Object.entries(context.headers)) headers[k] = String(v)
       }
       if (referer) headers.Referer = referer
+      if (extraHeaders) {
+        for (const [k, v] of Object.entries(extraHeaders)) headers[k] = v
+      }
       const timeout = (config as { timeout?: number })?.timeout ?? 30000
 
       httpBuffer(context.url, { headers, timeout })
@@ -77,7 +80,10 @@ function createLoader(referer?: string): unknown {
 }
 
 /** 只有在安卓 App 里才替换；桌面/浏览器返回 undefined，用 hls.js 默认加载器 */
-export function makeNativeLoader(referer?: string): typeof Hls.DefaultConfig.loader | undefined {
+export function makeNativeLoader(
+  referer?: string,
+  extraHeaders?: Record<string, string>
+): typeof Hls.DefaultConfig.loader | undefined {
   if (!isNative) return undefined
-  return createLoader(referer) as unknown as typeof Hls.DefaultConfig.loader
+  return createLoader(referer, extraHeaders) as unknown as typeof Hls.DefaultConfig.loader
 }

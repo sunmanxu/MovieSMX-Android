@@ -18,6 +18,7 @@ import { loadLive } from './live'
 import { PRESET_CCTV, PRESET_LIVE, PRESET_SITES } from './preset'
 import { byRank, rankOf } from './siteRank'
 import { followsStore, getSettings, libStore, newId, subsStore } from './stores'
+import { addPrivateFavorite, filterHiddenSubs, isPrivateModeActive, recordPrivateHistory } from './privacy'
 
 /* -------------------------------------------------------------- 订阅管理 */
 
@@ -47,7 +48,7 @@ function toSites(raw: TvBoxSite[] | undefined, stamp: number): Site[] {
 }
 
 export function listSubs(): Subscription[] {
-  return subsStore.get()
+  return filterHiddenSubs(subsStore.get())
 }
 
 export async function addSub(url: string, name?: string): Promise<Subscription> {
@@ -121,8 +122,7 @@ export async function syncAll(): Promise<Subscription[]> {
 }
 
 export function activeSites(): Site[] {
-  const list = subsStore
-    .get()
+  const list = filterHiddenSubs(subsStore.get())
     .filter((s) => s.enabled)
     .flatMap((s) => s.sites)
     .filter((s) => s.enabled)
@@ -1004,6 +1004,11 @@ export function recordHistory(item: HistoryItem): HistoryItem[] {
       })
     )
   }
+  // 私密观看模式：进度只写隐私空间，不进普通历史 / 继续观看
+  if (isPrivateModeActive()) {
+    recordPrivateHistory({ ...item, updatedAt: Date.now() })
+    return libStore.get().history
+  }
   return libStore.update((lib) => {
     const rest = lib.history.filter(
       (h) =>
@@ -1034,6 +1039,11 @@ export function favorites(): FavoriteItem[] {
 }
 
 export function addFavorite(item: FavoriteItem): FavoriteItem[] {
+  // 隐私观看模式：收藏只进隐私空间，不污染普通收藏列表
+  if (isPrivateModeActive()) {
+    addPrivateFavorite(item)
+    return favorites()
+  }
   libStore.update((lib) => ({
     ...lib,
     favorites: [

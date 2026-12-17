@@ -1,8 +1,17 @@
 import type {
   ActorInfo,
+  AiChatMessage,
   AppInfo,
   AppSettings,
+  BackupPayload,
   Credit,
+  DanmakuHit,
+  DownloadTask,
+  LocalVideoItem,
+  NasEntry,
+  PrivacyStatus,
+  ReleaseItem,
+  SiteHealth,
   DanmakuHit,
   DanmakuResult,
   DoubanComment,
@@ -41,6 +50,7 @@ declare global {
       doubanInterests: (status: 'done' | 'wish', force?: boolean) => Promise<DoubanInterestPage>
       subs: {
         list: () => Promise<Subscription[]>
+        all: () => Promise<Subscription[]>
         add: (url: string, name?: string) => Promise<Subscription>
         remove: (id: string) => Promise<Subscription[]>
         toggle: (id: string, enabled: boolean) => Promise<Subscription[]>
@@ -88,6 +98,9 @@ declare global {
       /** 平板端：弹幕服务地址（PC 的局域网 9322） */
       danmakuBase: () => string
       danmakuSetBase: (v: string) => void
+      danmakuBases: () => string[]
+      danmakuSetBases: (list: string[]) => void
+      danmakuProbe: (v: string) => Promise<{ ok: boolean; ms: number; error?: string }>
       resolve: (
         url: string,
         referer?: string
@@ -101,6 +114,8 @@ declare global {
         onRating: (fn: (hint: RatingHint) => void) => () => void
         credits: (subjectId: string, name: string, year: string) => Promise<{ directors: Credit[]; actors: Credit[] }>
         actor: (actorId: string) => Promise<ActorInfo | null>
+        backdrop: (name: string, year: string) => Promise<{ url: string; overview?: string } | null>
+        enrichAvatar: (name: string, current?: string) => Promise<string>
       }
       library: {
         history: () => Promise<HistoryGroup[]>
@@ -140,6 +155,173 @@ declare global {
         download: (info: UpdateInfo) => Promise<{ ok: boolean; path?: string; error?: string }>
         install: (file: string) => Promise<{ ok: boolean; error?: string }>
         onProgress: (fn: (p: UpdateProgress) => void) => () => void
+      }
+      downloads: {
+        list: () => Promise<DownloadTask[]>
+        enqueue: (input: {
+          siteId: string
+          siteName: string
+          vodId: string
+          name: string
+          pic: string
+          lineIndex: number
+          epIndexes: number[]
+          epNames?: string[]
+        }) => Promise<{ ok: boolean; added: number; error?: string }>
+        retry: (id: string) => Promise<void>
+        pause: (id: string) => Promise<void>
+        remove: (id: string) => Promise<DownloadTask[]>
+        clearDone: () => Promise<DownloadTask[]>
+        playableUrl: (task: DownloadTask) => string
+      }
+      localVideos: {
+        list: () => Promise<LocalVideoItem[]>
+        pick: () => Promise<{ ok: boolean; items?: LocalVideoItem[]; error?: string }>
+        remove: (id: string) => Promise<LocalVideoItem[]>
+        rename: (id: string, name: string) => Promise<LocalVideoItem[]>
+        saveProgress: (id: string, position: number, duration: number) => void
+        playableUrl: (uri: string) => string
+      }
+      sync: {
+        config: () => Promise<{
+          folderUri: string
+          folderName: string
+          auto: boolean
+          interval: number
+          lastAt: number
+          lastResult: string
+        }>
+        pickFolder: () => Promise<{
+          ok: boolean
+          error?: string
+          cfg?: {
+            folderUri: string
+            folderName: string
+            auto: boolean
+            interval: number
+            lastAt: number
+            lastResult: string
+          }
+        }>
+        set: (patch: { auto?: boolean; interval?: number; folderUri?: string; folderName?: string }) => Promise<{
+          folderUri: string
+          folderName: string
+          auto: boolean
+          interval: number
+          lastAt: number
+          lastResult: string
+        }>
+        now: () => Promise<{ ok: boolean; message: string; at?: number }>
+      }
+      backup: {
+        export: () => Promise<{ ok: boolean; name?: string; error?: string }>
+        import: () => Promise<{ ok: boolean; message: string }>
+      }
+      privacy: {
+        status: () => Promise<PrivacyStatus>
+        setup: (pin: string) => Promise<{ ok: boolean; error?: string }>
+        unlock: (pin: string) => Promise<{ ok: boolean; error?: string }>
+        lock: () => Promise<void>
+        changePin: (oldPin: string, newPin: string) => Promise<{ ok: boolean; error?: string }>
+        reset: (pin: string) => Promise<{ ok: boolean; error?: string }>
+        setPrivateMode: (on: boolean) => Promise<{ ok: boolean; privateMode: boolean; error?: string }>
+        favorites: () => Promise<FavoriteItem[]>
+        addFavorite: (item: FavoriteItem) => Promise<{ ok: boolean; count: number }>
+        removeFavorite: (siteId: string, vodId: string) => Promise<FavoriteItem[]>
+        history: () => Promise<HistoryItem[]>
+        removeHistory: (siteId: string, vodId: string) => Promise<HistoryItem[]>
+        clearHistory: () => Promise<void>
+        hiddenSubs: () => Promise<string[]>
+        setSubHidden: (id: string, hidden: boolean) => Promise<{ ok: boolean; error?: string }>
+      }
+      ai: {
+        chat: (messages: { role: 'system' | 'user' | 'assistant'; content: string }[]) => Promise<{
+          ok: boolean
+          content?: string
+          error?: string
+        }>
+        resolvePicks: (content: string) => Promise<AiChatMessage['picks']>
+        systemPrompt: () => string
+      }
+      nas: {
+        config: () => Promise<{
+          type: 'jellyfin' | 'emby' | 'plex' | 'webdav'
+          url: string
+          username: string
+          password: string
+          token: string
+        }>
+        setConfig: (patch: {
+          type?: 'jellyfin' | 'emby' | 'plex' | 'webdav'
+          url?: string
+          username?: string
+          password?: string
+          token?: string
+        }) => Promise<{
+          type: 'jellyfin' | 'emby' | 'plex' | 'webdav'
+          url: string
+          username: string
+          password: string
+          token: string
+        }>
+        test: (cfg?: {
+          type: 'jellyfin' | 'emby' | 'plex' | 'webdav'
+          url: string
+          username: string
+          password: string
+          token: string
+        }) => Promise<{ ok: boolean; message: string }>
+        list: (
+          path: string,
+          cfg?: {
+            type: 'jellyfin' | 'emby' | 'plex' | 'webdav'
+            url: string
+            username: string
+            password: string
+            token: string
+          }
+        ) => Promise<NasEntry[]>
+      }
+      diagnostics: {
+        siteHealth: () => Promise<SiteHealth[]>
+        cacheInfo: () => Promise<{ keys: number; bytes: number; images: number }>
+        clearCaches: () => Promise<{ clearedKeys: number; clearedImages: number; message: string }>
+        crashList: () => Promise<{ at: number; msg: string; stack?: string }[]>
+        crashClear: () => Promise<void>
+        crashExport: () => Promise<{ ok: boolean; name?: string; error?: string }>
+        releases: () => Promise<ReleaseItem[]>
+      }
+      lan: {
+        start: (items: { name: string; path: string }[]) => Promise<{
+          ok: boolean
+          ip?: string
+          port?: number
+          code?: string
+          url?: string
+          count?: number
+          error?: string
+        }>
+        stop: () => Promise<void>
+        status: () => Promise<{
+          ok: boolean
+          ip?: string
+          port?: number
+          code?: string
+          url?: string
+          count?: number
+        }>
+      }
+      media: {
+        set: (o: {
+          title: string
+          subtitle: string
+          playing: boolean
+          hasNext: boolean
+          hasPrev: boolean
+          autoPip?: boolean
+        }) => Promise<void>
+        clear: () => Promise<void>
+        pip: (width?: number, height?: number) => Promise<boolean>
       }
       win: {
         min: () => Promise<void>

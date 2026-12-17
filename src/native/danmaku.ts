@@ -12,6 +12,7 @@ import type { DanmakuHit, DanmakuItem, DanmakuResult } from '@shared/types'
 const LOCAL_BASE = 'http://127.0.0.1:9421/87654321'
 const LAN_BASE = 'http://192.168.31.144:9322'
 const BASE_KEY = 'smx.danmaku.base'
+const BASES_KEY = 'smx.danmaku.bases'
 const PICK_KEY = 'smx.danmaku.pick'
 const TIMEOUT = 25000
 
@@ -22,23 +23,40 @@ const MAX_SRC = 8
 /** 补源时的单源超时：别让一个慢站拖住整集 */
 const SRC_TIMEOUT = 8000
 
-function readBase(): string {
+function readBases(): string[] {
   try {
+    const raw = localStorage.getItem(BASES_KEY)
+    if (raw) {
+      const arr = JSON.parse(raw) as unknown
+      if (Array.isArray(arr)) {
+        return arr
+          .map((x) => String(x ?? '').trim().replace(/\/+$/, ''))
+          .filter(Boolean)
+          .slice(0, 8)
+      }
+    }
     const v = localStorage.getItem(BASE_KEY)?.trim()
-    if (v) return v.replace(/\/+$/, '')
+    if (v) return [v.replace(/\/+$/, '')]
   } catch {
     /* localStorage 不可用就走自动 */
   }
-  return ''
+  return []
 }
 
-/** 用户没手填时为空串，表示「自动挑一个能用的」 */
-let base = readBase()
+/** 用户没手填时为空数组，表示「自动挑一个能用的」；自定义地址按优先级依次尝试 */
+let bases = readBases()
 /** 上一次成功的地址，下次优先用它，省掉一次失败重试 */
 let lastGood = ''
 
 function candidates(): string[] {
-  if (base) return [base]
+  if (bases.length) {
+    // 保持用户设置的优先级；上次成功的地址只在它本来就在列表里时提前（不越级）
+    const ordered = bases.slice()
+    if (lastGood && ordered.includes(lastGood)) {
+      return [lastGood, ...ordered.filter((b) => b !== lastGood)]
+    }
+    return ordered
+  }
   const list: string[] = []
   if (lastGood) list.push(lastGood)
   for (const b of [LOCAL_BASE, LAN_BASE]) if (!list.includes(b)) list.push(b)
@@ -46,19 +64,58 @@ function candidates(): string[] {
 }
 
 export function danmakuBase(): string {
-  return base || lastGood || LOCAL_BASE
+  return bases[0] || lastGood || LOCAL_BASE
+}
+
+export function danmakuBases(): string[] {
+  return bases.slice()
 }
 
 /** 设置里改地址：留空就是回到「内置优先、PC 兜底」的自动模式 */
 export function setDanmakuBase(v: string): void {
   const clean = v.trim().replace(/\/+$/, '')
-  base = clean
+  setDanmakuBases(clean ? [clean] : [])
+}
+
+/** 多地址弹幕源（最多 8 个，按传入顺序为优先级） */
+export function setDanmakuBases(list: string[]): void {
+  const clean = (Array.isArray(list) ? list : [])
+    .map((x) => String(x ?? '').trim().replace(/\/+$/, ''))
+    .filter(Boolean)
+    .filter((x, i, a) => a.indexOf(x) === i)
+    .slice(0, 8)
+  bases = clean
   lastGood = ''
   try {
-    if (clean) localStorage.setItem(BASE_KEY, clean)
-    else localStorage.removeItem(BASE_KEY)
+    if (clean.length) localStorage.setItem(BASES_KEY, JSON.stringify(clean))
+    else localStorage.removeItem(BASES_KEY)
+    localStorage.removeItem(BASE_KEY)
   } catch {
     /* 存不进去就这次生效 */
+  }
+}
+
+/** 给设置页测速：单地址探活，返回延迟和首个 anime 数量 */
+export async function probeDanmakuBase(v: string): Promise<{ ok: boolean; ms: number; error?: string }> {
+  const b = v.trim().replace(/\/+$/, '')
+  if (!b) return { ok: false, ms: 0, error: '地址为空' }
+  const t0 = Date.now()
+  try {
+    const ctl = new AbortController()
+    const timer = setTimeout(() => ctl.abort(), 8000)
+    try {
+      const res = await fetch(`${b}/api/search?keyword=${encodeURIComponent('测试')}&page=1&size=1`, {
+        signal: ctl.signal,
+        headers: { Accept: 'application/json' }
+      })
+      if (!res.ok) throw new Error(`HTTP ${res.status}`)
+      await res.json()
+      return { ok: true, ms: Date.now() - t0 }
+    } finally {
+      clearTimeout(timer)
+    }
+  } catch (e) {
+    return { ok: false, ms: Date.now() - t0, error: (e as Error)?.message || '连不上' }
   }
 }
 
@@ -337,6 +394,32 @@ function savePicks(): void {
 function savePick(key: string, animeId: number, animeTitle: string): void {
   pickCache.set(key, { animeId, animeTitle, at: Date.now() })
   savePicks()
+}
+
+/** 云同步 / 备份用：导出全部手动匹配的弹幕条目 */
+export function exportDanmakuPicks(): Record<string, { animeId: number; animeTitle: string; at: number }> {
+  loadPicks()
+  const out: Record<string, { animeId: number; animeTitle: string; at: number }> = {}
+  for (const [k, v] of pickCache) out[k] = { animeId: v.animeId, animeTitle: v.animeTitle, at: v.at ?? 0 }
+  return out
+}
+
+/** 云同步 / 恢复：按 at 新者优先合并，返回新增/更新条数 */
+export function mergeDanmakuPicks(
+  incoming: Record<string, { animeId?: number; animeTitle?: string; at?: number }>
+): number {
+  loadPicks()
+  let changed = 0
+  for (const [k, v] of Object.entries(incoming ?? {})) {
+    if (!v || typeof v.animeId !== 'number') continue
+    const old = pickCache.get(k)
+    if (!old || (v.at ?? 0) > (old.at ?? 0)) {
+      pickCache.set(k, { animeId: v.animeId, animeTitle: String(v.animeTitle ?? ''), at: Number(v.at ?? 0) })
+      changed++
+    }
+  }
+  if (changed) savePicks()
+  return changed
 }
 
 /** 撤销手动指定：这部片回到自动匹配 */

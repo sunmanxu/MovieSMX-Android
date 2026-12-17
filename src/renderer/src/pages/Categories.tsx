@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import type { CatKey, RatingHint, SiteCatKey, Vod } from '@shared/types'
 import { VodCard } from '@/components/VodCard'
+import { TodayHero } from '@/components/TodayHero'
 import { Icon } from '@/components/Icon'
 import { primeRatings, useStore } from '@/store'
 import { metaKeyOf } from '@/lib/rating'
@@ -156,6 +157,22 @@ export function Categories(): JSX.Element {
   const [hasMore, setHasMore] = useState(true)
   const [err, setErr] = useState('')
   const ratings = useStore((s) => s.ratings)
+  const settings = useStore((s) => s.settings)
+  const homeCols = Number(settings.homeCols) || 0
+  const showIp = settings.homeShowIp !== false
+  const showSort = settings.homeShowSort !== false
+  const showPicks = settings.homeShowPicks !== false
+  const showHero = settings.homeHero !== false
+  const visibleChips = useMemo(
+    () => CHIPS.filter((c) => (c.key === 'picks' ? showPicks : isIp(c.key) ? showIp : true)),
+    [showPicks, showIp]
+  )
+
+  // 设置里把当前分类关掉时自动退回一个可见分类
+  useEffect(() => {
+    if (cat === 'picks' && !showPicks) setCat('movie')
+    else if (isIp(cat) && !showIp) setCat('movie')
+  }, [cat, showPicks, showIp])
 
   /** 精选好片（名作墙）：先用上次的缓存秒开，再按批往后补新搜到的 */
   const [mix, setMix] = useState<Vod[]>(() => readMixCache())
@@ -398,7 +415,7 @@ export function Categories(): JSX.Element {
     <div className="page">
       <div className="cat-bar" ref={barRef}>
         <div className="chip-row" role="tablist" aria-label="片源分类">
-          {CHIPS.map((c) => (
+          {visibleChips.map((c) => (
             <button
               key={c.key}
               type="button"
@@ -428,26 +445,30 @@ export function Categories(): JSX.Element {
             </span>
           ) : null}
         </div>
-        <div className={`cat-tools${isIp(cat) || cat === 'picks' ? ' is-empty' : ''}`}>
+        <div className={`cat-tools${isIp(cat) || cat === 'picks' || !showSort ? ' is-empty' : ''}`}>
           {isIp(cat) ? null : (
             <>
-              <span className="cat-sort-label">排序</span>
-              <div className="seg seg-sm" role="group" aria-label="排序方式">
-                {SORTS.map((s) => (
-                  <button
-                    key={s.key}
-                    type="button"
-                    title={s.tip}
-                    className={sort === s.key ? 'on' : ''}
-                    onClick={() => {
-                      setSort(s.key)
-                      localStorage.setItem(SORT_KEY, s.key)
-                    }}
-                  >
-                    {s.label}
-                  </button>
-                ))}
-              </div>
+              {showSort ? (
+                <>
+                  <span className="cat-sort-label">排序</span>
+                  <div className="seg seg-sm" role="group" aria-label="排序方式">
+                    {SORTS.map((s) => (
+                      <button
+                        key={s.key}
+                        type="button"
+                        title={s.tip}
+                        className={sort === s.key ? 'on' : ''}
+                        onClick={() => {
+                          setSort(s.key)
+                          localStorage.setItem(SORT_KEY, s.key)
+                        }}
+                      >
+                        {s.label}
+                      </button>
+                    ))}
+                  </div>
+                </>
+              ) : null}
               {items.length ? (
                 <span className="cat-count">
                   {sort === 'rating' ? `${items.length} 部 · 已评分 ${ratedCount}` : `${items.length} 部`}
@@ -458,7 +479,7 @@ export function Categories(): JSX.Element {
         </div>
       </div>
 
-      {ipOn ? (
+      {ipOn && showIp ? (
         <div className="ip-panes">
           {(['marvel', 'dc'] as const).map((k) => (
             <div key={k} className={`ip-pane${cat === k ? '' : ' off'}`} aria-hidden={cat !== k}>
@@ -470,14 +491,15 @@ export function Categories(): JSX.Element {
 
       {cat === 'picks' ? (
         <section className="picks-page" aria-label="精选好片">
+          {showHero && mix.length ? <TodayHero list={mix} /> : null}
           {mix.length ? (
-            <div className="home-grid cat-grid">
+            <div className={`home-grid cat-grid${homeCols ? ` cols-${homeCols}` : ''}`}>
               {mix.map((vod, i) => (
-                <VodCard key={`mix-${vod.siteId}-${vod.vodId}`} vod={vod} eager={i < 9} />
+                <VodCard key={`mix-${vod.siteId}-${vod.vodId}`} vod={vod} eager={i < Math.max(9, homeCols * 2)} />
               ))}
             </div>
           ) : mixLoading ? (
-            <div className="home-grid cat-grid">
+            <div className={`home-grid cat-grid${homeCols ? ` cols-${homeCols}` : ''}`}>
               {Array.from({ length: 12 }, (_, i) => (
                 <div className="vod-card" key={`mx${i}`}>
                   <span className="skeleton sk-poster" />
@@ -500,15 +522,15 @@ export function Categories(): JSX.Element {
       ) : null}
 
       {!isIp(cat) && cat !== 'picks' && items.length ? (
-        <div className="home-grid cat-grid">
+        <div className={`home-grid cat-grid${homeCols ? ` cols-${homeCols}` : ''}`}>
           {shown.map((vod, i) => (
-            <VodCard key={`${vod.siteId}-${vod.vodId}`} vod={vod} eager={i < 9} />
+            <VodCard key={`${vod.siteId}-${vod.vodId}`} vod={vod} eager={i < Math.max(9, homeCols * 2)} />
           ))}
         </div>
       ) : null}
 
       {!isIp(cat) && cat !== 'picks' && !items.length && loading ? (
-        <div className="home-grid cat-grid">
+        <div className={`home-grid cat-grid${homeCols ? ` cols-${homeCols}` : ''}`}>
           {Array.from({ length: 12 }, (_, i) => (
             <div className="vod-card" key={i}>
               <span className="skeleton sk-poster" />

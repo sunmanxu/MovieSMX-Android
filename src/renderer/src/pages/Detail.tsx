@@ -44,6 +44,11 @@ export function Detail(): JSX.Element {
   const [actorQuery, setActorQuery] = useState('')
   const [actorLoading, setActorLoading] = useState(false)
   const [workBusy, setWorkBusy] = useState('')
+  const [backdrop, setBackdrop] = useState('')
+  const [dlOpen, setDlOpen] = useState(false)
+  const [dlLineIdx, setDlLineIdx] = useState(0)
+  const [dlSel, setDlSel] = useState<Set<number>>(new Set())
+  const [dlBusy, setDlBusy] = useState(false)
   const [scrolled, setScrolled] = useState(false)
   const actorReq = useRef(0)
   const favorites = useStore((s) => s.favorites)
@@ -69,6 +74,11 @@ export function Detail(): JSX.Element {
     setActorQuery('')
     setActorLoading(false)
     setWorkBusy('')
+    setBackdrop('')
+    setDlOpen(false)
+    setDlLineIdx(0)
+    setDlSel(new Set())
+    setDlBusy(false)
     actorReq.current += 1
     const hintName = (location.state as Vod | null)?.name || ''
     window.api
@@ -189,6 +199,22 @@ export function Detail(): JSX.Element {
     }
   }, [detail?.name, detail?.year, meta?.douban?.id])
 
+  // TMDB 横图（填了 TMDB Key 才会返回）：详情页背景优先用横图，没有再用竖版海报
+  useEffect(() => {
+    if (!detail?.name) return
+    let alive = true
+    const api = (window.api.meta as unknown as { backdrop?: (n: string, y: string) => Promise<{ url: string } | null> }).backdrop
+    if (!api) return
+    void api(detail.name, detail.year ?? '')
+      .then((r) => {
+        if (alive && r?.url) setBackdrop(r.url)
+      })
+      .catch(() => undefined)
+    return () => {
+      alive = false
+    }
+  }, [detail?.name, detail?.year])
+
   // 短评多源：豆瓣 + 猫眼，按片名年份匹配后各拉一批，电影和剧集都走这条路
   useEffect(() => {
     if (!detail?.name) return
@@ -244,6 +270,65 @@ export function Detail(): JSX.Element {
     // 带上片名：万一这个源进详情就挂了，播放页还能拿它去别的站找回这部片
     const q = detail?.name ? `?n=${encodeURIComponent(detail.name)}` : ''
     navigate(`/play/${encodeURIComponent(resSiteId)}/${encodeURIComponent(resVodId)}/${li}/${ep}${q}`)
+  }
+
+  const openDl = (): void => {
+    const li = line?.episodes?.length
+      ? Math.min(lineIndex, Math.max(0, lines.length - 1))
+      : lines.findIndex((l) => l.episodes?.length)
+    if (li < 0 || !lines[li]?.episodes?.length) {
+      toast('选集还没加载出来，稍等一下再试')
+      return
+    }
+    const eps = lines[li].episodes
+    const startEp = saved && saved.lineIndex === li ? Math.min(saved.epIndex, eps.length - 1) : 0
+    const next = new Set<number>()
+    for (let i = Math.max(0, startEp); i < eps.length; i++) next.add(i)
+    setDlLineIdx(li)
+    setDlSel(next)
+    setDlOpen(true)
+  }
+
+  const toggleDlEp = (i: number): void => {
+    setDlSel((prev) => {
+      const next = new Set(prev)
+      if (next.has(i)) next.delete(i)
+      else next.add(i)
+      return next
+    })
+  }
+
+  const submitDl = async (): Promise<void> => {
+    if (dlBusy) return
+    const eps = lines[dlLineIdx]?.episodes ?? []
+    const idxs = Array.from(dlSel).filter((i) => i >= 0 && i < eps.length).sort((a, b) => a - b)
+    if (!idxs.length) {
+      toast('先勾选要下载的集数')
+      return
+    }
+    setDlBusy(true)
+    try {
+      const r = await window.api.downloads.enqueue({
+        siteId: resSiteId,
+        siteName: detail.siteName || '',
+        vodId: resVodId,
+        name: detail.name,
+        pic: detail.pic || db?.pic || '',
+        lineIndex: dlLineIdx,
+        epIndexes: idxs,
+        epNames: eps.map((e) => e.name)
+      })
+      if (!r.ok) {
+        toast(r.error || '加入下载失败')
+        return
+      }
+      toast(r.added > 0 ? `已加入下载队列：${r.added} 集` : '这些集已经在下载队列里了')
+      setDlOpen(false)
+    } catch (e) {
+      toast((e as Error)?.message || '加入下载失败')
+    } finally {
+      setDlBusy(false)
+    }
   }
 
   const splitNames = (raw?: string): string[] =>
@@ -362,7 +447,7 @@ export function Detail(): JSX.Element {
   }
 
   const intro = tidyText(db?.intro ?? '') || tidyText(detail.content)
-  const bg = detail.pic || db?.pic
+  const bg = backdrop || detail.pic || db?.pic
   const year = db?.year || detail.year
   const countries = db?.countries?.length ? db.countries.join(' / ') : detail.area
   const genres = db?.genres?.length ? db.genres.join(' / ') : detail.typeName
@@ -574,6 +659,16 @@ export function Detail(): JSX.Element {
         >
           <Icon name="bell" size={19} />
           <span>{myFollow ? (followUnread ? '更新' : '已追') : '追剧'}</span>
+        </button>
+        <button
+          type="button"
+          className="detail-ico"
+          aria-label="下载"
+          title="下载到手机离线观看"
+          onClick={openDl}
+        >
+          <Icon name="download" size={19} />
+          <span>下载</span>
         </button>
         <button
           type="button"
@@ -911,6 +1006,114 @@ export function Detail(): JSX.Element {
               ) : (
                 <p className="muted fs-13">豆瓣暂时没有给出这位影人的作品列表。</p>
               )}
+            </div>
+          </div>
+        </div>
+      ) : null}
+
+      {dlOpen ? (
+        <div
+          className="dl-mask"
+          onClick={() => {
+            if (!dlBusy) setDlOpen(false)
+          }}
+        >
+          <div
+            className="dl-modal"
+            role="dialog"
+            aria-modal="true"
+            aria-label="选择下载集数"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="dl-modal-head">
+              <div>
+                <div className="dl-modal-title">下载 · {detail.name}</div>
+                <div className="dl-modal-sub">
+                  {metaLine([lineLabel(lines[dlLineIdx]?.name, dlLineIdx), `${lines[dlLineIdx]?.episodes?.length ?? 0} 集`, '离线保存到手机'])}
+                </div>
+              </div>
+              <button type="button" className="dl-modal-close" aria-label="关闭" disabled={dlBusy} onClick={() => setDlOpen(false)}>
+                <Icon name="close" size={18} />
+              </button>
+            </div>
+
+            {lines.length > 1 ? (
+              <div className="chip-row dl-line-row">
+                {lines.map((l, i) =>
+                  l.episodes?.length ? (
+                    <button
+                      type="button"
+                      key={`${l.name}-${i}`}
+                      className={`chip${i === dlLineIdx ? ' active' : ''}`}
+                      disabled={dlBusy}
+                      onClick={() => {
+                        setDlLineIdx(i)
+                        setDlSel(new Set(l.episodes.map((_e, k) => k)))
+                      }}
+                    >
+                      {lineLabel(l.name, i)}
+                      {l.episodes.length > 1 ? <span className="chip-count">{l.episodes.length}</span> : null}
+                    </button>
+                  ) : null
+                )}
+              </div>
+            ) : null}
+
+            <div className="dl-tools">
+              <span className="muted">已选 {dlSel.size} 集</span>
+              <div className="dl-tools-actions">
+                <button
+                  type="button"
+                  className="link-btn"
+                  onClick={() => setDlSel(new Set((lines[dlLineIdx]?.episodes ?? []).map((_e, i) => i)))}
+                >
+                  全选
+                </button>
+                <button type="button" className="link-btn" onClick={() => setDlSel(new Set())}>
+                  清空
+                </button>
+                <button
+                  type="button"
+                  className="link-btn"
+                  onClick={() => {
+                    const eps = lines[dlLineIdx]?.episodes ?? []
+                    const start = saved && saved.lineIndex === dlLineIdx ? saved.epIndex : 0
+                    setDlSel(new Set(eps.map((_e, i) => i).filter((i) => i >= start)))
+                  }}
+                >
+                  当前及后续
+                </button>
+              </div>
+            </div>
+
+            <div className="dl-ep-grid">
+              {(lines[dlLineIdx]?.episodes ?? []).map((ep, i) => {
+                const on = dlSel.has(i)
+                return (
+                  <button
+                    type="button"
+                    key={`${ep.url}-${i}`}
+                    className={`dl-ep${on ? ' on' : ''}`}
+                    title={ep.name}
+                    onClick={() => toggleDlEp(i)}
+                  >
+                    <span className="dl-ep-check">{on ? <Icon name="check" size={12} /> : null}</span>
+                    <span className="dl-ep-name">{ep.name}</span>
+                  </button>
+                )
+              })}
+            </div>
+
+            <div className="dl-modal-foot">
+              <span className="muted">下载后可到「我的下载」离线播放</span>
+              <div className="dl-modal-actions">
+                <button type="button" className="btn" disabled={dlBusy} onClick={() => setDlOpen(false)}>
+                  取消
+                </button>
+                <button type="button" className="btn btn-primary" disabled={dlBusy || !dlSel.size} onClick={() => void submitDl()}>
+                  {dlBusy ? <span className="spin" /> : <Icon name="download" size={15} />} 开始下载（{dlSel.size}）
+                </button>
+              </div>
             </div>
           </div>
         </div>

@@ -1,6 +1,6 @@
 import type { AppSettings, CatKey, FavoriteItem, HistoryItem, Vod, VodBundle } from '@shared/types'
 import * as svc from './service'
-import { appInfo, getSettings, setSettings, settingsStore } from './stores'
+import { appInfo, getSettings, setSettings, settingsStore, subsStore } from './stores'
 import {
   addFollow,
   checkFollows,
@@ -24,8 +24,20 @@ import { doubanWebLogin } from './shell'
 import { doubanInterests } from './douban'
 import { metaActor, metaComments, metaCredits, metaDetail } from './meta'
 import { ipFeed } from './ipfeed'
-import { danmakuBase, fetchDanmaku, fetchDanmakuFrom, forgetPick, searchDanmaku, setDanmakuBase } from './danmaku'
+import { danmakuBase, danmakuBases, fetchDanmaku, fetchDanmakuFrom, forgetPick, probeDanmakuBase, searchDanmaku, setDanmakuBase, setDanmakuBases } from './danmaku'
 import { APP_VERSION } from './version'
+import * as cloud from './cloudSync'
+import * as backup from './backup'
+import * as privacy from './privacy'
+import * as localMedia from './localMedia'
+import * as downloads from './downloads'
+import * as ai from './ai'
+import * as nas from './nas'
+import * as diag from './diagnostics'
+import * as lan from './lan'
+import * as media from './media'
+import { listReleases } from './update'
+import { metaBackdrop, enrichActorAvatar } from './meta'
 
 /** 搜索分片：桌面版靠主进程 send，这里用本地订阅表分发 */
 const searchListeners = new Set<(streamId: string, bundles: VodBundle[]) => void>()
@@ -45,6 +57,7 @@ function buildApi(): Window['api'] {
       set: async (patch: Partial<AppSettings>) => {
         const next = setSettings(patch)
         await settingsStore.flush()
+        if (patch.danmakuBases !== undefined) setDanmakuBases(next.danmakuBases || [])
         return next
       }
     },
@@ -56,6 +69,7 @@ function buildApi(): Window['api'] {
 
     subs: {
       list: async () => svc.listSubs(),
+      all: async () => subsStore.get(),
       add: async (url: string, name?: string) => svc.addSub(url, name),
       remove: async (id: string) => svc.removeSub(id),
       toggle: async (id: string, enabled: boolean) => svc.toggleSub(id, enabled),
@@ -102,6 +116,9 @@ function buildApi(): Window['api'] {
     danmakuForget: async (name: string) => forgetPick(name),
     danmakuBase: () => danmakuBase(),
     danmakuSetBase: (v: string) => setDanmakuBase(v),
+    danmakuBases: () => danmakuBases(),
+    danmakuSetBases: (list: string[]) => setDanmakuBases(list),
+    danmakuProbe: (v: string) => probeDanmakuBase(v),
     resolve: async (url: string, referer?: string) => {
       const r = await resolvePlayUrl(url, referer)
       return { ok: r.ok, url: r.url, direct: r.direct, error: r.error }
@@ -121,7 +138,9 @@ function buildApi(): Window['api'] {
       onRating: unsub,
       credits: async (subjectId: string, name: string, year: string) =>
         metaCredits(subjectId, name, year),
-      actor: async (actorId: string) => metaActor(actorId)
+      actor: async (actorId: string) => metaActor(actorId),
+      backdrop: async (name: string, year: string) => metaBackdrop(name, year),
+      enrichAvatar: async (name: string, current?: string) => enrichActorAvatar(name, current)
     },
 
     library: {
@@ -160,12 +179,128 @@ function buildApi(): Window['api'] {
       onProgress: unsub
     },
 
+    /* ---------------- 新增：本地视频 / 离线下载 / 云同步 / 备份 / 隐私 / AI / NAS / 维护 ---------------- */
+    downloads: {
+      list: async () => downloads.listDownloads(),
+      enqueue: async (input: Parameters<typeof downloads.enqueueDownloads>[0]) =>
+        downloads.enqueueDownloads(input),
+      retry: async (id: string) => {
+        await downloads.retryDownload(id)
+      },
+      pause: async (id: string) => {
+        await downloads.pauseDownload(id)
+      },
+      remove: async (id: string) => downloads.removeDownload(id),
+      clearDone: async () => downloads.clearDoneDownloads(),
+      playableUrl: (task: Parameters<typeof downloads.downloadPlayableUrl>[0]) =>
+        downloads.downloadPlayableUrl(task)
+    },
+
+    localVideos: {
+      list: async () => localMedia.listLocalVideos(),
+      pick: async () => localMedia.pickLocalVideos(),
+      remove: async (id: string) => localMedia.removeLocalVideo(id),
+      rename: async (id: string, name: string) => localMedia.renameLocalVideo(id, name),
+      saveProgress: (id: string, position: number, duration: number) =>
+        localMedia.saveLocalProgress(id, position, duration),
+      playableUrl: (uri: string) => localMedia.localPlayableUrl(uri)
+    },
+
+    sync: {
+      config: async () => cloud.syncConfig(),
+      pickFolder: async () => cloud.pickSyncFolder(),
+      set: async (patch: Parameters<typeof cloud.setSyncConfig>[0]) => cloud.setSyncConfig(patch),
+      now: async () => cloud.syncNow()
+    },
+
+    backup: {
+      export: async () => backup.exportBackup(),
+      import: async () => backup.importBackup()
+    },
+
+    privacy: {
+      status: async () => privacy.privacyStatus(),
+      setup: async (pin: string) => privacy.setupPrivacy(pin),
+      unlock: async (pin: string) => privacy.unlockPrivacy(pin),
+      lock: async () => {
+        privacy.lockPrivacy()
+      },
+      changePin: async (oldPin: string, newPin: string) => privacy.changePrivacyPin(oldPin, newPin),
+      reset: async (pin: string) => privacy.resetPrivacyData(pin),
+      setPrivateMode: async (on: boolean) => privacy.setPrivateMode(on),
+      favorites: async () => privacy.privacyFavorites(),
+      addFavorite: async (item: FavoriteItem) => privacy.addPrivateFavorite(item),
+      removeFavorite: async (siteId: string, vodId: string) =>
+        privacy.removePrivateFavorite(siteId, vodId),
+      history: async () => privacy.privacyHistory(),
+      removeHistory: async (siteId: string, vodId: string) =>
+        privacy.removePrivateHistory(siteId, vodId),
+      clearHistory: async () => {
+        privacy.clearPrivateHistory()
+      },
+      hiddenSubs: async () => privacy.hiddenSubIds(),
+      setSubHidden: async (id: string, hidden: boolean) => privacy.setSubHidden(id, hidden)
+    },
+
+    ai: {
+      chat: async (messages: { role: 'system' | 'user' | 'assistant'; content: string }[]) =>
+        ai.aiChat(messages),
+      resolvePicks: async (content: string) => ai.aiResolvePicks(content),
+      systemPrompt: () => ai.AI_SYSTEM_PROMPT
+    },
+
+    nas: {
+      config: async () => nas.getNasConfig(),
+      setConfig: async (patch: Parameters<typeof nas.setNasConfig>[0]) => nas.setNasConfig(patch),
+      test: async (cfg?: Parameters<typeof nas.testNas>[0]) => nas.testNas(cfg || nas.getNasConfig()),
+      list: async (path: string, cfg?: Parameters<typeof nas.nasList>[0]) =>
+        nas.nasList(cfg || nas.getNasConfig(), path)
+    },
+
+    diagnostics: {
+      siteHealth: async () => diag.siteHealth(),
+      cacheInfo: async () => diag.cacheInfo(),
+      clearCaches: async () => diag.clearAppCaches(),
+      crashList: async () => diag.listCrashLog(),
+      crashClear: async () => {
+        await diag.clearCrashLog()
+      },
+      crashExport: async () => diag.exportCrashLog(),
+      releases: async () => listReleases()
+    },
+
+    lan: {
+      start: async (items: { name: string; path: string }[]) => lan.lanStart(items),
+      stop: async () => {
+        await lan.lanStop()
+      },
+      status: async () => lan.lanStatus()
+    },
+
+    media: {
+      set: async (o: {
+        title: string
+        subtitle: string
+        playing: boolean
+        hasNext: boolean
+        hasPrev: boolean
+        autoPip?: boolean
+      }) => media.setMediaState(o),
+      clear: async () => {
+        await media.clearMediaState()
+      },
+      pip: async (width?: number, height?: number) => media.enterPip(width ?? 16, height ?? 9)
+    },
+
     win: {
       min: noop,
       max: noop,
       close: noop,
       state: async () => ({ maximized: false, fullScreen: true, pinned: false }),
-      mini: async () => false,
+      mini: async () => {
+        const ok = await media.enterPip(16, 9)
+        return ok ? false : false
+      },
       pin: async () => false,
       onMini: unsub,
       answerClose: noop,

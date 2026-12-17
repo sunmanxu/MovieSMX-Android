@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react'
 import { Icon } from '@/components/Icon'
+import { SettingsExtras } from '@/components/SettingsExtras'
 import {
   addSub,
   loadSubs,
@@ -405,6 +406,8 @@ export function Settings(): JSX.Element {
           </div>
         </div>
       </section>
+
+      <SettingsExtras />
 
       <section className="section">
         <div className="section-head">

@@ -3,6 +3,7 @@ import { App } from './App'
 import './styles/app.css'
 import './styles/phone.css'
 import './styles/tablet-mode.css'
+import './styles/features.css'
 import { bootstrap } from '@native/bootstrap'
 import { initLayout } from '@/lib/layout'
 

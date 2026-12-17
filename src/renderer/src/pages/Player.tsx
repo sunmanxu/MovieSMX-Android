@@ -37,7 +37,11 @@ function extraApi(): ExtraApi {
 }
 
 /** m3u8 走 hls.js，并带上 Referer（不少 CDN 会校验来源） */
-function hlsLoader(referer?: string, onFatal?: (reason: string) => void) {
+function hlsLoader(
+  referer?: string,
+  onFatal?: (reason: string) => void,
+  opts?: { bufferSec?: number; local?: boolean }
+) {
   return function play(video: HTMLVideoElement, url: string, art: Artplayer): void {
     const host = art as Artplayer & { __hls?: Hls }
     if (host.__hls) {
@@ -49,17 +53,21 @@ function hlsLoader(referer?: string, onFatal?: (reason: string) => void) {
       else art.notice.show = '这个环境不支持 HLS'
       return
     }
+    const bufSec = Math.max(20, Math.min(180, Number(opts?.bufferSec) || 30))
+    const local = Boolean(opts?.local)
     const hls = new Hls({
-      maxBufferLength: 30,
+      maxBufferLength: bufSec,
+      maxMaxBufferLength: Math.max(bufSec * 2, 60),
+      backBufferLength: Math.min(30, bufSec),
       // 进来之前已经实测过分片，能播就快；播不动就少重试、赶紧换源，别让用户干等
       manifestLoadingTimeOut: 12000,
       manifestLoadingMaxRetry: 1,
       levelLoadingMaxRetry: 1,
       fragLoadingMaxRetry: 2,
       abrEwmaDefaultEstimate: 4_000_000,
-      // 安卓端走原生 HTTP，绕开 WebView 的 CORS / 防盗链（Referer 由加载器自己带）
-      loader: makeNativeLoader(referer),
-      xhrSetup: referer
+      // 安卓端走原生 HTTP，绕开 WebView 的 CORS / 防盗链；本地缓存地址直接用默认加载器
+      loader: local ? undefined : makeNativeLoader(referer),
+      xhrSetup: referer && !local
         ? (xhr): void => {
             try {
               xhr.setRequestHeader('Referer', referer)
@@ -269,6 +277,8 @@ export function Player(): JSX.Element {
 
   const history = useStore((s) => s.history)
   const settings = useStore((s) => s.settings)
+  const settingsRef = useRef(settings)
+  settingsRef.current = settings
   const autoNext = settings.autoNext
   const dmOn = settings.danmaku
 
@@ -912,6 +922,83 @@ export function Player(): JSX.Element {
     [navigate, siteId, vodId]
   )
 
+  /* 系统媒体控制：通知栏 / 锁屏卡片显示片名和集名，按钮回传 window.__mxMedia */
+  useEffect(() => {
+    const w = window as unknown as { __mxMedia?: (action: string) => string }
+    w.__mxMedia = (action: string): string => {
+      const a = artRef.current
+      if (!a) return '0'
+      if (action === 'toggle') {
+        try {
+          if (a.video.paused) void a.video.play().catch(() => undefined)
+          else a.video.pause()
+        } catch {
+          /* ignore */
+        }
+        return '1'
+      }
+      if (action === 'next') {
+        if (live.current.next >= 0) {
+          goTo(lineIndex, live.current.next)
+          return '1'
+        }
+        return '0'
+      }
+      if (action === 'prev') {
+        if (live.current.prev >= 0) {
+          goTo(lineIndex, live.current.prev)
+          return '1'
+        }
+        return '0'
+      }
+      return '0'
+    }
+    return () => {
+      delete w.__mxMedia
+    }
+  }, [goTo, lineIndex])
+
+  useEffect(() => {
+    if (!episode) return
+    const push = (playing: boolean): void => {
+      try {
+        void window.api.media.set({
+          title: detail?.name || '',
+          subtitle: episode.name || `第 ${epIndex + 1} 集`,
+          playing,
+          hasNext: next >= 0,
+          hasPrev: prev >= 0,
+          autoPip: true
+        })
+      } catch {
+        /* 桌面端没有这个接口时忽略 */
+      }
+    }
+    push(art ? !art.video.paused : false)
+    if (!art) return
+    const onPlay = (): void => push(true)
+    const onPause = (): void => push(false)
+    art.on('video:play', onPlay)
+    art.on('video:playing', onPlay)
+    art.on('video:pause', onPause)
+    return () => {
+      art.off('video:play', onPlay)
+      art.off('video:playing', onPlay)
+      art.off('video:pause', onPause)
+    }
+  }, [art, episode, episode?.name, detail?.name, epIndex, next, prev])
+
+  useEffect(
+    () => () => {
+      try {
+        void window.api.media.clear()
+      } catch {
+        /* ignore */
+      }
+    },
+    []
+  )
+
   /* 起播计时：只是给浮层写一句「已等 N 秒」，画面一出来就归零 */
   useEffect(() => {
     setWaited(0)
@@ -1058,6 +1145,7 @@ export function Player(): JSX.Element {
 
     const mount = (url: string): void => {
       const isHls = /\.m3u8(\?|$)/i.test(url)
+      const localNode = /^https:\/\/localhost\/_capacitor_(file|content)_\//i.test(url)
       art = new Artplayer({
         container: stage,
         url,
@@ -1065,9 +1153,13 @@ export function Player(): JSX.Element {
           ? {
               type: 'm3u8' as const,
               customType: {
-                m3u8: hlsLoader(referer, (reason) => {
-                  void tryAutoSwap(reason)
-                })
+                m3u8: hlsLoader(
+                  referer,
+                  (reason) => {
+                    void tryAutoSwap(reason)
+                  },
+                  { bufferSec: settingsRef.current.bufferSec, local: localNode }
+                )
               }
             }
           : {}),
@@ -1152,6 +1244,10 @@ export function Player(): JSX.Element {
       // 倍速按钮：点击在 0.1 / 0.5 / 1 / 3 / 5 之间循环
       mountCtl('mxSpeed', 30, 'right', ctlRateHtml(rateRef.current), '播放速度', () => {
         cycleRate()
+      })
+      // 画中画：交给 Android 原生 enterPictureInPictureMode，退到后台自动小窗
+      mountCtl('mxMini', 25, 'right', ctlIcon('windowMini'), '画中画', () => {
+        void window.api.win.mini()
       })
       // 平板上去掉「小窗」和「全屏」：小窗是 Electron 的窗口缩小，安卓没有对应动作；
       // 全屏的 WebView requestFullscreen 也不生效，播放页本来就铺满整屏。
@@ -1276,7 +1372,7 @@ export function Player(): JSX.Element {
         }
         // 平板端：先拉一次播放列表，确认这条线路没被 CDN 按区域拒掉，再交给播放器
         const check = extraApi().check
-        if (check) {
+        if (check && settingsRef.current.preflight !== false) {
           const c = await check(r.url, referer)
           if (!alive) return
           if (!c.ok) {

@@ -314,9 +314,156 @@ export interface DoubanInterestPage {
   error?: string
 }
 
+/* --------------------------------------------------- 新增：本地/下载/同步/隐私/NAS/AI */
+
+export type DownloadStatus = 'queued' | 'running' | 'done' | 'error' | 'paused'
+
+export interface DownloadTask {
+  id: string
+  siteId: string
+  siteName: string
+  vodId: string
+  name: string
+  pic: string
+  lineIndex: number
+  epIndex: number
+  epName: string
+  /** 解析后的直链（m3u8 或 mp4） */
+  sourceUrl?: string
+  referer?: string
+  /** m3u8 离线缓存标记 */
+  hls?: boolean
+  status: DownloadStatus
+  /** 0-1 */
+  progress: number
+  doneBytes: number
+  totalBytes: number
+  /** 字节/秒 */
+  speed: number
+  /** 离线文件绝对路径（file:// 或本地路径） */
+  fileUri?: string
+  error?: string
+  createdAt: number
+  updatedAt: number
+}
+
+export interface LocalVideoItem {
+  id: string
+  uri: string
+  name: string
+  size: number
+  mime: string
+  addedAt: number
+  /** 看到第几秒 */
+  position: number
+  duration: number
+}
+
+export interface BackupPayload {
+  app: 'MovieSMX-Android-融合版'
+  version: string
+  at: number
+  settings: AppSettings
+  subs: Subscription[]
+  library: { history: HistoryItem[]; favorites: FavoriteItem[] }
+  follows: FollowItem[]
+  localVideos?: LocalVideoItem[]
+  downloads?: DownloadTask[]
+  privacy?: unknown
+  danmakuPicks?: Record<string, { animeId: number; animeTitle: string; at: number }>
+}
+
+export interface SiteHealth {
+  id: string
+  name: string
+  siteName: string
+  api: string
+  ok: boolean
+  ms: number
+  error?: string
+}
+
+export interface ReleaseItem {
+  tag: string
+  name: string
+  publishedAt: string
+  notes: string
+  url: string
+  apkName?: string
+  apkUrl?: string
+  size?: number
+}
+
+export interface NasEntry {
+  name: string
+  path: string
+  isDir: boolean
+  size?: number
+  /** 可直接喂给播放器的地址（Jellyfin/Plex/WebDAV） */
+  playUrl?: string
+  /** 剧集/子项 */
+  children?: NasEntry[]
+}
+
+export interface AiChatMessage {
+  role: 'system' | 'user' | 'assistant'
+  content: string
+  /** 本地附加：推荐匹配到的片源 */
+  picks?: ({ title: string; year?: string; reason?: string } & Partial<Vod>)[]
+}
+
+export interface PrivacyStatus {
+  configured: boolean
+  unlocked: boolean
+  privateMode: boolean
+  privateFavorites: number
+  privateHistory: number
+  hiddenSubs: number
+}
+
 export interface AppSettings {
   /** 播放器主色 */
   accent: string
+  /* ---------------- 主题 / 背景（对齐 PC 版 LookPanel） ---------------- */
+  /** 背景色预设 id：midnight / black / slate / navy / custom */
+  bgPreset?: string
+  /** 自定义背景色 #rrggbb（bgPreset=custom 时生效） */
+  bgColor?: string
+  /** 内置底图 id，空串表示不用底图 */
+  bgImage?: string
+  /** 自定义底图（压缩后的 data URL） */
+  customBg?: string
+  /** 是否启用自定义底图（可关闭而不清除） */
+  customBgOn?: boolean
+  /** 底图显示强度 0-100 */
+  bgStrength?: number
+  /** 底图模糊 0-30 */
+  bgBlur?: number
+  /** 全局亮度 0-100，默认 50 */
+  brightness?: number
+  /** 全局对比度 -100~100，默认 0 */
+  contrast?: number
+  /** 文字亮度 0-100，默认 50 */
+  textBrightness?: number
+  /** 纯黑模式 */
+  pureBlack?: boolean
+  /* ---------------- 首页可配置 ---------------- */
+  homeHero?: boolean
+  homeCols?: number
+  homeShowIp?: boolean
+  homeShowSort?: boolean
+  homeShowPicks?: boolean
+  /* ---------------- 播放预检与缓冲 ---------------- */
+  preflight?: boolean
+  /** HLS 最大缓冲秒数 30/60/120 */
+  bufferSec?: number
+  /* ---------------- TMDB / AI / NAS ---------------- */
+  tmdbKey?: string
+  aiBase?: string
+  aiKey?: string
+  aiModel?: string
+  /* ---------------- 弹幕多源（最多 8 个，按优先级） ---------------- */
+  danmakuBases?: string[]
   /** 首页每个分区取多少条 */
   homeLimit: number
   /** 播放完自动下一集 */

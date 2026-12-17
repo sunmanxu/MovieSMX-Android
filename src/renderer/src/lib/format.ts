@@ -50,3 +50,13 @@ export function lineLabel(name: string | undefined, index: number): string {
   if (readable && n.length <= 8) return n
   return `线路 ${index + 1}`
 }
+
+/** 文件大小：1536 → 1.5 KB */
+export function fmtBytes(bytes: number): string {
+  const n = Number(bytes) || 0
+  if (n < 1024) return `${n} B`
+  if (n < 1024 * 1024) return `${(n / 1024).toFixed(n < 10240 ? 1 : 0)} KB`
+  if (n < 1024 * 1024 * 1024) return `${(n / 1024 / 1024).toFixed(n < 10485760 ? 1 : 0)} MB`
+  return `${(n / 1024 / 1024 / 1024).toFixed(2)} GB`
+}
+

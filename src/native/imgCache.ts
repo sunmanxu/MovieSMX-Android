@@ -76,6 +76,23 @@ export async function nativeImage(url: string): Promise<string> {
   return job
 }
 
+/** 清空内存封面 blob 缓存（维护诊断里的「清理封面缓存」） */
+export function clearImageMem(): number {
+  let n = 0
+  for (const [, url] of mem) {
+    try {
+      URL.revokeObjectURL(url)
+    } catch {
+      /* ignore */
+    }
+    n++
+  }
+  mem.clear()
+  failed.clear()
+  pending.clear()
+  return n
+}
+
 /** 手动重试某张图（给「全链认输」后的自愈用） */
 export function forgetNativeFail(url: string): void {
   failed.delete(url)

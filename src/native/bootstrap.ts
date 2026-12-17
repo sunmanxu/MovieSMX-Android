@@ -1,10 +1,17 @@
 import { Capacitor } from '@capacitor/core'
 import { StatusBar, Style } from '@capacitor/status-bar'
 import { App as CapApp } from '@capacitor/app'
-import { bootStores } from './stores'
+import { bootStores, getSettings } from './stores'
 import { seedPreset } from './service'
 import { buildApi } from './api'
 import { setImmersive } from './shell'
+import { bootSync } from './cloudSync'
+import { bootPrivacy } from './privacy'
+import { bootLocal } from './localMedia'
+import { bootDownloads } from './downloads'
+import { bootNas } from './nas'
+import { setDanmakuBases } from './danmaku'
+import { installCrashLogging } from './diagnostics'
 
 let booted = false
 
@@ -67,8 +74,17 @@ async function setupNative(): Promise<void> {
 export async function bootstrap(): Promise<void> {
   if (booted) return
   booted = true
-  await bootStores()
+  await Promise.all([
+    bootStores(),
+    bootSync(),
+    bootPrivacy(),
+    bootLocal(),
+    bootDownloads(),
+    bootNas(),
+    installCrashLogging()
+  ])
   seedPreset()
+  setDanmakuBases(getSettings().danmakuBases || [])
   ;(window as unknown as { api: Window['api'] }).api = buildApi()
   if (Capacitor.isNativePlatform()) {
     await setupNative()

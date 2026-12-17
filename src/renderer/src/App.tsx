@@ -16,7 +16,14 @@ import { Live } from '@/pages/Live'
 import { Player } from '@/pages/Player'
 import { Search } from '@/pages/Search'
 import { Settings } from '@/pages/Settings'
-import { init, refreshFollows, useStore } from '@/store'
+import { Local } from '@/pages/Local'
+import { Downloads } from '@/pages/Downloads'
+import { Nas } from '@/pages/Nas'
+import { Ai } from '@/pages/Ai'
+import { Privacy } from '@/pages/Privacy'
+import { DirectPlayer } from '@/pages/DirectPlayer'
+import { init, loadLibrary, loadSubs, refreshFollows, useStore } from '@/store'
+import { applyTheme } from '@/lib/theme'
 import { App as CapApp } from '@capacitor/app'
 import { restoreDownloaded } from '@native/appUpdate'
 import { useLayout } from '@/lib/layout'
@@ -25,9 +32,11 @@ function Layout(): JSX.Element {
   const location = useLocation()
   const navigate = useNavigate()
   const toastText = useStore((s) => s.toast)
+  const settings = useStore((s) => s.settings)
+  const ready = useStore((s) => s.ready)
   const layout = useLayout()
   const tablet = layout.effective === 'tablet'
-  const inPlayer = /^\/play\//.test(location.pathname)
+  const inPlayer = /^\/(play\/|direct$)/.test(location.pathname)
   /** 手机布局导航是抽屉：默认收起，点汉堡或遮罩开关；平板布局侧栏常驻 */
   const [drawer, setDrawer] = useState(false)
 
@@ -40,6 +49,41 @@ function Layout(): JSX.Element {
   useEffect(() => {
     if (tablet) setDrawer(false)
   }, [tablet])
+
+  // 主题 / 背景 / 亮度：设置一变立即套到根节点
+  useEffect(() => {
+    applyTheme(settings)
+  }, [settings, ready])
+
+  // 后台自动云同步：按设置里的间隔检查，到点就同步并刷新页面数据
+  useEffect(() => {
+    let disposed = false
+    const tick = async (): Promise<void> => {
+      if (disposed || document.visibilityState !== 'visible') return
+      try {
+        const cfg = await window.api.sync.config()
+        const interval = Math.max(1, Number(cfg.interval) || 5) * 60000
+        if (!cfg.auto || !cfg.folderUri) return
+        if (Date.now() - (cfg.lastAt || 0) < interval) return
+        const r = await window.api.sync.now()
+        if (!r.ok || disposed) return
+        await Promise.allSettled([
+          loadSubs(),
+          loadLibrary(),
+          refreshFollows({ reload: true, check: false, silent: true })
+        ])
+      } catch {
+        /* 后台同步失败不打扰 */
+      }
+    }
+    const first = window.setTimeout(() => void tick(), 18000)
+    const timer = window.setInterval(() => void tick(), 60000)
+    return () => {
+      disposed = true
+      window.clearTimeout(first)
+      window.clearInterval(timer)
+    }
+  }, [])
 
   // 开机就把五个分类的首屏摸进内存，切过去不用等
   useEffect(() => {
@@ -111,7 +155,7 @@ function Layout(): JSX.Element {
       }
       // 从外部深链直接进到播放页 / 详情页时 history 里没有上一页，
       // 这时候退到首页，别让返回键把应用直接关掉
-      if (/^\/(play|detail)\//.test(pathRef.current)) {
+      if (/^\/(play|detail|direct|local|downloads|nas|ai|privacy)\//.test(pathRef.current) || pathRef.current === '/direct') {
         navigate('/', { replace: true })
         return '1'
       }
@@ -162,6 +206,12 @@ function Layout(): JSX.Element {
               <Route path="/live" element={<Live />} />
               <Route path="/library" element={<Library />} />
               <Route path="/douban" element={<Douban />} />
+              <Route path="/local" element={<Local />} />
+              <Route path="/downloads" element={<Downloads />} />
+              <Route path="/nas" element={<Nas />} />
+              <Route path="/ai" element={<Ai />} />
+              <Route path="/privacy" element={<Privacy />} />
+              <Route path="/direct" element={<DirectPlayer />} />
               <Route path="/settings" element={<Settings />} />
             </Routes>
           </ErrorBoundary>

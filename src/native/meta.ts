@@ -214,6 +214,128 @@ async function fetchCredits(id: string): Promise<CreditsResult> {
   return { directors, actors }
 }
 
+/* ------------------------------------------------- 多源补全：TMDB 横图 / 头像 */
+
+let avatarJob: Promise<JsonFile<Record<string, { at: number; url: string }>>> | null = null
+function avatarFile(): Promise<JsonFile<Record<string, { at: number; url: string }>>> {
+  if (!avatarJob) {
+    avatarJob = (async () => {
+      const f = new JsonFile<Record<string, { at: number; url: string }>>('meta-avatar.json', {})
+      await f.load({})
+      return f
+    })()
+  }
+  return avatarJob
+}
+
+function tmdbKey(): string {
+  return String(getSettings().tmdbKey ?? '').trim()
+}
+
+async function tmdbGet(path: string): Promise<any> {
+  const key = tmdbKey()
+  if (!key) return null
+  const sep = path.includes('?') ? '&' : '?'
+  const txt = await httpText(`https://api.themoviedb.org/3${path}${sep}api_key=${encodeURIComponent(key)}&language=zh-CN`, {
+    timeout: 6000,
+    headers: { Accept: 'application/json' }
+  })
+  return JSON.parse(txt)
+}
+
+/** 影片横版背景图：有 TMDB Key 时优先 TMDB，失败返回 null 由页面回退竖版封面 */
+export async function metaBackdrop(
+  name: string,
+  year: string
+): Promise<{ url: string; overview?: string } | null> {
+  if (!tmdbKey() || !name.trim()) return null
+  try {
+    const data = await tmdbGet(`/search/multi?query=${encodeURIComponent(name)}&include_adult=false`)
+    const results: any[] = Array.isArray(data?.results) ? data.results : []
+    const y = yearOf(year)
+    const scored = results
+      .filter((r) => r && r.backdrop_path && (r.media_type === 'movie' || r.media_type === 'tv'))
+      .map((r) => {
+        const title = String(r.title ?? r.name ?? '')
+        const ry = yearOf(String(r.release_date ?? r.first_air_date ?? ''))
+        let sc = 0
+        if (normTitle(title) === normTitle(name)) sc += 50
+        else if (normTitle(title).includes(normTitle(name)) || normTitle(name).includes(normTitle(title))) sc += 25
+        if (y && ry === y) sc += 30
+        sc += Math.min(20, Math.log10(Number(r.popularity ?? 0) + 1) * 4)
+        return { r, sc }
+      })
+      .sort((a, b) => b.sc - a.sc)
+    const top = scored[0]?.r
+    if (!top) return null
+    return {
+      url: `https://image.tmdb.org/t/p/w1280${top.backdrop_path}`,
+      overview: String(top.overview ?? '')
+    }
+  } catch {
+    return null
+  }
+}
+
+/** 多源头像兜底：豆瓣缺头像时，依次试 TMDB 影人、中文维基百科 */
+export async function enrichActorAvatar(name: string, current?: string): Promise<string> {
+  if (current) return current
+  const clean = String(name ?? '').trim()
+  if (!clean) return ''
+  const file = await avatarFile()
+  const hit = file.get()[clean]
+  if (hit && Date.now() - hit.at < 7 * 24 * 3600_000) return hit.url
+  let url = ''
+  try {
+    if (tmdbKey()) {
+      const data = await tmdbGet(`/search/person?query=${encodeURIComponent(clean)}&include_adult=false`)
+      const p = Array.isArray(data?.results)
+        ? data.results.find((x: any) => x?.profile_path)
+        : null
+      if (p?.profile_path) url = `https://image.tmdb.org/t/p/w185${p.profile_path}`
+    }
+  } catch {
+    /* 换下一个来源 */
+  }
+  if (!url) {
+    try {
+      const txt = await httpText(
+        `https://zh.wikipedia.org/api/rest_v1/page/summary/${encodeURIComponent(clean)}?redirect=true`,
+        { timeout: 4500, headers: { Accept: 'application/json' } }
+      )
+      const j = JSON.parse(txt)
+      url = String(j?.thumbnail?.source || j?.originalimage?.source || '').replace(/^http:\/\//, 'https://')
+    } catch {
+      /* 维基不通就留空 */
+    }
+  }
+  file.update((all) => {
+    const next = { ...all, [clean]: { at: Date.now(), url } }
+    if (Object.keys(next).length > 400) {
+      const keys = Object.keys(next)
+      for (const k of keys.slice(0, keys.length - 400)) delete next[k]
+    }
+    return next
+  })
+  return url
+}
+
+async function enrichCreditsAvatars(data: CreditsResult): Promise<CreditsResult> {
+  const targets = data.actors.slice(0, 12).filter((a) => !a.avatar && a.name)
+  if (!targets.length) return data
+  const results = await Promise.allSettled(targets.map((a) => enrichActorAvatar(a.name, a.avatar)))
+  const urls = new Map<string, string>()
+  targets.forEach((a, i) => {
+    const r = results[i]
+    if (r?.status === 'fulfilled' && r.value) urls.set(a.name, r.value)
+  })
+  if (!urls.size) return data
+  return {
+    ...data,
+    actors: data.actors.map((a) => (a.avatar ? a : { ...a, avatar: urls.get(a.name) || '' }))
+  }
+}
+
 export async function metaCredits(
   subjectId: string,
   name: string,
@@ -234,7 +356,8 @@ export async function metaCredits(
       continue
     }
     try {
-      const data = await fetchCredits(id)
+      const raw = await fetchCredits(id)
+      const data = await enrichCreditsAvatars(raw)
       if (data.actors.length || data.directors.length) {
         file.update((all) => {
           const next: CastStore = { ...all, [id]: { at: Date.now(), data } }
@@ -319,13 +442,15 @@ export async function metaActor(actorId: string): Promise<ActorInfo | null> {
         }
       }
     }
-    const avatar = String(
+    const rawAvatar = String(
       info?.cover_img?.url ??
         info?.cover_img ??
         info?.cover?.large?.url ??
         info?.cover?.normal?.url ??
         ''
     ).replace(/^http:\/\//, 'https://')
+    const actorName = String(info?.title ?? '').trim()
+    const avatar = rawAvatar || (await enrichActorAvatar(actorName))
 
     const out: ActorInfo = {
       id,

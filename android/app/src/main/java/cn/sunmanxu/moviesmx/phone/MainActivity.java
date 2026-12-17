@@ -59,6 +59,10 @@ public class MainActivity extends BridgeActivity {
         registerPlugin(ShellPlugin.class);
         registerPlugin(UpdatePlugin.class);
         registerPlugin(FollowPlugin.class);
+        registerPlugin(StoragePlugin.class);
+        registerPlugin(FileDownloadPlugin.class);
+        registerPlugin(MediaPlugin.class);
+        registerPlugin(LanPlugin.class);
         super.onCreate(savedInstanceState);
         handleFollowIntent(getIntent());
 
@@ -282,6 +286,20 @@ public class MainActivity extends BridgeActivity {
         final View decor = getWindow().getDecorView();
         decor.postDelayed(this::repushInsets, 80);
         decor.postDelayed(this::repushInsets, 480);
+    }
+
+    /** 按 Home 离开时，如果正在播放且允许自动画中画，就缩成小窗继续播 */
+    @Override
+    public void onUserLeaveHint() {
+        super.onUserLeaveHint();
+        try {
+            if (Build.VERSION.SDK_INT >= 26 && MediaPlugin.shouldAutoPip() && !isInPictureInPictureMode()) {
+                android.app.PictureInPictureParams.Builder b = new android.app.PictureInPictureParams.Builder()
+                        .setAspectRatio(new android.util.Rational(16, 9));
+                if (Build.VERSION.SDK_INT >= 31) b.setAutoEnterEnabled(true);
+                enterPictureInPictureMode(b.build());
+            }
+        } catch (Throwable ignore) {}
     }
 
     /** 横竖屏切换 Activity 不重建（configChanges 接管了），insets 会变，重新推一遍 */

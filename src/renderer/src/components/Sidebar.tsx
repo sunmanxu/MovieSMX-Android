@@ -11,6 +11,11 @@ const NAV = [
   { to: '/continue', label: '继续观看', icon: 'continue' as const },
   { to: '/follows', label: '追剧', icon: 'bell' as const },
   { to: '/live', label: '电视直播', icon: 'live' as const },
+  { to: '/ai', label: 'AI 找片', icon: 'sparkle' as const },
+  { to: '/local', label: '本地视频', icon: 'folder' as const },
+  { to: '/downloads', label: '我的下载', icon: 'download' as const },
+  { to: '/nas', label: 'NAS 片库', icon: 'globe' as const },
+  { to: '/privacy', label: '隐私空间', icon: 'lock' as const },
   { to: '/library', label: '收藏', icon: 'star' as const },
   { to: '/douban', label: '豆瓣', icon: 'douban' as const },
   { to: '/settings', label: '设置', icon: 'settings' as const }
