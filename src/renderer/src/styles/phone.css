@@ -174,7 +174,7 @@ textarea {
   left: 0;
   width: min(74vw, 286px);
   z-index: 90;
-  padding: calc(10px + var(--inset-top)) 10px calc(10px + var(--inset-bottom));
+  padding: calc(10px + var(--inset-top)) 6px calc(10px + var(--inset-bottom));
   border-right: 1px solid var(--line);
   box-shadow: 18px 0 48px rgba(0, 0, 0, 0.6);
   overflow-y: auto;
@@ -226,7 +226,7 @@ textarea {
 
 .nav-item {
   height: 46px;
-  padding: 0 12px;
+  padding: 0 9px;
   font-size: 14.5px;
   border-radius: 11px;
 }
@@ -1628,7 +1628,7 @@ body.mx-idle .player-top {
   /* 左侧抽屉：369 高塞不下竖屏那套（品牌 62 + 6×46 + 脚注），压缩一档并且脚注让位 */
   .sidebar {
     width: 268px;
-    padding: calc(8px + var(--inset-top)) 8px calc(8px + var(--inset-bottom));
+    padding: calc(8px + var(--inset-top)) 6px calc(8px + var(--inset-bottom));
     box-shadow: 12px 0 32px rgba(0, 0, 0, 0.55);
   }
 
@@ -1658,7 +1658,7 @@ body.mx-idle .player-top {
 
   .nav-item {
     height: 38px;
-    padding: 0 10px;
+    padding: 0 8px;
     font-size: 13.5px;
     border-radius: 10px;
   }
@@ -1718,7 +1718,7 @@ body.mx-idle .player-top {
   /* 抽屉是贴着左边的整块面板，摄像头在左时内容跟着右移 */
   .sidebar {
     width: calc(268px + var(--cut-left));
-    padding-left: calc(8px + var(--cut-left));
+    padding-left: calc(6px + var(--cut-left));
   }
 
   .dmx-panel {

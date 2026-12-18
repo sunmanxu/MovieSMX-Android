@@ -607,7 +607,7 @@ export function Detail(): JSX.Element {
           }}
         >
           <Icon name="play" size={16} />
-          {saved ? `继续播放 · ${saved.epName || `第 ${saved.epIndex + 1} 集`}` : '立即播放'}
+          {saved ? '继续播放' : '立即播放'}
         </button>
         <button
           type="button"

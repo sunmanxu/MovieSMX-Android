@@ -1,5 +1,5 @@
 import type { ActorInfo, ActorWork, Credit, DoubanComment, DoubanMeta, FilmMeta } from '@shared/types'
-import { httpText } from './http'
+import { httpBuffer, httpText } from './http'
 import { JsonFile } from './store'
 import { getSettings } from './stores'
 
@@ -97,7 +97,7 @@ function normTitle(s: string): string {
     .toLowerCase()
 }
 
-async function getJson(url: string, referer: string): Promise<any> {
+async function getJson(url: string, referer: string, timeout = 10000, retries = 1): Promise<any> {
   let cookie = ''
   try {
     cookie = String((getSettings() as unknown as { doubanCookie?: string }).doubanCookie ?? '').trim()
@@ -110,7 +110,7 @@ async function getJson(url: string, referer: string): Promise<any> {
     Accept: 'application/json, text/plain, */*'
   }
   if (cookie) headers.Cookie = cookie
-  const txt = await httpText(url, { timeout: 10000, retries: 1, headers })
+  const txt = await httpText(url, { timeout, retries, headers })
   return JSON.parse(txt) as unknown
 }
 
@@ -126,7 +126,12 @@ interface SearchCand {
 
 const searchCache = new Map<string, { at: number; data: SearchCand[] }>()
 
-async function searchDouban(name: string, year: string): Promise<SearchCand[]> {
+async function searchDouban(
+  name: string,
+  year: string,
+  timeout = 10000,
+  retries = 1
+): Promise<SearchCand[]> {
   const want = normTitle(name)
   if (!want) return []
   const ck = `${want}|${yearOf(year)}`
@@ -139,7 +144,7 @@ async function searchDouban(name: string, year: string): Promise<SearchCand[]> {
   ]
   for (const url of urls) {
     try {
-      const data = await getJson(url, 'https://m.douban.com/search/')
+      const data = await getJson(url, 'https://m.douban.com/search/', timeout, retries)
       const items: any[] = data?.subjects?.items ?? data?.items ?? []
       const found: SearchCand[] = []
       const seen = new Set<string>()
@@ -243,38 +248,522 @@ async function tmdbGet(path: string): Promise<any> {
   return JSON.parse(txt)
 }
 
-/** 影片横版背景图：有 TMDB Key 时优先 TMDB，失败返回 null 由页面回退竖版封面 */
+/* ------------------------------------------------------- 首页/详情横版背景图 */
+
+interface BackdropCandidate {
+  url: string
+  referer?: string
+  score: number
+  overview?: string
+}
+
+type BackdropEntry = { at: number; url: string; referer?: string; source: string }
+type BackdropStore = Record<string, BackdropEntry>
+type BackdropResult = { url: string; overview?: string }
+
+const BACKDROP_TTL = 7 * 24 * 3600_000
+const BACKDROP_FAIL_TTL = 30 * 60_000
+const BACKDROP_MEM_TTL = 12 * 3600_000
+const MAX_BACKDROP_ENTRIES = 120
+const MAX_BACKDROP_MEM = 16
+
+let backdropJob: Promise<JsonFile<BackdropStore>> | null = null
+function backdropFile(): Promise<JsonFile<BackdropStore>> {
+  if (!backdropJob) {
+    backdropJob = (async () => {
+      const f = new JsonFile<BackdropStore>('meta-backdrop.json', {})
+      await f.load({})
+      return f
+    })()
+  }
+  return backdropJob
+}
+
+const backdropMem = new Map<string, { at: number; url: string; overview?: string }>()
+const backdropInflight = new Map<string, Promise<BackdropResult | null>>()
+
+function pruneBackdrops(all: BackdropStore): void {
+  const keys = Object.keys(all)
+  if (keys.length <= MAX_BACKDROP_ENTRIES) return
+  keys
+    .sort((a, b) => (all[a]?.at ?? 0) - (all[b]?.at ?? 0))
+    .slice(0, keys.length - MAX_BACKDROP_ENTRIES)
+    .forEach((k) => delete all[k])
+}
+
+function keepBackdropBlob(key: string, url: string, overview?: string): void {
+  backdropMem.delete(key)
+  backdropMem.set(key, { at: Date.now(), url, overview })
+  if (backdropMem.size <= MAX_BACKDROP_MEM) return
+  const oldest = backdropMem.keys().next().value
+  if (oldest === undefined) return
+  const old = backdropMem.get(oldest)
+  if (old?.url.startsWith('blob:')) {
+    try {
+      URL.revokeObjectURL(old.url)
+    } catch {
+      /* ignore */
+    }
+  }
+  backdropMem.delete(oldest)
+}
+
+function backdropMime(b: Uint8Array): string {
+  if (b[0] === 0x89 && b[1] === 0x50) return 'image/png'
+  if (b[0] === 0x47 && b[1] === 0x49) return 'image/gif'
+  if (b[8] === 0x57 && b[9] === 0x45 && b[10] === 0x42 && b[11] === 0x50) return 'image/webp'
+  if (b[4] === 0x66 && b[5] === 0x74 && b[6] === 0x79 && b[7] === 0x70) return 'image/avif'
+  return 'image/jpeg'
+}
+
+/** 读取图片头尺寸，用来过滤竖版海报/头像，避免把竖图铺进横幅 */
+function imageDims(b: Uint8Array): { w: number; h: number } | null {
+  if (b.length < 24) return null
+  if (b[0] === 0x89 && b[1] === 0x50 && b[2] === 0x4e && b[3] === 0x47) {
+    const w = (((b[16] << 24) | (b[17] << 16) | (b[18] << 8) | b[19]) >>> 0)
+    const h = (((b[20] << 24) | (b[21] << 16) | (b[22] << 8) | b[23]) >>> 0)
+    return w && h ? { w, h } : null
+  }
+  if (b[0] === 0x47 && b[1] === 0x49 && b[2] === 0x46) {
+    const w = b[6] | (b[7] << 8)
+    const h = b[8] | (b[9] << 8)
+    return w && h ? { w, h } : null
+  }
+  if (b[8] === 0x57 && b[9] === 0x45 && b[10] === 0x42 && b[11] === 0x50) {
+    if (b[12] === 0x56 && b[13] === 0x50 && b[14] === 0x38 && b[15] === 0x58) {
+      const w = 1 + (b[24] | (b[25] << 8) | (b[26] << 16))
+      const h = 1 + (b[27] | (b[28] << 8) | (b[29] << 16))
+      return w && h ? { w, h } : null
+    }
+    if (b[12] === 0x56 && b[13] === 0x50 && b[14] === 0x38 && b[15] === 0x20) {
+      const w = (b[26] | (b[27] << 8)) & 0x3fff
+      const h = (b[28] | (b[29] << 8)) & 0x3fff
+      return w && h ? { w, h } : null
+    }
+  }
+  if (b[0] === 0xff && b[1] === 0xd8) {
+    let i = 2
+    while (i + 9 < b.length) {
+      if (b[i] !== 0xff) {
+        i++
+        continue
+      }
+      const marker = b[i + 1]
+      if (marker === 0xff) {
+        i++
+        continue
+      }
+      if (marker === 0xd8 || marker === 0x01 || (marker >= 0xd0 && marker <= 0xd7)) {
+        i += 2
+        continue
+      }
+      if (marker === 0xda || marker === 0xd9) break
+      const len = (b[i + 2] << 8) | b[i + 3]
+      if (len < 2) break
+      if (marker >= 0xc0 && marker <= 0xc3) {
+        const h = (b[i + 5] << 8) | b[i + 6]
+        const w = (b[i + 7] << 8) | b[i + 8]
+        return w && h ? { w, h } : null
+      }
+      i += 2 + len
+    }
+  }
+  return null
+}
+
+function cropScore(w: number, h: number): number {
+  if (!w || !h) return 0
+  const ratio = w / h
+  if (ratio < 1.3 || ratio > 2.8) return -999
+  return 50 - Math.abs(ratio - 16 / 9) * 24 + Math.min(18, Math.log10(Math.max(1, w)) * 5)
+}
+
+function cleanHttpUrl(v: unknown): string {
+  const s = String(v ?? '').trim()
+  if (!s) return ''
+  if (s.startsWith('//')) return `https:${s}`
+  return s.replace(/^http:\/\//i, 'https://')
+}
+
+function decodeHtml(s: string): string {
+  return s
+    .replace(/&quot;/g, '"')
+    .replace(/&#0*39;|&apos;/g, "'")
+    .replace(/&lt;/g, '<')
+    .replace(/&gt;/g, '>')
+    .replace(/&amp;/g, '&')
+}
+
+function quickDoubanJson(url: string, referer: string, timeout = 6000): Promise<any> {
+  let cookie = ''
+  try {
+    cookie = String((getSettings() as unknown as { doubanCookie?: string }).doubanCookie ?? '').trim()
+  } catch {
+    /* ignore */
+  }
+  const headers: Record<string, string> = {
+    'User-Agent': UA_MOBILE,
+    Referer: referer,
+    Accept: 'application/json, text/plain, */*'
+  }
+  if (cookie) headers.Cookie = cookie
+  return httpText(url, { timeout, retries: 0, headers }).then((txt) => JSON.parse(txt) as unknown)
+}
+
+async function tmdbBackdropCandidates(name: string, year: string): Promise<BackdropCandidate[]> {
+  if (!tmdbKey()) return []
+  const data = await tmdbGet(`/search/multi?query=${encodeURIComponent(name)}&include_adult=false`)
+  const results: any[] = Array.isArray(data?.results) ? data.results : []
+  const y = yearOf(year)
+  const scored = results
+    .filter((r) => r && r.backdrop_path && (r.media_type === 'movie' || r.media_type === 'tv'))
+    .map((r) => {
+      const title = String(r.title ?? r.name ?? '')
+      const ry = yearOf(String(r.release_date ?? r.first_air_date ?? ''))
+      let sc = 0
+      if (normTitle(title) === normTitle(name)) sc += 50
+      else if (normTitle(title).includes(normTitle(name)) || normTitle(name).includes(normTitle(title))) sc += 25
+      if (y && ry === y) sc += 30
+      sc += Math.min(20, Math.log10(Number(r.popularity ?? 0) + 1) * 4)
+      return { r, sc }
+    })
+    .sort((a, b) => b.sc - a.sc)
+  const top = scored[0]?.r
+  if (!top) return []
+
+  const out: BackdropCandidate[] = []
+  const overview = String(top.overview ?? '')
+  if (top.id && top.media_type) {
+    try {
+      const images = await tmdbGet(`/${top.media_type}/${top.id}/images`)
+      const backs: any[] = Array.isArray(images?.backdrops) ? images.backdrops : []
+      const ranked = backs
+        .map((b) => ({ b, sc: cropScore(Number(b.width ?? 0), Number(b.height ?? 0)) }))
+        .filter((x) => x.sc > -900 && x.b?.file_path)
+        .sort((a, b) => b.sc - a.sc)
+      for (const x of ranked.slice(0, 4)) {
+        out.push({
+          url: `https://image.tmdb.org/t/p/original${x.b.file_path}`,
+          referer: 'https://www.themoviedb.org/',
+          score: x.sc + 40,
+          overview
+        })
+      }
+    } catch {
+      /* 用搜索结果里的 backdrop 兜底 */
+    }
+  }
+  if (!out.length && top.backdrop_path) {
+    out.push({
+      url: `https://image.tmdb.org/t/p/w1280${top.backdrop_path}`,
+      referer: 'https://www.themoviedb.org/',
+      score: 60,
+      overview
+    })
+  }
+  return out
+}
+
+async function doubanBackdropCandidates(name: string, year: string): Promise<BackdropCandidate[]> {
+  const cands = await searchDouban(name, year, 3500, 0)
+  const wy = yearOf(year)
+  const out: BackdropCandidate[] = []
+  const seen = new Set<string>()
+  for (const cand of cands.slice(0, 2)) {
+    const py = yearOf(cand.year)
+    if (wy && py && Math.abs(py - wy) > 2) continue
+    try {
+      const data = await quickDoubanJson(
+        `https://m.douban.com/rexxar/api/v2/movie/${cand.id}/photos?start=0&count=40&type=S&for_mobile=1`,
+        `https://m.douban.com/movie/subject/${cand.id}/`
+      )
+      const photos: any[] = Array.isArray(data?.photos) ? data.photos : []
+      const local: BackdropCandidate[] = []
+      for (const p of photos) {
+        const img = p?.image?.large ?? p?.image?.normal ?? p?.image?.raw
+        const w = Number(img?.width ?? 0)
+        const h = Number(img?.height ?? 0)
+        const url = cleanHttpUrl(img?.url)
+        if (!url || seen.has(url)) continue
+        const sc = cropScore(w, h)
+        if (sc < -900 || w < 640) continue
+        seen.add(url)
+        const likes = Number(p?.likers_count ?? 0) + Number(p?.comments_count ?? 0)
+        local.push({
+          url,
+          referer: 'https://movie.douban.com/',
+          score: 60 + sc + Math.min(12, Math.log10(likes + 1) * 4)
+        })
+      }
+      local.sort((a, b) => b.score - a.score)
+      out.push(...local.slice(0, 4))
+      if (out.length >= 4) break
+    } catch {
+      /* 换下一个条目 */
+    }
+  }
+  return out
+}
+
+async function bingBackdropCandidates(name: string, year: string): Promise<BackdropCandidate[]> {
+  const q = encodeURIComponent(`${name}${year ? ` ${year}` : ''} 电影 剧照 横图`)
+  const html = await httpText(`https://cn.bing.com/images/async?q=${q}&first=0&count=24&mmasync=1`, {
+    timeout: 5500,
+    retries: 0,
+    headers: { Referer: `https://cn.bing.com/images/search?q=${q}` }
+  })
+  const want = normTitle(name)
+  const y = String(yearOf(year) || '')
+  const out: BackdropCandidate[] = []
+  const seen = new Set<string>()
+  const re = /\bm="([^"]+)"/g
+  let m: RegExpExecArray | null
+  while ((m = re.exec(html)) && out.length < 8) {
+    let j: any
+    try {
+      j = JSON.parse(decodeHtml(m[1]))
+    } catch {
+      continue
+    }
+    const url = cleanHttpUrl(j?.murl)
+    if (!url || seen.has(url)) continue
+    const hay = normTitle(`${j?.t ?? ''} ${j?.desc ?? ''} ${j?.purl ?? ''}`)
+    if (want && !hay.includes(want)) continue
+    seen.add(url)
+    const dimMatch =
+      /(?:^|[\/_-])w(\d{2,5})h(\d{2,5})(?:[\/_.-]|$)/i.exec(url) ||
+      /[?&](?:w|width)=(\d{2,5}).*?[?&](?:h|height)=(\d{2,5})/i.exec(url)
+    const w = dimMatch ? Number(dimMatch[1]) : 0
+    const h = dimMatch ? Number(dimMatch[2]) : 0
+    if (w && h && (w / h < 1.3 || w / h > 2.8)) continue
+    out.push({
+      url,
+      referer: 'https://cn.bing.com/',
+      score: 55 + (y && hay.includes(y) ? 12 : 0) + cropScore(w, h)
+    })
+  }
+  return out.sort((a, b) => b.score - a.score)
+}
+
+async function so360BackdropCandidates(name: string, year: string): Promise<BackdropCandidate[]> {
+  const q = encodeURIComponent(`${name}${year ? ` ${year}` : ''} 剧照`)
+  const data = await quickJsonWithHeaders(`https://image.so.com/j?q=${q}&src=srp&sn=0&pn=24`, 'https://image.so.com/', 5000)
+  const list: any[] = Array.isArray(data?.list) ? data.list : []
+  const want = normTitle(name)
+  const y = String(yearOf(year) || '')
+  const out: BackdropCandidate[] = []
+  const seen = new Set<string>()
+  for (const it of list) {
+    const url = cleanHttpUrl(it?.img || it?.thumb_bak || it?.thumb)
+    if (!url || seen.has(url)) continue
+    const w = Number(it?.width ?? 0)
+    const h = Number(it?.height ?? 0)
+    const sc = cropScore(w, h)
+    if (sc < -900 || w < 640) continue
+    const hay = normTitle(`${it?.title ?? ''} ${it?.litetitle ?? ''}`)
+    if (want && !hay.includes(want)) continue
+    seen.add(url)
+    out.push({
+      url,
+      referer: 'https://image.so.com/',
+      score: 50 + sc + (y && hay.includes(y) ? 12 : 0)
+    })
+  }
+  return out.sort((a, b) => b.score - a.score).slice(0, 6)
+}
+
+async function baiduBackdropCandidates(name: string, year: string): Promise<BackdropCandidate[]> {
+  const q = encodeURIComponent(`${name}${year ? ` ${year}` : ''} 剧照`)
+  const data = await quickJsonWithHeaders(
+    `https://image.baidu.com/search/acjson?tn=resultjson_com&ipn=rj&word=${q}&pn=0&rn=24`,
+    'https://image.baidu.com/',
+    5000
+  )
+  const arr: any[] = Array.isArray(data?.data) ? data.data : []
+  const want = normTitle(name)
+  const y = String(yearOf(year) || '')
+  const out: BackdropCandidate[] = []
+  const seen = new Set<string>()
+  for (const it of arr) {
+    if (!it) continue
+    const url = cleanHttpUrl(it.middleURL || it.hoverURL || it.thumbURL || it.replaceUrl?.[0]?.ObjURL)
+    if (!url || seen.has(url)) continue
+    const w = Number(it.width ?? 0)
+    const h = Number(it.height ?? 0)
+    const sc = cropScore(w, h)
+    if (sc < -900 || w < 640) continue
+    const hay = normTitle(decodeHtml(String(it.fromPageTitleEnc || it.fromPageTitle || '')))
+    if (want && hay && !hay.includes(want)) continue
+    seen.add(url)
+    out.push({
+      url,
+      referer: 'https://image.baidu.com/',
+      score: 35 + sc + (hay.includes(want) ? 30 : 0) + (y && hay.includes(y) ? 12 : 0)
+    })
+  }
+  return out.sort((a, b) => b.score - a.score).slice(0, 6)
+}
+
+async function quickJsonWithHeaders(url: string, referer: string, timeout: number): Promise<any> {
+  const txt = await httpText(url, {
+    timeout,
+    retries: 0,
+    headers: {
+      'User-Agent':
+        'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36',
+      Referer: referer,
+      Accept: 'application/json, text/plain, */*'
+    }
+  })
+  return JSON.parse(txt) as unknown
+}
+
+async function fetchBackdropBlob(cand: BackdropCandidate): Promise<string> {
+  const buf = await httpBuffer(cand.url, {
+    timeout: 6500,
+    retries: 0,
+    referer: cand.referer,
+    headers: { Accept: 'image/avif,image/webp,image/apng,image/*,*/*;q=0.8' }
+  })
+  if (!buf || buf.byteLength < 4096) throw new Error('横幅图片为空')
+  const bytes = new Uint8Array(buf)
+  const dims = imageDims(bytes)
+  if (dims) {
+    const ratio = dims.w / dims.h
+    if (ratio < 1.25 || ratio > 3.2 || dims.w < 480) throw new Error('不是横版图片')
+  }
+  return URL.createObjectURL(new Blob([buf], { type: backdropMime(bytes) }))
+}
+
+/** 同一线路取前几张并发下载，谁先成功用谁，避免单张图床慢拖住整个首页 */
+function fetchFirstBackdrop(
+  cands: BackdropCandidate[],
+  limit: number
+): Promise<{ cand: BackdropCandidate; url: string } | null> {
+  const list = cands.slice(0, limit)
+  if (!list.length) return Promise.resolve(null)
+  return new Promise((resolve) => {
+    let left = list.length
+    let done = false
+    for (const cand of list) {
+      fetchBackdropBlob(cand)
+        .then((url) => {
+          if (done) {
+            try {
+              URL.revokeObjectURL(url)
+            } catch {
+              /* ignore */
+            }
+            return
+          }
+          done = true
+          resolve({ cand, url })
+        })
+        .catch(() => {
+          left--
+          if (!left && !done) resolve(null)
+        })
+    }
+  })
+}
+
+async function resolveBackdrop(name: string, year: string, key: string): Promise<BackdropResult | null> {
+  const file = await backdropFile()
+  const cached = file.get()[key]
+  if (cached && Date.now() - cached.at < BACKDROP_TTL) {
+    if (!cached.url) {
+      if (Date.now() - cached.at < BACKDROP_FAIL_TTL) return null
+    } else {
+      try {
+        const blobUrl = await fetchBackdropBlob({ url: cached.url, referer: cached.referer, score: 0 })
+        keepBackdropBlob(key, blobUrl)
+        return { url: blobUrl }
+      } catch {
+        /* 旧图失效，重新走一遍来源 */
+      }
+    }
+  }
+
+  // 线路顺序：TMDB → 豆瓣官方剧照 → 必应图片 → 360 图片 → 百度图片（最后兜底）
+  const providers: Array<{ name: string; run: (n: string, y: string) => Promise<BackdropCandidate[]> }> = [
+    { name: 'tmdb', run: tmdbBackdropCandidates },
+    { name: 'douban', run: doubanBackdropCandidates },
+    { name: 'bing', run: bingBackdropCandidates },
+    { name: '360', run: so360BackdropCandidates },
+    { name: 'baidu', run: baiduBackdropCandidates }
+  ]
+
+  for (const provider of providers) {
+    let list: BackdropCandidate[] = []
+    try {
+      list = await provider.run(name, year)
+    } catch {
+      continue
+    }
+    if (!list.length) continue
+    const picked = await fetchFirstBackdrop(list, provider.name === 'douban' || provider.name === 'tmdb' ? 2 : 3)
+    if (picked) {
+      keepBackdropBlob(key, picked.url, picked.cand.overview)
+      file.update((all) => {
+        const next: BackdropStore = {
+          ...all,
+          [key]: {
+            at: Date.now(),
+            url: picked.cand.url,
+            referer: picked.cand.referer,
+            source: provider.name
+          }
+        }
+        pruneBackdrops(next)
+        return next
+      })
+      return { url: picked.url, overview: picked.cand.overview }
+    }
+  }
+
+  file.update((all) => {
+    const next: BackdropStore = {
+      ...all,
+      [key]: { at: Date.now(), url: '', referer: '', source: 'none' }
+    }
+    pruneBackdrops(next)
+    return next
+  })
+  return null
+}
+
+/** 影片横版背景图：多线路获取并下载为本地 blob，避免豆瓣等图床防盗链导致空白 */
 export async function metaBackdrop(
   name: string,
   year: string
 ): Promise<{ url: string; overview?: string } | null> {
-  if (!tmdbKey() || !name.trim()) return null
-  try {
-    const data = await tmdbGet(`/search/multi?query=${encodeURIComponent(name)}&include_adult=false`)
-    const results: any[] = Array.isArray(data?.results) ? data.results : []
-    const y = yearOf(year)
-    const scored = results
-      .filter((r) => r && r.backdrop_path && (r.media_type === 'movie' || r.media_type === 'tv'))
-      .map((r) => {
-        const title = String(r.title ?? r.name ?? '')
-        const ry = yearOf(String(r.release_date ?? r.first_air_date ?? ''))
-        let sc = 0
-        if (normTitle(title) === normTitle(name)) sc += 50
-        else if (normTitle(title).includes(normTitle(name)) || normTitle(name).includes(normTitle(title))) sc += 25
-        if (y && ry === y) sc += 30
-        sc += Math.min(20, Math.log10(Number(r.popularity ?? 0) + 1) * 4)
-        return { r, sc }
-      })
-      .sort((a, b) => b.sc - a.sc)
-    const top = scored[0]?.r
-    if (!top) return null
-    return {
-      url: `https://image.tmdb.org/t/p/w1280${top.backdrop_path}`,
-      overview: String(top.overview ?? '')
+  const clean = String(name ?? '').trim()
+  if (!clean) return null
+  const key = metaKey(clean, year)
+  const mem = backdropMem.get(key)
+  if (mem && Date.now() - mem.at < BACKDROP_MEM_TTL) return { url: mem.url, overview: mem.overview }
+  const running = backdropInflight.get(key)
+  if (running) return running
+  const job = (async () => {
+    let r = await resolveBackdrop(clean, year, key)
+    if (r || !String(year ?? '').trim()) return r
+    /* 带年份搜不到时（片名带副标题、年份偏差等），退回不带年份再找一次 */
+    const plainKey = metaKey(clean, '')
+    if (plainKey === key) return r
+    r = await resolveBackdrop(clean, '', plainKey)
+    if (r) {
+      const file = await backdropFile()
+      const hit = file.get()[plainKey]
+      if (hit?.url) {
+        file.update((all) => ({ ...all, [key]: { ...hit } }))
+      }
     }
-  } catch {
-    return null
-  }
+    return r
+  })().finally(() => {
+    backdropInflight.delete(key)
+  })
+  backdropInflight.set(key, job)
+  return job
 }
 
 /** 多源头像兜底：豆瓣缺头像时，依次试 TMDB 影人、中文维基百科 */

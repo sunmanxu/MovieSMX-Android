@@ -148,7 +148,8 @@ export function applyTheme(s: AppSettings): void {
     '--mx-bg-opacity': String(Math.max(0, Math.min(100, s.bgStrength ?? 35)) / 100),
     '--mx-bg-blur': `${Math.max(0, Math.min(30, s.bgBlur ?? 10))}px`,
     '--mx-bg-size': s.customBg ? 'cover' : '100% 100%',
-    '--mx-side-bg': light ? 'rgba(255,255,255,0.42)' : 'rgba(9,11,15,0.42)'
+    '--mx-side-bg': light ? 'rgba(255,255,255,0.42)' : 'rgba(9,11,15,0.42)',
+    '--mx-side-panel-bg': light ? 'rgba(248,250,252,0.82)' : 'rgba(9,11,15,0.78)'
   }
   for (const [k, v] of Object.entries(vars)) root.style.setProperty(k, v)
 

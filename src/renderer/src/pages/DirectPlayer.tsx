@@ -4,6 +4,17 @@ import Artplayer from 'artplayer'
 import Hls from 'hls.js'
 import { Icon } from '@/components/Icon'
 import { makeNativeLoader } from '@/lib/hlsLoader'
+import { saveDownloadProgress } from '@/lib/downloadProgress'
+
+export interface DirectEpisode {
+  url: string
+  subtitle?: string
+  local?: boolean
+  hls?: boolean
+  startAt?: number
+  /** 离线下载任务 id：进度直接存 localStorage，刷新后仍能续播 */
+  progressKey?: string
+}
 
 export interface DirectPayload {
   url: string
@@ -11,7 +22,7 @@ export interface DirectPayload {
   subtitle?: string
   referer?: string
   headers?: Record<string, string>
-  /** 本地/离线文件（https://localhost/...）不需要走原生 HTTP 加载器 */
+  /** 本地/离线文件（http(s)://localhost/...）不需要走原生 HTTP 加载器 */
   local?: boolean
   /** 续播位置（秒） */
   startAt?: number
@@ -22,9 +33,26 @@ export interface DirectPayload {
   /** 是否是 HLS（否则按扩展名/URL 判断） */
   hls?: boolean
   preferNative?: boolean
+  /** 下载任务 id：进度直接存 localStorage */
+  progressKey?: string
+  /** 离线电视剧：按集播放，播完自动下一集 */
+  playlist?: DirectEpisode[]
+  /** 从 playlist 的第几集开始 */
+  playlistIndex?: number
 }
 
 const STORE_KEY = 'mx.direct.payload'
+
+function readStoredPayload(): DirectPayload | null {
+  try {
+    const raw = sessionStorage.getItem(STORE_KEY) || ''
+    if (!raw) return null
+    const p = JSON.parse(raw) as DirectPayload
+    return p && typeof p === 'object' ? p : null
+  } catch {
+    return null
+  }
+}
 
 export function setDirectPayload(p: DirectPayload, replace = false): void {
   try {
@@ -45,43 +73,94 @@ export function setDirectPayload(p: DirectPayload, replace = false): void {
   else window.dispatchEvent(new HashChangeEvent('hashchange'))
 }
 
+/** 把原始 payload 归一化成当前这一集（支持无 playlist 的单片播放） */
+function currentEpisode(payload: DirectPayload, idx: number): { ep: DirectEpisode; index: number; total: number } {
+  const list = payload.playlist?.length ? payload.playlist : null
+  if (!list) {
+    return {
+      ep: {
+        url: payload.url,
+        subtitle: payload.subtitle,
+        local: payload.local,
+        hls: payload.hls,
+        startAt: payload.startAt,
+        progressKey: payload.progressKey
+      },
+      index: 0,
+      total: 1
+    }
+  }
+  const safe = Math.max(0, Math.min(list.length - 1, Number.isFinite(idx) ? idx : 0))
+  return { ep: list[safe], index: safe, total: list.length }
+}
+
 export function DirectPlayer(): JSX.Element {
   const navigate = useNavigate()
   const stageRef = useRef<HTMLDivElement | null>(null)
-  const [title, setTitle] = useState('本地播放')
-  const [subtitle, setSubtitle] = useState('')
+  const [payload] = useState<DirectPayload | null>(() => readStoredPayload())
+  const [idx, setIdx] = useState<number>(() => {
+    const p = readStoredPayload()
+    const total = p?.playlist?.length ?? 0
+    if (!p || total <= 0) return 0
+    const wanted = Number(p.playlistIndex ?? 0)
+    return Math.max(0, Math.min(total - 1, Number.isFinite(wanted) ? wanted : 0))
+  })
   const [error, setError] = useState('')
   const [loading, setLoading] = useState(true)
+  const [nextHint, setNextHint] = useState('')
+  const [retryTick, setRetryTick] = useState(0)
   const artRef = useRef<Artplayer | null>(null)
   const hlsRef = useRef<Hls | null>(null)
-  const payloadRef = useRef<DirectPayload | null>(null)
+
+  const view = payload ? currentEpisode(payload, idx) : null
+  const title = payload?.title || '本地播放'
+  const subtitle = view?.ep.subtitle ?? payload?.subtitle ?? ''
 
   useEffect(() => {
-    let raw = ''
+    if (!payload?.url && !payload?.playlist?.length) navigate('/', { replace: true })
+  }, [navigate, payload])
+
+  // 自动连播换集后把当前下标写回 sessionStorage，页面刷新/重试不会跳回第一集
+  useEffect(() => {
+    if (!payload) return
     try {
-      raw = sessionStorage.getItem(STORE_KEY) || ''
+      const raw = sessionStorage.getItem(STORE_KEY)
+      if (!raw) return
+      const stored = JSON.parse(raw) as DirectPayload
+      stored.playlistIndex = idx
+      sessionStorage.setItem(STORE_KEY, JSON.stringify(stored))
     } catch {
       /* ignore */
     }
-    if (!raw) {
-      navigate('/', { replace: true })
-      return
+  }, [idx, payload])
+
+  useEffect(() => {
+    if (!payload) return
+    const { ep, index: curIdx, total } = currentEpisode(payload, idx)
+    const url = ep?.url || ''
+    if (!url) return
+    const stage = stageRef.current
+    if (!stage) return
+
+    let alive = true
+    let nextTimer = 0
+    setError('')
+    setLoading(true)
+    setNextHint('')
+
+    // 进度回传优先级：页面显式回调 > 离线下载任务 key > 本地视频库 localId
+    let onProgress: DirectPayload['onProgress'] = (
+      window as unknown as { __mxDirectProgress?: DirectPayload['onProgress'] }
+    ).__mxDirectProgress
+    if (!onProgress && ep.progressKey) {
+      const key = ep.progressKey
+      onProgress = (pos, dur) => {
+        saveDownloadProgress(key, pos, dur)
+      }
     }
-    let p: DirectPayload
-    try {
-      p = JSON.parse(raw) as DirectPayload
-    } catch {
-      navigate('/', { replace: true })
-      return
-    }
-    if (!p?.url) {
-      navigate('/', { replace: true })
-      return
-    }
-    p.onProgress = (window as unknown as { __mxDirectProgress?: DirectPayload['onProgress'] }).__mxDirectProgress
-    if (!p.onProgress && p.localId) {
-      const localId = p.localId
-      p.onProgress = (pos, dur) => {
+    if (!onProgress && payload.localId) {
+      const localId = payload.localId
+      onProgress = (pos, dur) => {
         try {
           window.api.localVideos.saveProgress(localId, pos, dur)
         } catch {
@@ -89,19 +168,11 @@ export function DirectPlayer(): JSX.Element {
         }
       }
     }
-    payloadRef.current = p
-    setTitle(p.title || '本地播放')
-    setSubtitle(p.subtitle || '')
 
-    const stage = stageRef.current
-    if (!stage) return
-    let alive = true
-    setError('')
-    setLoading(true)
-
-    const isLocal = p.local || /^https:\/\/localhost\/|^file:\/\/|^content:\/\//i.test(p.url)
-    const isHls = p.hls || /\.m3u8(\?|$)/i.test(p.url)
-    const nativeLoader = !isLocal && p.preferNative !== false ? makeNativeLoader(p.referer, p.headers) : undefined
+    const isLocal =
+      Boolean(ep.local || payload.local) || /^https?:\/\/localhost\/|^file:\/\/|^content:\/\//i.test(url)
+    const isHls = Boolean(ep.hls || payload.hls) || /\.m3u8(\?|$)/i.test(url)
+    const nativeLoader = !isLocal && payload.preferNative !== false ? makeNativeLoader(payload.referer, payload.headers) : undefined
 
     const cleanupHls = (): void => {
       if (hlsRef.current) {
@@ -114,10 +185,10 @@ export function DirectPlayer(): JSX.Element {
       }
     }
 
-    const hlsPlay = (video: HTMLVideoElement, url: string, art: Artplayer): void => {
+    const hlsPlay = (video: HTMLVideoElement, source: string, art: Artplayer): void => {
       cleanupHls()
       if (!Hls.isSupported()) {
-        if (video.canPlayType('application/vnd.apple.mpegurl')) video.src = url
+        if (video.canPlayType('application/vnd.apple.mpegurl')) video.src = source
         else setError('这个环境不支持 HLS 播放')
         return
       }
@@ -127,20 +198,21 @@ export function DirectPlayer(): JSX.Element {
         manifestLoadingMaxRetry: 2,
         levelLoadingMaxRetry: 2,
         fragLoadingMaxRetry: 2,
-        loader: nativeLoader,
-        xhrSetup: p.headers
+        ...(nativeLoader ? { loader: nativeLoader } : {}),
+        xhrSetup: payload.headers
           ? (xhr): void => {
               try {
-                for (const [k, v] of Object.entries(p.headers || {})) xhr.setRequestHeader(k, v)
+                for (const [k, v] of Object.entries(payload.headers || {})) xhr.setRequestHeader(k, v)
               } catch {
                 /* ignore */
               }
             }
           : undefined
       })
-      hls.loadSource(url)
+      hls.loadSource(source)
       hls.attachMedia(video)
       hls.on(Hls.Events.MANIFEST_PARSED, (_e, data) => {
+        setLoading(false)
         if (data.levels.length < 2) return
         let best = 0
         let score = -1
@@ -152,7 +224,6 @@ export function DirectPlayer(): JSX.Element {
           }
         })
         hls.nextLevel = best
-        setLoading(false)
       })
       hls.on(Hls.Events.ERROR, (_e, data) => {
         if (!data.fatal) return
@@ -182,7 +253,7 @@ export function DirectPlayer(): JSX.Element {
 
     const art = new Artplayer({
       container: stage,
-      url: p.url,
+      url,
       ...(isHls
         ? {
             type: 'm3u8' as const,
@@ -203,7 +274,7 @@ export function DirectPlayer(): JSX.Element {
       miniProgressBar: true,
       theme: '#3b82f6',
       lang: 'zh-CN',
-      moreVideoAttr: p.headers && !isLocal ? { crossOrigin: 'anonymous' } : {},
+      moreVideoAttr: payload.headers && !isLocal ? { crossOrigin: 'anonymous' } : {},
       controls: [
         {
           name: 'mxBack',
@@ -224,7 +295,7 @@ export function DirectPlayer(): JSX.Element {
           name: 'mxTitle',
           position: 'left',
           index: 2,
-          html: `<span style="font-size:13px;opacity:.85;max-width:42vw;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;display:inline-block">${(p.title || '本地播放')
+          html: `<span style="font-size:13px;opacity:.85;max-width:42vw;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;display:inline-block">${(title || '本地播放')
             .replace(/[<>&]/g, (c) => ({ '<': '&lt;', '>': '&gt;', '&': '&amp;' })[c] || c)}</span>`,
           tooltip: '',
           click: () => {}
@@ -243,11 +314,16 @@ export function DirectPlayer(): JSX.Element {
     const onReady = (): void => {
       setLoading(false)
       setError('')
-      if (p.startAt && p.startAt > 2 && Number.isFinite(art.video.duration)) {
-        try {
-          art.video.currentTime = Math.min(p.startAt, Math.max(0, art.video.duration - 1))
-        } catch {
-          /* ignore */
+      const startAt = ep.startAt ?? payload.startAt ?? 0
+      if (startAt > 2 && Number.isFinite(art.video.duration)) {
+        const d = art.video.duration
+        // 上次已经看到尾巴了就从头上播，别一进来就结束
+        if (startAt < d - 10) {
+          try {
+            art.video.currentTime = Math.min(startAt, Math.max(0, d - 1))
+          } catch {
+            /* ignore */
+          }
         }
       }
     }
@@ -256,41 +332,46 @@ export function DirectPlayer(): JSX.Element {
       setError('')
     }
     let lastSave = 0
-    const onTime = (): void => {
-      if (!p.onProgress) return
-      const now = Date.now()
-      if (now - lastSave < 5000) return
-      lastSave = now
-      const t = art.video.currentTime
-      const d = art.video.duration
-      if (!Number.isFinite(t) || !Number.isFinite(d) || d <= 0) return
+    const saveNow = (): void => {
+      if (!onProgress) return
       try {
-        p.onProgress(t, d)
+        const t = art.video.currentTime
+        const d = art.video.duration
+        if (Number.isFinite(t) && Number.isFinite(d) && d > 0 && t > 0.5) onProgress(t, d)
       } catch {
         /* ignore */
       }
     }
+    const onTime = (): void => {
+      if (!onProgress) return
+      const now = Date.now()
+      if (now - lastSave < 5000) return
+      lastSave = now
+      saveNow()
+    }
     const onErr = (): void => {
       setLoading(false)
       if (!isHls) setError('无法播放这个文件，可能是编码格式不受支持')
+    }
+    const onEnded = (): void => {
+      saveNow()
+      if (!alive) return
+      const total = payload.playlist?.length ?? 0
+      const nextEp = total > 0 && curIdx < total - 1 ? payload.playlist?.[curIdx + 1] : undefined
+      if (!nextEp) return
+      setNextHint(`即将自动播放下一集：${nextEp.subtitle || `第 ${curIdx + 2} 集`}`)
+      nextTimer = window.setTimeout(() => {
+        if (alive) setIdx(curIdx + 1)
+      }, 1200)
     }
     art.on('video:loadedmetadata', onReady)
     art.on('video:playing', onPlaying)
     art.on('video:timeupdate', onTime)
     art.on('video:volumechange', onVol)
     art.on('video:error', onErr)
+    art.on('video:ended', onEnded)
 
     // 离开前再存一次进度
-    const saveNow = (): void => {
-      if (!p.onProgress) return
-      try {
-        const t = art.video.currentTime
-        const d = art.video.duration
-        if (Number.isFinite(t) && Number.isFinite(d) && d > 0) p.onProgress(t, d)
-      } catch {
-        /* ignore */
-      }
-    }
     ;(window as unknown as { __mxSaveBeforeLeave?: () => void }).__mxSaveBeforeLeave = saveNow
     const onUnload = (): void => saveNow()
     window.addEventListener('pagehide', onUnload)
@@ -298,6 +379,7 @@ export function DirectPlayer(): JSX.Element {
 
     return () => {
       alive = false
+      window.clearTimeout(nextTimer)
       window.removeEventListener('pagehide', onUnload)
       document.removeEventListener('visibilitychange', onUnload)
       saveNow()
@@ -315,9 +397,8 @@ export function DirectPlayer(): JSX.Element {
         /* ignore */
       }
       artRef.current = null
-      void alive
     }
-  }, [navigate])
+  }, [idx, navigate, payload, retryTick])
 
   return (
     <div className="direct-player">
@@ -325,7 +406,10 @@ export function DirectPlayer(): JSX.Element {
       {loading && !error ? (
         <div className="direct-veil">
           <span className="spin" />
-          <span>正在打开 {title}…</span>
+          <span>
+            正在打开 {title}
+            {subtitle ? ` · ${subtitle}` : ''}…
+          </span>
         </div>
       ) : null}
       {error ? (
@@ -340,18 +424,9 @@ export function DirectPlayer(): JSX.Element {
               type="button"
               className="btn btn-primary"
               onClick={() => {
-                const p = payloadRef.current
-                if (!p) return
                 setError('')
                 setLoading(true)
-                const stage = stageRef.current
-                if (!stage) return
-                // 重新挂载：改 key 不够，直接刷新页面拿干净实例
-                try {
-                  window.location.reload()
-                } catch {
-                  window.location.hash = '#/'
-                }
+                setRetryTick((n) => n + 1)
               }}
             >
               重试
@@ -360,6 +435,7 @@ export function DirectPlayer(): JSX.Element {
         </div>
       ) : null}
       {subtitle ? <div className="direct-sub">{subtitle}</div> : null}
+      {nextHint ? <div className="direct-next">{nextHint}</div> : null}
     </div>
   )
 }

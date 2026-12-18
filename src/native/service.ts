@@ -713,8 +713,16 @@ export async function curatedMixPicks(
 
 export function nameKey(name: string): string {
   return name
-    .replace(/[\s·:：\-—_,，.。!！?？'"“”‘’()（）[\]【】]/g, '')
+    .replace(/[\s·:：\-—_,，.。!！?？'"“”‘’()（）[\]【】《》〈〉「」『』]/g, '')
     .toLowerCase()
+}
+
+/** 搜索词清理：去掉书名号、引号这类标点，避免用户输入《武林外传》时站点搜不到 */
+export function cleanSearchKeyword(raw: string): string {
+  return raw
+    .replace(/[《》〈〉「」『』【】\[\]"“”'‘’]/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim()
 }
 
 function bundleOf(all: Vod[]): VodBundle[] {
@@ -766,7 +774,7 @@ export async function search(
   wd: string,
   onChunk?: (bundles: VodBundle[]) => void
 ): Promise<VodBundle[]> {
-  const keyword = wd.trim()
+  const keyword = cleanSearchKeyword(wd)
   if (!keyword) return []
   const sites = activeSites()
   const all: Vod[] = []

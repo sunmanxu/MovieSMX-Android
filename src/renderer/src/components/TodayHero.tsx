@@ -1,47 +1,109 @@
-import { useEffect, useMemo, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { useNavigate } from 'react-router-dom'
 import type { Vod } from '@shared/types'
 import { Icon } from '@/components/Icon'
 import { imgCss } from '@/lib/img'
+import { metaKeyOf } from '@/lib/rating'
+import { useStore } from '@/store'
 
-/** 首页「今日精选」Hero：每天从精选好片里轮换一部，TMDB 配有横图时优先用横图 */
+const INTERVAL = 6500
+const PICK_COUNT = 5
+
+type BackdropApi = (name: string, year: string) => Promise<{ url: string } | null>
+
+/**
+ * 首页「今日精选」Hero：每天从精选好片里抽 5 部候选，
+ * 右下角 5 张迷你卡自动轮流切换，点击可立即切换；
+ * 每部片的横图多线路抓取，失败再回退竖版封面模糊垫底。
+ */
 export function TodayHero({ list }: { list: Vod[] }): JSX.Element | null {
   const navigate = useNavigate()
+  const ratings = useStore((s) => s.ratings)
   const day = Math.floor(Date.now() / 86400000)
-  const vod = useMemo(() => {
-    if (!list.length) return null
+
+  const picks = useMemo(() => {
     const pool = list.slice(0, Math.min(list.length, 12)).filter((v) => v.siteId && v.vodId && v.pic)
-    if (!pool.length) return null
-    return pool[day % pool.length] || null
+    if (!pool.length) return []
+    const start = day % pool.length
+    const n = Math.min(PICK_COUNT, pool.length)
+    return Array.from({ length: n }, (_, i) => pool[(start + i) % pool.length]).filter(Boolean)
   }, [list, day])
 
-  const [backdrop, setBackdrop] = useState('')
-  const [loaded, setLoaded] = useState(false)
+  const [active, setActive] = useState(0)
+  const [paused, setPaused] = useState(false)
+  const [backdrops, setBackdrops] = useState<Record<string, string>>({})
+  const inflight = useRef<Set<string>>(new Set())
+  const loadedKeys = useRef<Set<string>>(new Set())
+  const mounted = useRef(true)
 
-  useEffect(() => {
-    setBackdrop('')
-    setLoaded(false)
-    if (!vod?.name) return
-    let alive = true
-    const api = (window.api.meta as unknown as { backdrop?: (n: string, y: string) => Promise<{ url: string } | null> }).backdrop
-    if (!api) return
-    void api(vod.name, vod.year ?? '')
+  const safeActive = picks.length ? Math.min(active, picks.length - 1) : 0
+  const vod = picks[safeActive] ?? null
+  const vodKey = vod ? `${vod.siteId}-${vod.vodId}` : ''
+  const picksKey = picks.map((v) => `${v.siteId}:${v.vodId}`).join('|')
+  const backdrop = vodKey ? backdrops[vodKey] ?? '' : ''
+  const loaded = Boolean(backdrop)
+
+  const loadOne = useCallback((item: Vod): Promise<void> => {
+    const key = `${item.siteId}-${item.vodId}`
+    const api = (window.api.meta as unknown as { backdrop?: BackdropApi }).backdrop
+    if (!api || !item.name || loadedKeys.current.has(key) || inflight.current.has(key)) return Promise.resolve()
+    inflight.current.add(key)
+    return api(item.name, item.year ?? '')
       .then((r) => {
-        if (!alive || !r?.url) return
-        const img = new Image()
-        img.onload = () => {
-          if (alive) {
-            setBackdrop(r.url)
-            setLoaded(true)
+        if (!r?.url) return
+        return new Promise<void>((resolve) => {
+          const img = new Image()
+          img.onload = () => {
+            loadedKeys.current.add(key)
+            if (mounted.current) {
+              setBackdrops((prev) => (prev[key] ? prev : { ...prev, [key]: r.url }))
+            }
+            resolve()
           }
-        }
-        img.src = r.url
+          img.onerror = () => resolve()
+          img.src = r.url
+        })
       })
       .catch(() => undefined)
+      .finally(() => {
+        inflight.current.delete(key)
+      })
+  }, [])
+
+  useEffect(() => {
+    mounted.current = true
     return () => {
-      alive = false
+      mounted.current = false
     }
-  }, [vod?.name, vod?.year])
+  }, [])
+
+  useEffect(() => {
+    setActive(0)
+  }, [day, picks.length])
+
+  /* 当前候选立即加载横图；其余 4 部错峰预取，轮换时切图不闪 */
+  useEffect(() => {
+    if (vod) void loadOne(vod)
+  }, [vodKey, loadOne])
+
+  useEffect(() => {
+    if (picks.length < 2) return
+    const timers = picks.slice(1).map((item, i) =>
+      window.setTimeout(() => {
+        if (mounted.current) void loadOne(item)
+      }, 500 + i * 450)
+    )
+    return () => timers.forEach((t) => window.clearTimeout(t))
+  }, [picksKey, loadOne])
+
+  /* 自动轮换 */
+  useEffect(() => {
+    if (paused || picks.length < 2) return
+    const timer = window.setTimeout(() => {
+      setActive((i) => (i + 1) % picks.length)
+    }, INTERVAL)
+    return () => window.clearTimeout(timer)
+  }, [safeActive, paused, picks.length])
 
   if (!vod) return null
 
@@ -50,17 +112,34 @@ export function TodayHero({ list }: { list: Vod[] }): JSX.Element | null {
   }
 
   const meta = [vod.year, vod.typeName, vod.remarks].filter(Boolean).join(' · ')
+  const currentRating = ratings[metaKeyOf(vod.name, vod.year)]?.douban ?? 0
 
   return (
-    <section className={`today-hero${loaded ? ' has-backdrop' : ''}`} aria-label="今日精选">
-      <div className="today-hero-art" style={{ backgroundImage: imgCss(backdrop || vod.pic) }} />
+    <section
+      className={`today-hero${loaded ? ' has-backdrop' : ''}${paused ? ' is-paused' : ''}`}
+      aria-label="今日精选"
+      onPointerEnter={(e) => {
+        if (e.pointerType === 'mouse') setPaused(true)
+      }}
+      onPointerLeave={(e) => {
+        if (e.pointerType === 'mouse') setPaused(false)
+      }}
+    >
+      <div className="today-hero-art" key={vodKey} style={{ backgroundImage: imgCss(backdrop || vod.pic) }} />
       <div className="today-hero-shade" />
       <div className="today-hero-copy">
         <span className="today-hero-tag">
           <Icon name="sparkle" size={13} /> 今日精选
         </span>
         <h2 className="today-hero-title">{vod.name}</h2>
-        {meta ? <div className="today-hero-meta">{meta}</div> : null}
+        <div className="today-hero-meta">
+          {currentRating > 0 ? (
+            <span className="today-hero-score">
+              <Icon name="star" size={12} /> {currentRating.toFixed(1)}
+            </span>
+          ) : null}
+          {meta ? <span className="today-hero-metatext">{meta}</span> : null}
+        </div>
         <div className="today-hero-actions">
           <button type="button" className="btn btn-primary btn-sm" onClick={open}>
             <Icon name="play" size={14} /> 立即观看
@@ -69,6 +148,36 @@ export function TodayHero({ list }: { list: Vod[] }): JSX.Element | null {
             查看详情
           </button>
         </div>
+      </div>
+
+      <div className="today-minis" role="tablist" aria-label="今日精选候选">
+        {picks.map((item, i) => {
+          const on = i === safeActive
+          const rt = ratings[metaKeyOf(item.name, item.year)]?.douban ?? 0
+          return (
+            <button
+              key={`${item.siteId}-${item.vodId}`}
+              type="button"
+              role="tab"
+              aria-selected={on}
+              className={`today-mini${on ? ' on' : ''}`}
+              title={item.name}
+              onClick={() => setActive(i)}
+            >
+              <span className="today-mini-thumb" style={{ backgroundImage: imgCss(item.pic) }}>
+                {rt > 0 ? <em className="today-mini-score">{rt.toFixed(1)}</em> : null}
+              </span>
+              <span className="today-mini-name">{item.name}</span>
+            </button>
+          )
+        })}
+      </div>
+
+      <div className="today-hero-progress" aria-hidden="true">
+        <i
+          key={`${safeActive}-${paused ? 'p' : 'r'}`}
+          style={{ animationDuration: `${INTERVAL}ms` }}
+        />
       </div>
     </section>
   )

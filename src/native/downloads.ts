@@ -1,5 +1,5 @@
 import { Capacitor, registerPlugin } from '@capacitor/core'
-import { Directory, Filesystem } from '@capacitor/filesystem'
+import { Directory, Encoding, Filesystem } from '@capacitor/filesystem'
 import type { DownloadTask } from '@shared/types'
 import { JsonFile } from './store'
 import { newId } from './stores'
@@ -397,7 +397,8 @@ async function downloadHls(id: string, url: string, referer: string): Promise<vo
     path: `${dir}/index.m3u8`,
     data: out.join('\n'),
     directory: Directory.Data,
-    recursive: true
+    recursive: true,
+    encoding: Encoding.UTF8
   })
   const uri = await Filesystem.getUri({ path: `${dir}/index.m3u8`, directory: Directory.Data })
   patchTask(id, { fileUri: uri.uri, hls: true, progress: 1, speed: 0 })

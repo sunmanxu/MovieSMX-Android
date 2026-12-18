@@ -10,7 +10,7 @@ import { fmtTime, lineLabel } from '@/lib/format'
 import { dmAreaPct, dmTopPct } from '@/lib/danmaku'
 import { makeNativeLoader } from '@/lib/hlsLoader'
 import { useSwipeDismiss } from '@/lib/swipe'
-import { recordHistory, updateSettings, useStore } from '@/store'
+import { recordHistory, toast, updateSettings, useStore } from '@/store'
 
 /**
  * 平板端在 window.api 上多给了两个方法（桌面版没有）：
@@ -130,6 +130,8 @@ const ICON_PATH = {
   skipNext: 'skip-next',
   /** 小窗 */
   windowMini: 'window-mini',
+  /** 下载 */
+  download: 'download',
   layers: 'layers'
 } as const
 
@@ -315,6 +317,11 @@ export function Player(): JSX.Element {
   const [findHits, setFindHits] = useState<DanmakuHit[] | null>(null)
   const [findBusy, setFindBusy] = useState(false)
   const [findErr, setFindErr] = useState('')
+  /** 播放页下载弹窗：和详情页一样按线路勾选集数 */
+  const [dlOpen, setDlOpen] = useState(false)
+  const [dlLineIdx, setDlLineIdx] = useState(0)
+  const [dlSel, setDlSel] = useState<Set<number>>(new Set())
+  const [dlBusy, setDlBusy] = useState(false)
   const [miniOn, setMiniOn] = useState(false)
   /** 后台播放：单击开启/关闭，双击立即退到后台并保持声音播放 */
   const [bgPlay, setBgPlay] = useState<boolean>(() => {
@@ -357,6 +364,11 @@ export function Player(): JSX.Element {
   // 安卓返回键先关掉这一页的浮层，都关干净了才让 App 去退页面
   useEffect(() => {
     const onBack = (e: Event): void => {
+      if (dlOpen) {
+        e.preventDefault()
+        if (!dlBusy) setDlOpen(false)
+        return
+      }
       if (dmFind) {
         e.preventDefault()
         setDmFind(false)
@@ -374,7 +386,7 @@ export function Player(): JSX.Element {
     }
     window.addEventListener('mx:back', onBack)
     return () => window.removeEventListener('mx:back', onBack)
-  }, [dmFind, dmPanel, drawer])
+  }, [dlBusy, dlOpen, dmFind, dmPanel, drawer])
 
   /**
    * 播放页 = 沉浸全屏：进来收起系统栏（状态栏 + 任务栏 / 手势条），
@@ -417,6 +429,74 @@ export function Player(): JSX.Element {
     const next = PLAY_RATES[(i + 1) % PLAY_RATES.length] ?? 1
     rateRef.current = next
     setRate(next)
+  }
+
+  const openDl = (): void => {
+    if (!detail) {
+      toast('影片信息还没加载出来，稍等一下再试')
+      return
+    }
+    const li = lines[lineIndex]?.episodes?.length
+      ? lineIndex
+      : lines.findIndex((l) => l.episodes?.length)
+    if (li < 0 || !lines[li]?.episodes?.length) {
+      toast('选集还没加载出来，稍等一下再试')
+      return
+    }
+    const eps = lines[li].episodes
+    const startEp = li === lineIndex ? Math.min(epIndex, eps.length - 1) : 0
+    const next = new Set<number>()
+    for (let i = Math.max(0, startEp); i < eps.length; i++) next.add(i)
+    setDlLineIdx(li)
+    setDlSel(next)
+    setDrawer(false)
+    setDmPanel(false)
+    setDmFind(false)
+    setDlOpen(true)
+  }
+
+  const toggleDlEp = (i: number): void => {
+    setDlSel((prev) => {
+      const next = new Set(prev)
+      if (next.has(i)) next.delete(i)
+      else next.add(i)
+      return next
+    })
+  }
+
+  const submitDl = async (): Promise<void> => {
+    if (dlBusy || !detail) return
+    const eps = lines[dlLineIdx]?.episodes ?? []
+    const idxs = Array.from(dlSel)
+      .filter((i) => i >= 0 && i < eps.length)
+      .sort((a, b) => a - b)
+    if (!idxs.length) {
+      toast('先勾选要下载的集数')
+      return
+    }
+    setDlBusy(true)
+    try {
+      const r = await window.api.downloads.enqueue({
+        siteId: resSiteId,
+        siteName: detail.siteName || '',
+        vodId: resVodId,
+        name: detail.name,
+        pic: detail.pic || '',
+        lineIndex: dlLineIdx,
+        epIndexes: idxs,
+        epNames: eps.map((e) => e.name)
+      })
+      if (!r.ok) {
+        toast(r.error || '加入下载失败')
+        return
+      }
+      toast(`已加入下载：${idxs.length} 集`)
+      setDlOpen(false)
+    } catch (e) {
+      toast((e as Error)?.message || '加入下载失败')
+    } finally {
+      setDlBusy(false)
+    }
   }
 
   const applyBgPlay = (on: boolean, announce = true): void => {
@@ -943,6 +1023,7 @@ export function Player(): JSX.Element {
       }
       if (e.cancelable) e.preventDefault()
       e.stopPropagation()
+      e.stopImmediatePropagation()
       const travel = Math.max(260, window.innerWidth) * 0.45
       // 中心 2x；右划到 5x，左划到 0.1x
       const next = dx >= 0 ? 2 + (dx / travel) * 3 : 2 + (dx / travel) * 1.9
@@ -1002,6 +1083,10 @@ export function Player(): JSX.Element {
     const onKey = (e: KeyboardEvent): void => {
       if (e.key !== 'Escape') return
       if (document.fullscreenElement) return
+      if (dlOpen) {
+        if (!dlBusy) setDlOpen(false)
+        return
+      }
       if (miniOn) {
         void window.api.win.mini().then(setMiniOn)
         return
@@ -1018,7 +1103,7 @@ export function Player(): JSX.Element {
     }
     window.addEventListener('keydown', onKey)
     return () => window.removeEventListener('keydown', onKey)
-  }, [dmPanel, drawer, navigate, miniOn])
+  }, [dlBusy, dlOpen, dmPanel, drawer, navigate, miniOn])
 
   /* 小窗状态跟着主进程走；离开播放页时一定收回正常窗口，否则按钮没了就卡在小窗里 */
   useEffect(() => window.api.win.onMini(paintMini), [])
@@ -1281,7 +1366,7 @@ export function Player(): JSX.Element {
 
     const mount = (url: string): void => {
       const isHls = /\.m3u8(\?|$)/i.test(url)
-      const localNode = /^https:\/\/localhost\/_capacitor_(file|content)_\//i.test(url)
+      const localNode = /^https?:\/\/localhost\/_capacitor_(file|content)_\//i.test(url)
       art = new Artplayer({
         container: stage,
         url,
@@ -1312,6 +1397,8 @@ export function Player(): JSX.Element {
         // 手机端去掉内置设置齿轮：控制条上用自定义倍速按钮替代
         setting: false,
         hotkey: true,
+        // 长按左右滑动调速走自定义手势；关掉 Artplayer 自带横滑 seek，否则会同时拖走进度条
+        gesture: false,
         playbackRate: false,
         aspectRatio: false,
         miniProgressBar: true,
@@ -1381,9 +1468,9 @@ export function Player(): JSX.Element {
       mountCtl('mxSpeed', 30, 'right', ctlRateHtml(rateRef.current), '播放速度', () => {
         cycleRate()
       })
-      // 画中画：交给 Android 原生 enterPictureInPictureMode，退到后台自动小窗
-      mountCtl('mxMini', 25, 'right', ctlIcon('windowMini'), '画中画', () => {
-        void window.api.win.mini()
+      // 下载：和详情页共用同一套下载队列与弹窗
+      mountCtl('mxDl', 25, 'right', ctlIcon('download'), '下载', () => {
+        openDl()
       })
       // 平板上去掉「小窗」和「全屏」：小窗是 Electron 的窗口缩小，安卓没有对应动作；
       // 全屏的 WebView requestFullscreen 也不生效，播放页本来就铺满整屏。
@@ -1689,6 +1776,15 @@ export function Player(): JSX.Element {
         </div>
         <button
           type="button"
+          className={`player-mini-btn${miniOn ? ' on' : ''}`}
+          title="画中画"
+          aria-label="画中画"
+          onClick={() => void window.api.win.mini()}
+        >
+          <Icon name="window-mini" size={17} />
+        </button>
+        <button
+          type="button"
           className={`bg-play-btn${bgPlay ? ' on' : ''}`}
           title="单击开启/关闭后台播放，双击直接退到后台"
           aria-pressed={bgPlay}
@@ -1917,6 +2013,125 @@ export function Player(): JSX.Element {
               </button>
             </>
           )}
+        </div>
+      ) : null}
+
+      {dlOpen && detail ? (
+        <div
+          className="dl-mask"
+          onClick={() => {
+            if (!dlBusy) setDlOpen(false)
+          }}
+        >
+          <div
+            className="dl-modal"
+            role="dialog"
+            aria-modal="true"
+            aria-label="选择下载集数"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="dl-modal-head">
+              <div>
+                <div className="dl-modal-title">下载 · {detail.name}</div>
+                <div className="dl-modal-sub">
+                  {lineLabel(lines[dlLineIdx]?.name, dlLineIdx)} · {lines[dlLineIdx]?.episodes?.length ?? 0} 集 · 离线保存到手机
+                </div>
+              </div>
+              <button
+                type="button"
+                className="dl-modal-close"
+                aria-label="关闭"
+                disabled={dlBusy}
+                onClick={() => setDlOpen(false)}
+              >
+                <Icon name="close" size={18} />
+              </button>
+            </div>
+
+            {lines.filter((l) => l.episodes?.length).length > 1 ? (
+              <div className="chip-row dl-line-row">
+                {lines.map((l, i) =>
+                  l.episodes?.length ? (
+                    <button
+                      type="button"
+                      key={`${l.name}-${i}`}
+                      className={`chip${i === dlLineIdx ? ' active' : ''}`}
+                      disabled={dlBusy}
+                      onClick={() => {
+                        setDlLineIdx(i)
+                        setDlSel(new Set(l.episodes.map((_e, k) => k)))
+                      }}
+                    >
+                      {lineLabel(l.name, i)}
+                      {l.episodes.length > 1 ? <span className="chip-count">{l.episodes.length}</span> : null}
+                    </button>
+                  ) : null
+                )}
+              </div>
+            ) : null}
+
+            <div className="dl-tools">
+              <span className="muted">已选 {dlSel.size} 集</span>
+              <div className="dl-tools-actions">
+                <button
+                  type="button"
+                  className="link-btn"
+                  onClick={() => setDlSel(new Set((lines[dlLineIdx]?.episodes ?? []).map((_e, i) => i)))}
+                >
+                  全选
+                </button>
+                <button type="button" className="link-btn" onClick={() => setDlSel(new Set())}>
+                  清空
+                </button>
+                <button
+                  type="button"
+                  className="link-btn"
+                  onClick={() => {
+                    const eps = lines[dlLineIdx]?.episodes ?? []
+                    const start = dlLineIdx === lineIndex ? epIndex : 0
+                    setDlSel(new Set(eps.map((_e, i) => i).filter((i) => i >= start)))
+                  }}
+                >
+                  当前及后续
+                </button>
+              </div>
+            </div>
+
+            <div className="dl-ep-grid">
+              {(lines[dlLineIdx]?.episodes ?? []).map((ep, i) => {
+                const on = dlSel.has(i)
+                return (
+                  <button
+                    type="button"
+                    key={`${ep.url}-${i}`}
+                    className={`dl-ep${on ? ' on' : ''}`}
+                    title={ep.name}
+                    onClick={() => toggleDlEp(i)}
+                  >
+                    <span className="dl-ep-check">{on ? <Icon name="check" size={12} /> : null}</span>
+                    <span className="dl-ep-name">{ep.name}</span>
+                  </button>
+                )
+              })}
+            </div>
+
+            <div className="dl-modal-foot">
+              <span className="muted">下载后可到「我的下载」离线播放</span>
+              <div className="dl-modal-actions">
+                <button type="button" className="btn" disabled={dlBusy} onClick={() => setDlOpen(false)}>
+                  取消
+                </button>
+                <button
+                  type="button"
+                  className="btn btn-primary"
+                  disabled={dlBusy || !dlSel.size}
+                  onClick={() => void submitDl()}
+                >
+                  {dlBusy ? <span className="spin" /> : <Icon name="download" size={15} />} 开始下载（{dlSel.size}）
+                </button>
+              </div>
+            </div>
+          </div>
         </div>
       ) : null}
 

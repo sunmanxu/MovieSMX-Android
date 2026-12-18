@@ -157,7 +157,7 @@ a {
   flex: 0 0 176px;
   display: flex;
   flex-direction: column;
-  padding: 12px 9px 12px;
+  padding: 12px 6px 12px;
   border-right: 1px solid var(--line);
   background: linear-gradient(180deg, #101318, #0b0d10 62%);
 }
@@ -166,7 +166,7 @@ a {
   display: flex;
   align-items: center;
   gap: 9px;
-  padding: 0 5px 16px;
+  padding: 0 2px 16px;
 }
 
 .logo-btn {
@@ -224,7 +224,7 @@ a {
   align-items: center;
   gap: 9px;
   height: 38px;
-  padding: 0 9px;
+  padding: 0 7px;
   border-radius: 10px;
   color: var(--text-2);
   font-size: 13px;
@@ -240,7 +240,7 @@ a {
   background: linear-gradient(90deg, rgba(59, 130, 246, 0.22), rgba(59, 130, 246, 0.05));
   color: #d5e5ff;
   font-weight: 600;
-  padding-left: 12px;
+  padding-left: 9px;
 }
 
 .nav-item.active::before {
@@ -1778,6 +1778,44 @@ a.section-more:hover {
   align-items: baseline;
   gap: 8px;
   overflow: hidden;
+}
+
+/* 播放页顶栏「画中画」图标按钮：挪到后台播放左边，和它贴着一起靠右 */
+.player-top .player-mini-btn {
+  margin-left: auto;
+}
+
+.player-top .player-mini-btn + .bg-play-btn {
+  margin-left: 0;
+}
+
+.player-mini-btn {
+  flex: 0 0 auto;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 28px;
+  height: 28px;
+  padding: 0;
+  border: 1px solid rgba(255, 255, 255, 0.22);
+  border-radius: 999px;
+  background: rgba(0, 0, 0, 0.28);
+  color: rgba(255, 255, 255, 0.82);
+  cursor: pointer;
+  touch-action: manipulation;
+  -webkit-tap-highlight-color: transparent;
+  transition: background 160ms var(--ease), border-color 160ms var(--ease), color 160ms var(--ease);
+}
+
+.player-mini-btn:hover {
+  color: #fff;
+  background: rgba(255, 255, 255, 0.14);
+}
+
+.player-mini-btn.on {
+  color: #fff;
+  border-color: transparent;
+  background: #3b82f6;
 }
 
 /* 播放页顶部「后台播放」小按钮：单击开关，双击退后台 */
