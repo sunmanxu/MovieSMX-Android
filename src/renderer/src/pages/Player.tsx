@@ -9,6 +9,8 @@ import { Danmaku } from '@/components/Danmaku'
 import { fmtTime, lineLabel } from '@/lib/format'
 import { dmAreaPct, dmTopPct } from '@/lib/danmaku'
 import { makeNativeLoader } from '@/lib/hlsLoader'
+import { applySkipPoint, fwdGlyphHtml, getTitleMem, patchTitleMem, seriesKey, skipBySeconds } from '@/lib/playerMem'
+import type { TitleMem } from '@/lib/playerMem'
 import { useSwipeDismiss } from '@/lib/swipe'
 import { recordHistory, toast, updateSettings, useStore } from '@/store'
 
@@ -337,6 +339,13 @@ export function Player(): JSX.Element {
   const bgWasPlayingRef = useRef(false)
   const bgManualPauseAtRef = useRef(0)
   const bgResumeTimerRef = useRef(0)
+  /** 片头/片尾跳过点设置弹窗与自动跳过标记 */
+  const [skipMenu, setSkipMenu] = useState(false)
+  const skipLongAtRef = useRef(0)
+  const introDoneRef = useRef(false)
+  const outroDoneRef = useRef(false)
+  const hintTimerRef = useRef(0)
+  const [titleMem, setTitleMem] = useState<TitleMem>({})
   /** 当前播放倍速（按钮循环档位）与长按滑动时的临时倍速 */
   const [rate, setRate] = useState<number>(() => {
     try {
@@ -364,6 +373,11 @@ export function Player(): JSX.Element {
   // 安卓返回键先关掉这一页的浮层，都关干净了才让 App 去退页面
   useEffect(() => {
     const onBack = (e: Event): void => {
+      if (skipMenu) {
+        e.preventDefault()
+        setSkipMenu(false)
+        return
+      }
       if (dlOpen) {
         e.preventDefault()
         if (!dlBusy) setDlOpen(false)
@@ -386,7 +400,7 @@ export function Player(): JSX.Element {
     }
     window.addEventListener('mx:back', onBack)
     return () => window.removeEventListener('mx:back', onBack)
-  }, [dlBusy, dlOpen, dmFind, dmPanel, drawer])
+  }, [dlBusy, dlOpen, dmFind, dmPanel, drawer, skipMenu])
 
   /**
    * 播放页 = 沉浸全屏：进来收起系统栏（状态栏 + 任务栏 / 手势条），
@@ -405,6 +419,15 @@ export function Player(): JSX.Element {
 
   const detail = payload?.detail ?? null
   const lines = detail?.lines ?? []
+  const titleForMem = detail?.name || nameFromUrl || ''
+  const titleKeyNorm = useMemo(() => seriesKey(titleForMem), [titleForMem])
+  const titleKeyRef = useRef(titleKeyNorm)
+  titleKeyRef.current = titleKeyNorm
+  const showNote = useCallback((msg: string, ms = 3200): void => {
+    window.clearTimeout(hintTimerRef.current)
+    setHint(msg)
+    hintTimerRef.current = window.setTimeout(() => setHint(''), ms)
+  }, [])
   const resSiteId = detail?.siteId || siteId
   const resVodId = detail?.vodId || vodId
   const currentLine = lines[lineIndex]
@@ -1318,6 +1341,87 @@ export function Player(): JSX.Element {
     }
   }, [art, saved])
 
+  /* 每部剧的播放偏好：音量按剧记忆；片头/片尾点由下面的自动跳过逻辑使用 */
+  useEffect(() => {
+    introDoneRef.current = false
+    outroDoneRef.current = false
+    const mem = getTitleMem(titleKeyNorm)
+    setTitleMem(mem)
+    if (!art || !titleKeyNorm) return
+    if (typeof mem.volume === 'number' && Number.isFinite(mem.volume)) {
+      const nv = Math.min(1, Math.max(0, mem.volume))
+      try {
+        art.volume = nv
+        if (nv > 0 && art.muted) art.muted = false
+      } catch {
+        /* ignore */
+      }
+    }
+  }, [art, titleKeyNorm])
+
+  /* 自动跳过片头/片尾：与 PC 端相同的判定条件 */
+  useEffect(() => {
+    if (!art || !titleKeyNorm) return
+    introDoneRef.current = false
+    outroDoneRef.current = false
+    const check = (): void => {
+      try {
+        if (!art.playing) return
+        const v = art.video
+        const t = v.currentTime || 0
+        const d = Number.isFinite(v.duration) && v.duration > 0 ? v.duration : art.duration || 0
+        const mem = getTitleMem(titleKeyNorm)
+        if (
+          !introDoneRef.current &&
+          typeof mem.intro === 'number' &&
+          mem.intro > 0 &&
+          d > mem.intro + 3 &&
+          t >= 0.25 &&
+          t < mem.intro - 0.5
+        ) {
+          introDoneRef.current = true
+          art.currentTime = mem.intro
+          showNote(`已跳过片头至 ${fmtTime(mem.intro)}`)
+        }
+        if (
+          !outroDoneRef.current &&
+          typeof mem.outro === 'number' &&
+          mem.outro > 0 &&
+          d > 0 &&
+          mem.outro < d - 1 &&
+          t >= mem.outro &&
+          t < d - 0.3
+        ) {
+          outroDoneRef.current = true
+          art.currentTime = Math.max(mem.outro, d - 0.08)
+          showNote('已跳过片尾')
+        }
+      } catch {
+        /* ignore */
+      }
+    }
+    const timer = window.setInterval(check, 450)
+    return () => window.clearInterval(timer)
+  }, [art, titleKeyNorm, showNote])
+
+  const changeSkipPoint = (
+    kind: 'intro' | 'outro' | 'clearIntro' | 'clearOutro'
+  ): void => {
+    const a = artRef.current
+    const r = applySkipPoint(kind, titleKeyNorm, a?.currentTime || 0, titleMem)
+    showNote(r.note)
+    if (!r.ok) return
+    setTitleMem(r.mem ?? getTitleMem(titleKeyNorm))
+    if (kind === 'intro') introDoneRef.current = true
+    else if (kind === 'clearIntro' || kind === 'clearOutro') {
+      if (kind === 'clearIntro') introDoneRef.current = false
+      else outroDoneRef.current = false
+    } else {
+      outroDoneRef.current = false
+    }
+    setSkipMenu(false)
+  }
+
   /* 起播放器 */
   useEffect(() => {
     if (!episode || !stageRef.current) return
@@ -1447,6 +1551,16 @@ export function Player(): JSX.Element {
       mountCtl('mxNext', 15, 'left', ctlIcon('skipNext'), '下一集', () => {
         if (live.current.next >= 0) goTo(lineIndex, live.current.next)
       })
+      // 快进 80 秒 / 17 秒（17 秒是采集站片头广告的常见时长），与 PC 底栏一致
+      const skip = (sec: number): void => skipBySeconds(artRef.current, sec)
+      mountCtl('mxFwd80', 17, 'left', fwdGlyphHtml(80), '快进 80 秒（长按设片头/片尾跳过点）', () => {
+        if (Date.now() - skipLongAtRef.current < 700) {
+          skipLongAtRef.current = 0
+          return
+        }
+        skip(80)
+      })
+      mountCtl('mxFwd17', 18, 'left', fwdGlyphHtml(17), '快进 17 秒', () => skip(17))
       // 选集放最右：index 越大越靠右，设置是 30，所以给它 40
       // 手机屏幕上选集抽屉几乎铺满，跟弹幕设置面板会互相盖住，开一个就收另一个
       mountCtl('mxEp', 40, 'right', ctlHtml('layers', '选集'), '选集', () => {
@@ -1489,6 +1603,46 @@ export function Player(): JSX.Element {
       bindCtx('mxDmSet', () => setDmPanel((v) => !v))
       bindCtx('mxDm', () => setDmPanel(true))
 
+      // 快进 80 秒按钮：长按（或鼠标右键）打开片头/片尾跳过点设置
+      const fwdEl = ctlRef.current.mxFwd80 ?? ctlEl('mxFwd80')?.querySelector<HTMLElement>('.mx-ctl')
+      if (fwdEl) {
+        let holdTimer = 0
+        let sx = 0
+        let sy = 0
+        const clearHold = (): void => {
+          if (holdTimer) {
+            window.clearTimeout(holdTimer)
+            holdTimer = 0
+          }
+        }
+        fwdEl.addEventListener('pointerdown', (e) => {
+          sx = e.clientX
+          sy = e.clientY
+          clearHold()
+          holdTimer = window.setTimeout(() => {
+            holdTimer = 0
+            skipLongAtRef.current = Date.now()
+            setSkipMenu(true)
+            try {
+              navigator.vibrate?.(18)
+            } catch {
+              /* ignore */
+            }
+          }, 520)
+        })
+        fwdEl.addEventListener('pointermove', (e) => {
+          if (Math.abs(e.clientX - sx) > 8 || Math.abs(e.clientY - sy) > 8) clearHold()
+        })
+        fwdEl.addEventListener('pointerup', clearHold)
+        fwdEl.addEventListener('pointercancel', clearHold)
+        fwdEl.addEventListener('pointerleave', clearHold)
+        fwdEl.addEventListener('contextmenu', (e) => {
+          e.preventDefault()
+          e.stopPropagation()
+          setSkipMenu(true)
+        })
+      }
+
       art.on('video:timeupdate', () => save())
       art.on('video:pause', () => save(true))
       art.on('video:error', () => {
@@ -1497,11 +1651,14 @@ export function Player(): JSX.Element {
         })
       })
       art.on('volumeChange', () => {
+        const nv = art?.volume ?? 0.8
         try {
-          localStorage.setItem('smx.volume', String(art?.volume ?? 0.8))
+          localStorage.setItem('smx.volume', String(nv))
         } catch {
           /* ignore */
         }
+        const k = titleKeyRef.current
+        if (k) patchTitleMem(k, { volume: nv })
       })
       art.on('video:ended', () => {
         save(true)
@@ -1793,6 +1950,57 @@ export function Player(): JSX.Element {
           后台播放
         </button>
       </div>
+
+      {skipMenu ? (
+        <div
+          className="dms-mask"
+          onMouseDown={(e) => {
+            if (e.target === e.currentTarget) setSkipMenu(false)
+          }}
+        >
+          <div className="dms-panel skip-panel" role="dialog" aria-label="片头片尾跳过点">
+            <div className="dms-head">
+              <span>片头 / 片尾跳过点</span>
+              <button type="button" className="dms-x" onClick={() => setSkipMenu(false)} title="关闭">
+                <Icon name="close" size={13} />
+              </button>
+            </div>
+            <div className="dms-body">
+              <div className="dms-tip">
+                当前：片头结束点{' '}
+                <b>{typeof titleMem.intro === 'number' ? fmtTime(titleMem.intro) : '未设置'}</b> · 片尾开始点{' '}
+                <b>{typeof titleMem.outro === 'number' ? fmtTime(titleMem.outro) : '未设置'}</b>
+                。设置后每次播到片头会自动跳到结束点，播到片尾会自动跳过，同一部剧各集通用。
+              </div>
+              <div className="skip-grid">
+                <button type="button" className="btn btn-sm" onClick={() => changeSkipPoint('intro')}>
+                  把当前时间设为片头结束点
+                </button>
+                <button
+                  type="button"
+                  className="btn btn-sm"
+                  disabled={typeof titleMem.intro !== 'number'}
+                  onClick={() => changeSkipPoint('clearIntro')}
+                >
+                  清除片头跳过点
+                </button>
+                <button type="button" className="btn btn-sm" onClick={() => changeSkipPoint('outro')}>
+                  把当前时间设为片尾开始点
+                </button>
+                <button
+                  type="button"
+                  className="btn btn-sm"
+                  disabled={typeof titleMem.outro !== 'number'}
+                  onClick={() => changeSkipPoint('clearOutro')}
+                >
+                  清除片尾跳过点
+                </button>
+              </div>
+              <div className="dms-ep">正在看：{titleForMem || '未知片名'}</div>
+            </div>
+          </div>
+        </div>
+      ) : null}
 
       {dmFind ? (
         <div

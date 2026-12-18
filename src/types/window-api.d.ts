@@ -115,6 +115,7 @@ declare global {
         credits: (subjectId: string, name: string, year: string) => Promise<{ directors: Credit[]; actors: Credit[] }>
         actor: (actorId: string) => Promise<ActorInfo | null>
         backdrop: (name: string, year: string) => Promise<{ url: string; overview?: string } | null>
+        backdropRefresh: (name: string, year: string) => Promise<{ url: string; overview?: string } | null>
         enrichAvatar: (name: string, current?: string) => Promise<string>
       }
       library: {

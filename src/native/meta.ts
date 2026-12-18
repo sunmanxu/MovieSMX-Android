@@ -281,6 +281,25 @@ function backdropFile(): Promise<JsonFile<BackdropStore>> {
 
 const backdropMem = new Map<string, { at: number; url: string; overview?: string }>()
 const backdropInflight = new Map<string, Promise<BackdropResult | null>>()
+/** 每部片已经用过的横图原始地址，供「换一张图」跳过当前这张 */
+const backdropUsed = new Map<string, Set<string>>()
+function markBackdropUsed(key: string, url: string): void {
+  if (!key || !url) return
+  let set = backdropUsed.get(key)
+  if (!set) {
+    set = new Set()
+    backdropUsed.set(key, set)
+  }
+  set.add(url)
+  if (set.size > 16) {
+    const first = set.values().next().value
+    if (first !== undefined) set.delete(first)
+  }
+  if (backdropUsed.size > 120) {
+    const oldest = backdropUsed.keys().next().value
+    if (oldest !== undefined) backdropUsed.delete(oldest)
+  }
+}
 
 function pruneBackdrops(all: BackdropStore): void {
   const keys = Object.keys(all)
@@ -677,6 +696,7 @@ async function resolveBackdrop(name: string, year: string, key: string): Promise
       try {
         const blobUrl = await fetchBackdropBlob({ url: cached.url, referer: cached.referer, score: 0 })
         keepBackdropBlob(key, blobUrl)
+        markBackdropUsed(key, cached.url)
         return { url: blobUrl }
       } catch {
         /* 旧图失效，重新走一遍来源 */
@@ -704,6 +724,7 @@ async function resolveBackdrop(name: string, year: string, key: string): Promise
     const picked = await fetchFirstBackdrop(list, provider.name === 'douban' || provider.name === 'tmdb' ? 2 : 3)
     if (picked) {
       keepBackdropBlob(key, picked.url, picked.cand.overview)
+      markBackdropUsed(key, picked.cand.url)
       file.update((all) => {
         const next: BackdropStore = {
           ...all,
@@ -755,6 +776,7 @@ export async function metaBackdrop(
       const file = await backdropFile()
       const hit = file.get()[plainKey]
       if (hit?.url) {
+        markBackdropUsed(key, hit.url)
         file.update((all) => ({ ...all, [key]: { ...hit } }))
       }
     }
@@ -764,6 +786,72 @@ export async function metaBackdrop(
   })
   backdropInflight.set(key, job)
   return job
+}
+
+/**
+ * 首页 Hero「换一张图」：绕过 7 天缓存，按线路重新找一张当前没用过的横图。
+ * 记录每次用过的原图地址，轮流换图时不会总是回到同一张。
+ */
+export async function metaBackdropRefresh(
+  name: string,
+  year: string
+): Promise<{ url: string; overview?: string } | null> {
+  const clean = String(name ?? '').trim()
+  if (!clean) return null
+  const key = metaKey(clean, year)
+  const providers: Array<{ name: string; run: (n: string, y: string) => Promise<BackdropCandidate[]> }> = [
+    { name: 'tmdb', run: tmdbBackdropCandidates },
+    { name: 'douban', run: doubanBackdropCandidates },
+    { name: 'bing', run: bingBackdropCandidates },
+    { name: '360', run: so360BackdropCandidates },
+    { name: 'baidu', run: baiduBackdropCandidates }
+  ]
+  const file = await backdropFile()
+  const used = backdropUsed.get(key) ?? new Set<string>()
+  const tryFind = async (n: string, y: string, storeKey: string): Promise<BackdropResult | null> => {
+    for (const provider of providers) {
+      let list: BackdropCandidate[] = []
+      try {
+        list = await provider.run(n, y)
+      } catch {
+        continue
+      }
+      const fresh = list.filter((c) => !used.has(c.url))
+      if (!fresh.length) continue
+      const picked = await fetchFirstBackdrop(fresh, 3)
+      if (!picked) continue
+      markBackdropUsed(storeKey, picked.cand.url)
+      keepBackdropBlob(storeKey, picked.url, picked.cand.overview)
+      file.update((all) => {
+        const next: BackdropStore = {
+          ...all,
+          [storeKey]: {
+            at: Date.now(),
+            url: picked.cand.url,
+            referer: picked.cand.referer,
+            source: provider.name
+          }
+        }
+        pruneBackdrops(next)
+        return next
+      })
+      return { url: picked.url, overview: picked.cand.overview }
+    }
+    return null
+  }
+  let r = await tryFind(clean, year, key)
+  if (!r && String(year ?? '').trim()) {
+    const plainKey = metaKey(clean, '')
+    if (plainKey !== key) r = await tryFind(clean, '', plainKey)
+    if (r?.url) {
+      const hit = file.get()[plainKey]
+      if (hit?.url) {
+        markBackdropUsed(key, hit.url)
+        file.update((all) => ({ ...all, [key]: { ...hit } }))
+      }
+    }
+  }
+  return r
 }
 
 /** 多源头像兜底：豆瓣缺头像时，依次试 TMDB 影人、中文维基百科 */

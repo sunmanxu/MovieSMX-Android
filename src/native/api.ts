@@ -37,7 +37,7 @@ import * as diag from './diagnostics'
 import * as lan from './lan'
 import * as media from './media'
 import { listReleases } from './update'
-import { metaBackdrop, enrichActorAvatar } from './meta'
+import { metaBackdrop, metaBackdropRefresh, enrichActorAvatar } from './meta'
 
 /** 搜索分片：桌面版靠主进程 send，这里用本地订阅表分发 */
 const searchListeners = new Set<(streamId: string, bundles: VodBundle[]) => void>()
@@ -140,6 +140,7 @@ function buildApi(): Window['api'] {
         metaCredits(subjectId, name, year),
       actor: async (actorId: string) => metaActor(actorId),
       backdrop: async (name: string, year: string) => metaBackdrop(name, year),
+      backdropRefresh: async (name: string, year: string) => metaBackdropRefresh(name, year),
       enrichAvatar: async (name: string, current?: string) => enrichActorAvatar(name, current)
     },
 

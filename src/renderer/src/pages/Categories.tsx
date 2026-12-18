@@ -36,6 +36,17 @@ const SORTS: { key: SortKey; label: string; tip: string }[] = [
 
 const SORT_KEY = 'moviesmx.catsort'
 
+/** 有独立「今日精选」Hero 的分类（与 PC 端一致） */
+const HERO_TABS = new Set<TabKey>(['picks', 'movie', 'tv', 'show', 'anime', 'doc'])
+const HERO_EYEBROW: Partial<Record<TabKey, string>> = {
+  picks: '今日精选',
+  movie: '电影 · 今日精选',
+  tv: '剧集 · 今日精选',
+  show: '综艺 · 今日精选',
+  anime: '动漫 · 今日精选',
+  doc: '纪录片 · 今日精选'
+}
+
 interface FeedEntry {
   items: Vod[]
   hasMore: boolean
@@ -387,6 +398,21 @@ export function Categories(): JSX.Element {
     return arr
   }, [items, sort, ratings])
 
+  /* 各分类独立的每日精选片池：按名字去重后的前 36 部，Hero 内部再抽取 5 部 */
+  const heroList = useMemo(() => {
+    if (isIp(cat) || cat === 'picks') return []
+    const seen = new Set<string>()
+    const out: Vod[] = []
+    for (const v of items) {
+      const nm = String(v?.name ?? '').trim()
+      if (!nm || !v.siteId || !v.vodId || !v.pic || seen.has(nm)) continue
+      seen.add(nm)
+      out.push(v)
+      if (out.length >= 36) break
+    }
+    return out
+  }, [cat, items])
+
   /* 评分这一档里有多少已经查到分了，让「评分」排序的进度看得见 */
   const ratedCount = useMemo(() => {
     if (sort !== 'rating') return 0
@@ -491,7 +517,7 @@ export function Categories(): JSX.Element {
 
       {cat === 'picks' ? (
         <section className="picks-page" aria-label="精选好片">
-          {showHero && mix.length ? <TodayHero list={mix} /> : null}
+          {showHero && mix.length ? <TodayHero list={mix} cat="picks" eyebrow={HERO_EYEBROW.picks} /> : null}
           {mix.length ? (
             <div className={`home-grid cat-grid${homeCols ? ` cols-${homeCols}` : ''}`}>
               {mix.map((vod, i) => (
@@ -519,6 +545,15 @@ export function Categories(): JSX.Element {
             </div>
           )}
         </section>
+      ) : null}
+
+      {!isIp(cat) && cat !== 'picks' && showHero && HERO_TABS.has(cat) && heroList.length ? (
+        <TodayHero
+          key={`hero-${cat}`}
+          list={heroList}
+          cat={cat}
+          eyebrow={HERO_EYEBROW[cat] ?? '今日精选'}
+        />
       ) : null}
 
       {!isIp(cat) && cat !== 'picks' && items.length ? (

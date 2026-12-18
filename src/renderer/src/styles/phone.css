@@ -3141,6 +3141,18 @@ body.mx-idle .player-top {
   padding: 0 3px;
 }
 
+/* 快进 80 / 17 秒按钮：手机底栏空间紧，收窄左右内边距与图标 */
+.art-video-player .art-control-mxFwd80 .mx-ctl,
+.art-video-player .art-control-mxFwd17 .mx-ctl {
+  padding: 0 3px;
+}
+
+.art-video-player .art-control-mxFwd80 svg,
+.art-video-player .art-control-mxFwd17 svg {
+  width: 20px;
+  height: 20px;
+}
+
 .mx-rate-txt {
   display: inline-block;
   min-width: 26px;
