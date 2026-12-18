@@ -438,7 +438,7 @@ export function Categories(): JSX.Element {
   }, [load])
 
   return (
-    <div className="page">
+    <div className={`page${isIp(cat) ? ' page-ip' : ''}`}>
       <div className="cat-bar" ref={barRef}>
         <div className="chip-row" role="tablist" aria-label="片源分类">
           {visibleChips.map((c) => (

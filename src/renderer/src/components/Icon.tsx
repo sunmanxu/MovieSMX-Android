@@ -106,7 +106,8 @@ const ALIAS: Record<string, IconName> = {
   "window-min-10": "window-min",
   "window-restore-10": "window-restore",
   "settings-solid": "settings",
-  "settings-slider": "settings"
+  "settings-slider": "settings",
+  "shirt": "theme"
 }
 
 const BODY: Record<IconName, React.ReactElement> = {

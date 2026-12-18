@@ -122,6 +122,8 @@ export function applyTheme(s: AppSettings): void {
   const app = document.querySelector('.app') as HTMLElement | null
   const bg = resolveBgColor(s)
   const light = luminance(bg) > 0.55
+  const bgImage = resolveBgImage(s)
+  const hasBgImage = bgImage !== 'none'
   const bg2 = light ? mixHex(bg, '#000000', 0.05) : mixHex(bg, '#ffffff', 0.07)
   const bg3 = light ? mixHex(bg, '#000000', 0.09) : mixHex(bg, '#ffffff', 0.12)
   const accent = /^#[0-9a-f]{3,8}$/i.test(s.accent || '') ? s.accent : '#3b82f6'
@@ -144,10 +146,12 @@ export function applyTheme(s: AppSettings): void {
     '--accent': accent,
     '--accent-dim': rgba(accent, light ? 0.14 : 0.2),
     '--accent-line': rgba(accent, 0.52),
-    '--mx-bg-image': resolveBgImage(s),
+    '--mx-bg-image': bgImage,
     '--mx-bg-opacity': String(Math.max(0, Math.min(100, s.bgStrength ?? 35)) / 100),
     '--mx-bg-blur': `${Math.max(0, Math.min(30, s.bgBlur ?? 10))}px`,
     '--mx-bg-size': s.customBg ? 'cover' : '100% 100%',
+    // 分类栏/设置导航吸顶磨砂底色：有底图时更通透，没底图时贴近纯色兜底
+    '--sticky-bg': rgba(bg, hasBgImage ? 0.42 : 0.9),
     '--mx-side-bg': light ? 'rgba(255,255,255,0.42)' : 'rgba(9,11,15,0.42)',
     '--mx-side-panel-bg': light ? 'rgba(248,250,252,0.82)' : 'rgba(9,11,15,0.78)'
   }
@@ -172,7 +176,7 @@ export function applyTheme(s: AppSettings): void {
     bgEl.className = 'mx-bg-layer'
     document.body.insertBefore(bgEl, document.body.firstChild)
   }
-  bgEl.style.backgroundImage = resolveBgImage(s)
+  bgEl.style.backgroundImage = bgImage
   bgEl.style.opacity = String(Math.max(0, Math.min(100, s.bgStrength ?? 35)) / 100)
   bgEl.style.filter = `blur(${Math.max(0, Math.min(30, s.bgBlur ?? 10))}px)`
   // 模糊会让边缘露底：放大一点铺满

@@ -1,33 +1,28 @@
 import { useCallback, useEffect, useState } from 'react'
 import { useNavigate } from 'react-router-dom'
 import { Icon } from '@/components/Icon'
-import { LookPanel } from '@/components/LookPanel'
 import { loadLibrary, loadSubs, refreshFollows, toast, updateSettings, useStore } from '@/store'
 import { fmtBytes } from '@/lib/format'
 
-/* ------------------------------------------------------------------ 外观 */
+export type SettingsExtraSectionId =
+  | 'home'
+  | 'play-extra'
+  | 'danmaku-sources'
+  | 'tmdb'
+  | 'sync'
+  | 'backup'
+  | 'diagnostics'
+  | 'lan'
 
-function LookSection(): JSX.Element {
-  return (
-    <section className="section">
-      <div className="section-head">
-        <h3 className="section-title">外观与主题</h3>
-        <span className="section-more muted">对齐 PC 版个性化：背景色/底图、亮度对比度、文字亮度</span>
-      </div>
-      <div className="panel">
-        <LookPanel />
-      </div>
-    </section>
-  )
-}
+export type SettingsSectionClass = (id: SettingsExtraSectionId) => string
 
 /* ------------------------------------------------------------------ 首页 */
 
-function HomeSection(): JSX.Element {
+function HomeSection({ sectionClass }: { sectionClass: SettingsSectionClass }): JSX.Element {
   const settings = useStore((s) => s.settings)
   const cols = settings.homeCols ?? 0
   return (
-    <section className="section">
+    <section className={sectionClass('home')}>
       <div className="section-head">
         <h3 className="section-title">首页布局</h3>
         <span className="section-more muted">改完回首页生效</span>
@@ -101,11 +96,11 @@ function HomeSection(): JSX.Element {
 
 /* ------------------------------------------------------------------ 播放 */
 
-function PlaySection(): JSX.Element {
+function PlaySection({ sectionClass }: { sectionClass: SettingsSectionClass }): JSX.Element {
   const settings = useStore((s) => s.settings)
   const buf = settings.bufferSec ?? 30
   return (
-    <section className="section">
+    <section className={sectionClass('play-extra')}>
       <div className="section-head">
         <h3 className="section-title">播放预检与缓冲</h3>
         <span className="section-more muted">网络不稳时把缓冲调大一些</span>
@@ -145,7 +140,7 @@ function PlaySection(): JSX.Element {
 
 /* ------------------------------------------------------------------ 弹幕多源 */
 
-function DanmakuSourcesSection(): JSX.Element {
+function DanmakuSourcesSection({ sectionClass }: { sectionClass: SettingsSectionClass }): JSX.Element {
   const settings = useStore((s) => s.settings)
   const bases = settings.danmakuBases ?? []
   const [draft, setDraft] = useState('')
@@ -189,7 +184,7 @@ function DanmakuSourcesSection(): JSX.Element {
   }
 
   return (
-    <section className="section">
+    <section className={sectionClass('danmaku-sources')}>
       <div className="section-head">
         <h3 className="section-title">弹幕多源</h3>
         <span className="section-more muted">按优先级从上到下尝试，留空使用内置服务</span>
@@ -250,12 +245,12 @@ function DanmakuSourcesSection(): JSX.Element {
 
 /* ------------------------------------------------------------------ TMDB */
 
-function TmdbSection(): JSX.Element {
+function TmdbSection({ sectionClass }: { sectionClass: SettingsSectionClass }): JSX.Element {
   const settings = useStore((s) => s.settings)
   const [key, setKey] = useState(settings.tmdbKey ?? '')
   useEffect(() => setKey(settings.tmdbKey ?? ''), [settings.tmdbKey])
   return (
-    <section className="section">
+    <section className={sectionClass('tmdb')}>
       <div className="section-head">
         <h3 className="section-title">TMDB 横图与资料</h3>
         <span className="section-more muted">可选：填了之后详情页背景使用高清横图，演员头像多一个来源</span>
@@ -298,7 +293,7 @@ interface SyncCfg {
   lastResult: string
 }
 
-function SyncSection(): JSX.Element {
+function SyncSection({ sectionClass }: { sectionClass: SettingsSectionClass }): JSX.Element {
   const [cfg, setCfg] = useState<SyncCfg | null>(null)
   const [busy, setBusy] = useState(false)
 
@@ -361,7 +356,7 @@ function SyncSection(): JSX.Element {
   const lastText = cfg?.lastAt ? new Date(cfg.lastAt).toLocaleString('zh-CN', { hour12: false }) : ''
 
   return (
-    <section className="section">
+    <section className={sectionClass('sync')}>
       <div className="section-head">
         <h3 className="section-title">云同步（局域网 / 文件夹同步）</h3>
         <span className="section-more muted">两台设备选同一个文件夹（网盘同步目录 / 共享盘），合并收藏、历史和订阅</span>
@@ -428,7 +423,7 @@ function SyncSection(): JSX.Element {
 
 /* ------------------------------------------------------------------ 备份恢复 */
 
-function BackupSection(): JSX.Element {
+function BackupSection({ sectionClass }: { sectionClass: SettingsSectionClass }): JSX.Element {
   const navigate = useNavigate()
   const [busy, setBusy] = useState('')
   const [msg, setMsg] = useState('')
@@ -462,7 +457,7 @@ function BackupSection(): JSX.Element {
   }
 
   return (
-    <section className="section">
+    <section className={sectionClass('backup')}>
       <div className="section-head">
         <h3 className="section-title">备份与恢复</h3>
         <span className="section-more muted">换机迁移用：导出成一个 JSON 文件</span>
@@ -490,7 +485,7 @@ function BackupSection(): JSX.Element {
 
 /* ------------------------------------------------------------------ 诊断 */
 
-function DiagnosticsSection(): JSX.Element {
+function DiagnosticsSection({ sectionClass }: { sectionClass: SettingsSectionClass }): JSX.Element {
   const [health, setHealth] = useState<Awaited<ReturnType<typeof window.api.diagnostics.siteHealth>> | null>(null)
   const [healthBusy, setHealthBusy] = useState(false)
   const [cache, setCache] = useState<{ keys: number; bytes: number; images: number } | null>(null)
@@ -561,7 +556,7 @@ function DiagnosticsSection(): JSX.Element {
   const okCount = health ? health.filter((h) => h.ok).length : 0
 
   return (
-    <section className="section">
+    <section className={sectionClass('diagnostics')}>
       <div className="section-head">
         <h3 className="section-title">维护与诊断</h3>
         <span className="section-more muted">站点健康、缓存清理、崩溃日志、全部版本</span>
@@ -721,7 +716,7 @@ function DiagnosticsSection(): JSX.Element {
 
 /* ------------------------------------------------------------------ 局域网互传 */
 
-function LanSection(): JSX.Element {
+function LanSection({ sectionClass }: { sectionClass: SettingsSectionClass }): JSX.Element {
   const [st, setSt] = useState<{ ok: boolean; ip?: string; port?: number; code?: string; url?: string; count?: number } | null>(null)
   const [busy, setBusy] = useState(false)
   const [doneCount, setDoneCount] = useState<number | null>(null)
@@ -788,7 +783,7 @@ function LanSection(): JSX.Element {
   const running = Boolean(st?.ok && st.url)
 
   return (
-    <section className="section">
+    <section className={sectionClass('lan')}>
       <div className="section-head">
         <h3 className="section-title">局域网互传</h3>
         <span className="section-more muted">把已下载好的影片分享给同一 Wi-Fi 下的电脑/平板，用浏览器就能下载</span>
@@ -846,18 +841,17 @@ function LanSection(): JSX.Element {
 
 /* ------------------------------------------------------------------ 汇总 */
 
-export function SettingsExtras(): JSX.Element {
+export function SettingsExtras({ sectionClass }: { sectionClass: SettingsSectionClass }): JSX.Element {
   return (
     <>
-      <LookSection />
-      <HomeSection />
-      <PlaySection />
-      <DanmakuSourcesSection />
-      <TmdbSection />
-      <SyncSection />
-      <BackupSection />
-      <DiagnosticsSection />
-      <LanSection />
+      <HomeSection sectionClass={sectionClass} />
+      <PlaySection sectionClass={sectionClass} />
+      <DanmakuSourcesSection sectionClass={sectionClass} />
+      <TmdbSection sectionClass={sectionClass} />
+      <SyncSection sectionClass={sectionClass} />
+      <BackupSection sectionClass={sectionClass} />
+      <DiagnosticsSection sectionClass={sectionClass} />
+      <LanSection sectionClass={sectionClass} />
     </>
   )
 }

@@ -1,13 +1,15 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024">
   <rect x="0" y="0" width="1024" height="1024" rx="224" fill="#14161B"/>
-  <polygon points="236,772 236,270 378,270 512,472 512,692 378,492 378,772" fill="#F3EFE4"/>
-  <polygon points="512,472 646,270 788,270 788,772 646,772 646,492 512,692" fill="#4C8DFF"/>
-  <rect x="282" y="308" width="54" height="54" rx="10" fill="#14161B"/>
-  <rect x="282" y="430" width="54" height="54" rx="10" fill="#14161B"/>
-  <rect x="282" y="552" width="54" height="54" rx="10" fill="#14161B"/>
-  <rect x="282" y="674" width="54" height="54" rx="10" fill="#14161B"/>
-  <rect x="688" y="308" width="54" height="54" rx="10" fill="#14161B"/>
-  <rect x="688" y="430" width="54" height="54" rx="10" fill="#14161B"/>
-  <rect x="688" y="552" width="54" height="54" rx="10" fill="#14161B"/>
-  <rect x="688" y="674" width="54" height="54" rx="10" fill="#14161B"/>
+  <g transform="translate(512 512) scale(1.264) translate(-512 -521)">
+    <polygon points="236,772 236,270 378,270 512,472 512,692 378,492 378,772" fill="#F3EFE4"/>
+    <polygon points="512,472 646,270 788,270 788,772 646,772 646,492 512,692" fill="#4C8DFF"/>
+    <rect x="282" y="308" width="54" height="54" rx="10" fill="#14161B"/>
+    <rect x="282" y="430" width="54" height="54" rx="10" fill="#14161B"/>
+    <rect x="282" y="552" width="54" height="54" rx="10" fill="#14161B"/>
+    <rect x="282" y="674" width="54" height="54" rx="10" fill="#14161B"/>
+    <rect x="688" y="308" width="54" height="54" rx="10" fill="#14161B"/>
+    <rect x="688" y="430" width="54" height="54" rx="10" fill="#14161B"/>
+    <rect x="688" y="552" width="54" height="54" rx="10" fill="#14161B"/>
+    <rect x="688" y="674" width="54" height="54" rx="10" fill="#14161B"/>
+  </g>
 </svg>
