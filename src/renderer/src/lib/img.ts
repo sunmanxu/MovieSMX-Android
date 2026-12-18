@@ -1,11 +1,28 @@
+import { nativeImage } from '@native/imgCache'
+
 /**
  * 所有远程封面在桌面版都绕一层 smximg:// —— 主进程把图落到 data\covers，
  * 命中就直接读本地文件，重启后封面秒出。
  *
- * 安卓端没有这个协议，先直连图床原图（WebView 自带 HTTP 缓存）；
- * 磁盘级封面缓存放到 P3 再用 IndexedDB 补。
+ * 安卓端远程封面走原生取图通道（imgCache.ts），同时在应用缓存目录落盘；
+ * 这里再记一份「本次会话已经显示过」的 URL，切分类重新挂载卡片时直接出图，
+ * 不再先闪一层灰色微光骨架。
  */
 const IS_ANDROID_APP = typeof navigator !== 'undefined' && /Android/i.test(navigator.userAgent)
+const loadedCovers = new Set<string>()
+
+export function markCoverLoaded(src?: string): void {
+  if (!src) return
+  loadedCovers.add(src)
+  if (loadedCovers.size > 1200) {
+    const first = loadedCovers.values().next().value
+    if (first) loadedCovers.delete(first)
+  }
+}
+
+export function isCoverLoaded(src?: string): boolean {
+  return Boolean(src && loadedCovers.has(src))
+}
 
 export function imgUrl(src?: string, referer?: string): string {
   if (!src) return ''
@@ -59,6 +76,14 @@ export function prefetchCovers(items: { pic?: string }[], limit = 9): void {
       continue
     }
     prefetched.add(u)
+    if (IS_ANDROID_APP && /^https?:\/\//i.test(pic)) {
+      // 安卓端走原生取图（带磁盘缓存），先把内存 blob 预热好，卡片挂载就能直接命中
+      void nativeImage(pic).then((blob) => {
+        if (blob) markCoverLoaded(pic)
+      })
+      n++
+      continue
+    }
     if (n < 3) preconnect(u)
     const im = new Image()
     im.decoding = 'async'
@@ -67,6 +92,7 @@ export function prefetchCovers(items: { pic?: string }[], limit = 9): void {
     } catch {
       /* 老内核不认这个属性 */
     }
+    im.onload = () => markCoverLoaded(pic)
     im.src = u
     KEEP_IMGS.push(im)
     n++

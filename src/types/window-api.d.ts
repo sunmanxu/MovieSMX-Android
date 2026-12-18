@@ -325,6 +325,9 @@ declare global {
         pip: (width?: number, height?: number) => Promise<boolean>
         setBackgroundPlay?: (enabled: boolean) => Promise<void>
         background?: () => Promise<boolean>
+        getScreenBrightness?: () => Promise<number | null>
+        setScreenBrightness?: (value: number) => Promise<void>
+        resetScreenBrightness?: () => Promise<void>
       }
       win: {
         min: () => Promise<void>

@@ -204,6 +204,9 @@ export function Categories(): JSX.Element {
 
   const pageRef = useRef(0)
   const seqRef = useRef(0)
+  const swipeRef = useRef<{ id: number; x: number; y: number; axis: '' | 'h' | 'v' } | null>(null)
+  const suppressSwipeClick = useRef(false)
+  const suppressTimer = useRef(0)
   const busyRef = useRef(false)
   const hasMoreRef = useRef(true)
   const catRef = useRef<TabKey>(cat)
@@ -444,6 +447,63 @@ export function Categories(): JSX.Element {
     return () => io.disconnect()
   }, [load])
 
+  /* 首页左右滑切换分类：从右往左滑去下一个分类，从左往右滑回上一个分类 */
+  const onCatPointerDown = (e: React.PointerEvent<HTMLDivElement>): void => {
+    if (e.pointerType === 'mouse' || !e.isPrimary) return
+    const t = e.target as Element | null
+    if (
+      t?.closest(
+        '#catbar-host, .cat-bar, .chip-row, .today-dock, .today-resume, .today-minis, .sidebar, .topbar, .seg, .switch, input, textarea, select'
+      )
+    )
+      return
+    swipeRef.current = { id: e.pointerId, x: e.clientX, y: e.clientY, axis: '' }
+  }
+
+  const onCatPointerMove = (e: React.PointerEvent<HTMLDivElement>): void => {
+    const s = swipeRef.current
+    if (!s || s.id !== e.pointerId) return
+    const dx = e.clientX - s.x
+    const dy = e.clientY - s.y
+    if (!s.axis) {
+      if (Math.hypot(dx, dy) < 10) return
+      s.axis = Math.abs(dx) > Math.abs(dy) * 1.2 ? 'h' : 'v'
+    }
+    if (s.axis !== 'h') return
+    if (e.cancelable && Math.abs(dx) > 12) e.preventDefault()
+  }
+
+  const finishCatSwipe = (e: React.PointerEvent<HTMLDivElement>, cancelled: boolean): void => {
+    const s = swipeRef.current
+    if (!s || s.id !== e.pointerId) return
+    swipeRef.current = null
+    if (cancelled || s.axis !== 'h') return
+    const dx = e.clientX - s.x
+    if (Math.abs(dx) > 12) {
+      suppressSwipeClick.current = true
+      window.clearTimeout(suppressTimer.current)
+      suppressTimer.current = window.setTimeout(() => {
+        suppressSwipeClick.current = false
+      }, 360)
+    }
+    if (Math.abs(dx) < 56) return
+    const idx = visibleChips.findIndex((c) => c.key === cat)
+    if (idx < 0) return
+    const next = visibleChips[idx + (dx < 0 ? 1 : -1)]
+    if (next && next.key !== cat) {
+      setCat(next.key)
+      const scroller = document.querySelector('.app-content')
+      if (scroller) window.setTimeout(() => scroller.scrollTo({ top: 0 }), 0)
+    }
+  }
+
+  useEffect(
+    () => () => {
+      window.clearTimeout(suppressTimer.current)
+    },
+    []
+  )
+
   const catBar = (
     <div className="cat-bar" ref={barRef}>
       <div className="chip-row" role="tablist" aria-label="片源分类">
@@ -513,7 +573,20 @@ export function Categories(): JSX.Element {
   )
 
   return (
-    <div className={`page page-cat${isIp(cat) ? ' page-ip is-ip' : ''}`}>
+    <div
+      className={`page page-cat${isIp(cat) ? ' page-ip is-ip' : ''}`}
+      onPointerDownCapture={onCatPointerDown}
+      onPointerMoveCapture={onCatPointerMove}
+      onPointerUpCapture={(e) => finishCatSwipe(e, false)}
+      onPointerCancelCapture={(e) => finishCatSwipe(e, true)}
+      onClickCapture={(e) => {
+        if (suppressSwipeClick.current) {
+          e.preventDefault()
+          e.stopPropagation()
+          suppressSwipeClick.current = false
+        }
+      }}
+    >
       {barHost ? createPortal(catBar, barHost) : null}
 
       {ipOn && showIp ? (

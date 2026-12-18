@@ -1,4 +1,4 @@
-import { useRef } from 'react'
+import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { NavLink, useLocation } from 'react-router-dom'
 import { useStore } from '@/store'
 import { useSwipeDismiss } from '@/lib/swipe'
@@ -25,6 +25,7 @@ const NAV = [
 const AS_HOME = [/^\/detail\//, /^\/search/, /^\/play\//, /^\/categories/]
 
 const REPO = 'https://github.com/sunmanxu/MovieSMX-Android'
+const SIDEBAR_KEY = 'moviesmx.sidebarExpanded'
 
 interface Props {
   open: boolean
@@ -47,6 +48,65 @@ export function Sidebar({ open, onClose, persistent = false }: Props): JSX.Eleme
   const path = useLocation().pathname
   const siteCount = subs.filter((s) => s.enabled).reduce((n, s) => n + s.sites.length, 0)
   const asideRef = useRef<HTMLElement | null>(null)
+  const animTimer = useRef<number | null>(null)
+  /** 平板侧栏默认缩成图标栏，点底部箭头展开文字；记忆上次选择 */
+  const [expanded, setExpanded] = useState<boolean>(() => {
+    try {
+      return localStorage.getItem(SIDEBAR_KEY) === '1'
+    } catch {
+      return false
+    }
+  })
+
+  useEffect(() => {
+    try {
+      localStorage.setItem(SIDEBAR_KEY, expanded ? '1' : '0')
+    } catch {
+      /* ignore */
+    }
+  }, [expanded])
+
+  useLayoutEffect(() => {
+    const root = document.documentElement
+    if (!persistent) {
+      delete root.dataset.tabletSidebar
+      delete root.dataset.tabletSidebarAnim
+      return
+    }
+    root.dataset.tabletSidebar = expanded ? 'expanded' : 'collapsed'
+    return () => {
+      delete root.dataset.tabletSidebar
+    }
+  }, [persistent, expanded])
+
+  useEffect(
+    () => () => {
+      if (animTimer.current) window.clearTimeout(animTimer.current)
+      delete document.documentElement.dataset.tabletSidebar
+      delete document.documentElement.dataset.tabletSidebarAnim
+    },
+    []
+  )
+
+  /**
+   * 平板主内容区有整墙海报，逐帧改 margin 会触发每帧整页重排掉帧。
+   * 这里直接切到最终布局，再用纯 transform 动画把内容从左/右滑到新位置，
+   * 和侧栏宽度动画同步，整段动画只在起止各重排一次。
+   */
+  function toggleExpanded(): void {
+    const next = !expanded
+    if (persistent) {
+      const root = document.documentElement
+      root.dataset.tabletSidebar = next ? 'expanded' : 'collapsed'
+      root.dataset.tabletSidebarAnim = next ? 'expand' : 'collapse'
+      if (animTimer.current) window.clearTimeout(animTimer.current)
+      animTimer.current = window.setTimeout(() => {
+        delete root.dataset.tabletSidebarAnim
+        animTimer.current = null
+      }, 230)
+    }
+    setExpanded(next)
+  }
 
   // 抽屉往左滑回去：跟手、松手按距离+速度决定收起还是回弹；平板常驻侧栏不启用
   useSwipeDismiss(asideRef, onClose, { axis: 'x', active: !persistent })
@@ -57,7 +117,7 @@ export function Sidebar({ open, onClose, persistent = false }: Props): JSX.Eleme
         <div className={`drawer-scrim${open ? ' is-open' : ''}`} onClick={onClose} aria-hidden />
       ) : null}
       <aside
-        className={`sidebar${open ? ' is-open' : ''}${persistent ? ' is-persistent' : ''}`}
+        className={`sidebar${open ? ' is-open' : ''}${persistent ? ' is-persistent' : ''}${persistent && expanded ? ' is-expanded' : ''}`}
         aria-hidden={!open}
         ref={asideRef}
       >
@@ -90,7 +150,7 @@ export function Sidebar({ open, onClose, persistent = false }: Props): JSX.Eleme
               }}
             >
               <Icon name={item.icon} size={18} />
-              <span>{item.label}</span>
+              <span className="nav-label">{item.label}</span>
               {item.to === '/follows' && followUnread ? (
                 <span className="nav-count alert">{followUnread}</span>
               ) : item.to === '/library' && favorites.length ? (
@@ -99,6 +159,21 @@ export function Sidebar({ open, onClose, persistent = false }: Props): JSX.Eleme
             </NavLink>
           ))}
         </nav>
+        {persistent ? (
+          <div className="sidebar-foot">
+            <button
+              type="button"
+              className="sidebar-toggle"
+              title={expanded ? '收起侧栏' : '展开侧栏'}
+              aria-label={expanded ? '收起侧栏' : '展开侧栏'}
+              aria-expanded={expanded}
+              onClick={toggleExpanded}
+            >
+              <Icon name={expanded ? 'chevron-left' : 'chevron-right'} size={17} />
+              <span className="nav-label">收起侧栏</span>
+            </button>
+          </div>
+        ) : null}
       </aside>
     </>
   )

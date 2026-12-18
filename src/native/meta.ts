@@ -1,5 +1,5 @@
 import type { ActorInfo, ActorWork, Credit, DoubanComment, DoubanMeta, FilmMeta } from '@shared/types'
-import { httpBuffer, httpText } from './http'
+import { httpBuffer, httpText, UA } from './http'
 import { JsonFile } from './store'
 import { getSettings } from './stores'
 
@@ -255,6 +255,8 @@ interface BackdropCandidate {
   referer?: string
   score: number
   overview?: string
+  /** 主地址拉取失败或防盗链时的兜底地址（例如百度缩略图） */
+  alt?: { url: string; referer?: string }
 }
 
 type BackdropEntry = { at: number; url: string; referer?: string; source: string }
@@ -262,7 +264,8 @@ type BackdropStore = Record<string, BackdropEntry>
 type BackdropResult = { url: string; overview?: string }
 
 const BACKDROP_TTL = 7 * 24 * 3600_000
-const BACKDROP_FAIL_TTL = 30 * 60_000
+/** 失败只短暂记住，避免一次网络抖动让首页 Hero 长时间停留在模糊海报 */
+const BACKDROP_FAIL_TTL = 10_000
 const BACKDROP_MEM_TTL = 12 * 3600_000
 const MAX_BACKDROP_ENTRIES = 120
 const MAX_BACKDROP_MEM = 16
@@ -393,7 +396,7 @@ function imageDims(b: Uint8Array): { w: number; h: number } | null {
 function cropScore(w: number, h: number): number {
   if (!w || !h) return 0
   const ratio = w / h
-  if (ratio < 1.3 || ratio > 2.8) return -999
+  if (ratio < 1.25 || ratio > 3.2) return -999
   return 50 - Math.abs(ratio - 16 / 9) * 24 + Math.min(18, Math.log10(Math.max(1, w)) * 5)
 }
 
@@ -591,36 +594,81 @@ async function so360BackdropCandidates(name: string, year: string): Promise<Back
   return out.sort((a, b) => b.score - a.score).slice(0, 6)
 }
 
-async function baiduBackdropCandidates(name: string, year: string): Promise<BackdropCandidate[]> {
-  const q = encodeURIComponent(`${name}${year ? ` ${year}` : ''} 剧照`)
-  const data = await quickJsonWithHeaders(
-    `https://image.baidu.com/search/acjson?tn=resultjson_com&ipn=rj&word=${q}&pn=0&rn=24`,
-    'https://image.baidu.com/',
-    5000
+function parseLooseJson(txt: string): any {
+  try {
+    return JSON.parse(txt) as unknown
+  } catch {
+    // 百度图片接口偶尔在标题里返回未转义的反斜杠，补成合法转义后再解析
+    const fixed = txt.replace(/\\(?!["\\/bfnrt]|u[0-9a-fA-F]{4})/g, '\\\\')
+    return JSON.parse(fixed) as unknown
+  }
+}
+
+async function baiduSearchImages(word: string, pn: number): Promise<any[]> {
+  const txt = await httpText(
+    `https://image.baidu.com/search/acjson?tn=resultjson_com&ipn=rj&word=${encodeURIComponent(word)}&pn=${pn}&rn=24`,
+    {
+      timeout: 5000,
+      retries: 0,
+      headers: {
+        'User-Agent': UA,
+        Referer: 'https://image.baidu.com/',
+        Accept: 'application/json, text/plain, */*'
+      }
+    }
   )
-  const arr: any[] = Array.isArray(data?.data) ? data.data : []
-  const want = normTitle(name)
+  if (!txt || txt.trimStart().startsWith('<')) return []
+  try {
+    const data = parseLooseJson(txt)
+    return Array.isArray(data?.data) ? data.data : []
+  } catch {
+    return []
+  }
+}
+
+async function baiduBackdropCandidates(name: string, year: string): Promise<BackdropCandidate[]> {
+  const clean = name.replace(/[《》]/g, '').trim()
+  const base = `${clean}${year ? ` ${year}` : ''}`
+  // 只搜「片名 剧照」返回的多是竖版海报；带上「横图 / 横版」才会稳定出横版剧照
+  const variants = [`${base} 剧照 横图`, `${base} 电影 剧照 横版`, `${base} 横版海报`]
+  const want = normTitle(clean)
   const y = String(yearOf(year) || '')
   const out: BackdropCandidate[] = []
   const seen = new Set<string>()
-  for (const it of arr) {
-    if (!it) continue
-    const url = cleanHttpUrl(it.middleURL || it.hoverURL || it.thumbURL || it.replaceUrl?.[0]?.ObjURL)
-    if (!url || seen.has(url)) continue
-    const w = Number(it.width ?? 0)
-    const h = Number(it.height ?? 0)
-    const sc = cropScore(w, h)
-    if (sc < -900 || w < 640) continue
-    const hay = normTitle(decodeHtml(String(it.fromPageTitleEnc || it.fromPageTitle || '')))
-    if (want && hay && !hay.includes(want)) continue
-    seen.add(url)
-    out.push({
-      url,
-      referer: 'https://image.baidu.com/',
-      score: 35 + sc + (hay.includes(want) ? 30 : 0) + (y && hay.includes(y) ? 12 : 0)
-    })
+  const collect = (arr: any[]): void => {
+    for (const it of arr) {
+      if (!it) continue
+      const mid = cleanHttpUrl(it.middleURL || it.hoverURL || it.thumbURL)
+      const orig = cleanHttpUrl(it.replaceUrl?.[0]?.ObjURL)
+      const dedupeKey = mid || orig
+      if (!dedupeKey || seen.has(dedupeKey)) continue
+      const w = Number(it.width ?? 0)
+      const h = Number(it.height ?? 0)
+      const sc = cropScore(w, h)
+      if (sc < -900 || w < 640) continue
+      const hay = normTitle(
+        decodeHtml(String(it.fromPageTitleEnc || it.fromPageTitle || '')).replace(/<[^>]+>/g, '')
+      )
+      if (want && hay && !hay.includes(want)) continue
+      seen.add(dedupeKey)
+      // 优先用原图保证平板端 Hero 清晰；超过 4K 的原图解码占用太大，退回百度 800px 中转图
+      const useOrig = Boolean(orig && orig !== mid && w <= 3840 && h <= 2160)
+      out.push({
+        url: useOrig ? orig : mid || orig,
+        referer: 'https://image.baidu.com/',
+        alt: useOrig && mid ? { url: mid, referer: 'https://image.baidu.com/' } : undefined,
+        score: 35 + sc + (hay.includes(want) ? 30 : 0) + (y && hay.includes(y) ? 12 : 0)
+      })
+    }
   }
-  return out.sort((a, b) => b.score - a.score).slice(0, 6)
+  const first = await Promise.all(variants.map((q) => baiduSearchImages(q, 0).catch(() => [])))
+  first.forEach(collect)
+  // 第一页横图不够时再翻一页；多数片名第一页已经够用，不会白白多发请求
+  if (out.length < 4) {
+    const more = await Promise.all(variants.slice(0, 2).map((q) => baiduSearchImages(q, 24).catch(() => [])))
+    more.forEach(collect)
+  }
+  return out.sort((a, b) => b.score - a.score).slice(0, 10)
 }
 
 async function quickJsonWithHeaders(url: string, referer: string, timeout: number): Promise<any> {
@@ -637,14 +685,15 @@ async function quickJsonWithHeaders(url: string, referer: string, timeout: numbe
   return JSON.parse(txt) as unknown
 }
 
-async function fetchBackdropBlob(cand: BackdropCandidate): Promise<string> {
-  const buf = await httpBuffer(cand.url, {
+async function downloadBackdropBlob(url: string, referer?: string): Promise<string> {
+  const buf = await httpBuffer(url, {
     timeout: 6500,
     retries: 0,
-    referer: cand.referer,
+    referer,
     headers: { Accept: 'image/avif,image/webp,image/apng,image/*,*/*;q=0.8' }
   })
   if (!buf || buf.byteLength < 4096) throw new Error('横幅图片为空')
+  if (buf.byteLength > 8 * 1024 * 1024) throw new Error('横幅图片过大')
   const bytes = new Uint8Array(buf)
   const dims = imageDims(bytes)
   if (dims) {
@@ -654,11 +703,28 @@ async function fetchBackdropBlob(cand: BackdropCandidate): Promise<string> {
   return URL.createObjectURL(new Blob([buf], { type: backdropMime(bytes) }))
 }
 
+async function fetchBackdropBlob(
+  cand: BackdropCandidate
+): Promise<{ url: string; srcUrl: string; srcReferer?: string }> {
+  const tries: Array<{ url: string; referer?: string }> = [{ url: cand.url, referer: cand.referer }]
+  if (cand.alt?.url && cand.alt.url !== cand.url) tries.push(cand.alt)
+  let lastErr: unknown = new Error('横幅图片获取失败')
+  for (const t of tries) {
+    try {
+      const url = await downloadBackdropBlob(t.url, t.referer)
+      return { url, srcUrl: t.url, srcReferer: t.referer }
+    } catch (err) {
+      lastErr = err
+    }
+  }
+  throw lastErr
+}
+
 /** 同一线路取前几张并发下载，谁先成功用谁，避免单张图床慢拖住整个首页 */
 function fetchFirstBackdrop(
   cands: BackdropCandidate[],
   limit: number
-): Promise<{ cand: BackdropCandidate; url: string } | null> {
+): Promise<{ cand: BackdropCandidate; url: string; srcUrl: string; srcReferer?: string } | null> {
   const list = cands.slice(0, limit)
   if (!list.length) return Promise.resolve(null)
   return new Promise((resolve) => {
@@ -666,17 +732,17 @@ function fetchFirstBackdrop(
     let done = false
     for (const cand of list) {
       fetchBackdropBlob(cand)
-        .then((url) => {
+        .then((fetched) => {
           if (done) {
             try {
-              URL.revokeObjectURL(url)
+              URL.revokeObjectURL(fetched.url)
             } catch {
               /* ignore */
             }
             return
           }
           done = true
-          resolve({ cand, url })
+          resolve({ cand, url: fetched.url, srcUrl: fetched.srcUrl, srcReferer: fetched.srcReferer })
         })
         .catch(() => {
           left--
@@ -694,23 +760,23 @@ async function resolveBackdrop(name: string, year: string, key: string): Promise
       if (Date.now() - cached.at < BACKDROP_FAIL_TTL) return null
     } else {
       try {
-        const blobUrl = await fetchBackdropBlob({ url: cached.url, referer: cached.referer, score: 0 })
-        keepBackdropBlob(key, blobUrl)
+        const fetched = await fetchBackdropBlob({ url: cached.url, referer: cached.referer, score: 0 })
+        keepBackdropBlob(key, fetched.url)
         markBackdropUsed(key, cached.url)
-        return { url: blobUrl }
+        return { url: fetched.url }
       } catch {
         /* 旧图失效，重新走一遍来源 */
       }
     }
   }
 
-  // 线路顺序：TMDB → 豆瓣官方剧照 → 必应图片 → 360 图片 → 百度图片（最后兜底）
+  // 线路顺序：TMDB → 豆瓣官方剧照 → 百度图片 → 必应图片 → 360 图片
   const providers: Array<{ name: string; run: (n: string, y: string) => Promise<BackdropCandidate[]> }> = [
     { name: 'tmdb', run: tmdbBackdropCandidates },
     { name: 'douban', run: doubanBackdropCandidates },
+    { name: 'baidu', run: baiduBackdropCandidates },
     { name: 'bing', run: bingBackdropCandidates },
-    { name: '360', run: so360BackdropCandidates },
-    { name: 'baidu', run: baiduBackdropCandidates }
+    { name: '360', run: so360BackdropCandidates }
   ]
 
   for (const provider of providers) {
@@ -723,15 +789,17 @@ async function resolveBackdrop(name: string, year: string, key: string): Promise
     if (!list.length) continue
     const picked = await fetchFirstBackdrop(list, provider.name === 'douban' || provider.name === 'tmdb' ? 2 : 3)
     if (picked) {
+      const usedUrl = picked.srcUrl || picked.cand.url
+      const usedReferer = picked.srcReferer ?? picked.cand.referer
       keepBackdropBlob(key, picked.url, picked.cand.overview)
-      markBackdropUsed(key, picked.cand.url)
+      markBackdropUsed(key, usedUrl)
       file.update((all) => {
         const next: BackdropStore = {
           ...all,
           [key]: {
             at: Date.now(),
-            url: picked.cand.url,
-            referer: picked.cand.referer,
+            url: usedUrl,
+            referer: usedReferer,
             source: provider.name
           }
         }
@@ -802,9 +870,9 @@ export async function metaBackdropRefresh(
   const providers: Array<{ name: string; run: (n: string, y: string) => Promise<BackdropCandidate[]> }> = [
     { name: 'tmdb', run: tmdbBackdropCandidates },
     { name: 'douban', run: doubanBackdropCandidates },
+    { name: 'baidu', run: baiduBackdropCandidates },
     { name: 'bing', run: bingBackdropCandidates },
-    { name: '360', run: so360BackdropCandidates },
-    { name: 'baidu', run: baiduBackdropCandidates }
+    { name: '360', run: so360BackdropCandidates }
   ]
   const file = await backdropFile()
   const used = backdropUsed.get(key) ?? new Set<string>()
@@ -820,15 +888,17 @@ export async function metaBackdropRefresh(
       if (!fresh.length) continue
       const picked = await fetchFirstBackdrop(fresh, 3)
       if (!picked) continue
-      markBackdropUsed(storeKey, picked.cand.url)
+      const usedUrl = picked.srcUrl || picked.cand.url
+      const usedReferer = picked.srcReferer ?? picked.cand.referer
+      markBackdropUsed(storeKey, usedUrl)
       keepBackdropBlob(storeKey, picked.url, picked.cand.overview)
       file.update((all) => {
         const next: BackdropStore = {
           ...all,
           [storeKey]: {
             at: Date.now(),
-            url: picked.cand.url,
-            referer: picked.cand.referer,
+            url: usedUrl,
+            referer: usedReferer,
             source: provider.name
           }
         }

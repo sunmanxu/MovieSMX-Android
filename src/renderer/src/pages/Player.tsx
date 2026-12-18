@@ -42,6 +42,7 @@ type GestureHud =
   | { kind: 'seek'; target: number; delta: number; total: number }
   | { kind: 'brightness'; value: number }
   | { kind: 'volume'; value: number }
+  | { kind: 'speed'; value: number }
 
 type SwitchCarry = { position: number; at: number }
 
@@ -53,7 +54,7 @@ const clampNum = (v: number, lo: number, hi: number): number => Math.min(hi, Mat
 function readStoredBrightness(): number {
   try {
     const n = Number(localStorage.getItem(BRIGHT_KEY))
-    if (Number.isFinite(n) && n >= 0.2 && n <= 1.6) return n
+    if (Number.isFinite(n) && n >= 0.05 && n <= 1) return n
   } catch {
     /* ignore */
   }
@@ -1009,7 +1010,9 @@ export function Player(): JSX.Element {
 
   /* 播放区手势：
    * 横滑 → 调整播放进度，屏幕中间实时显示目标时间点，松手才真正跳转
-   * 竖滑 → 屏幕左半边调亮度、右半边调音量
+   * 竖滑 → 屏幕左半边调设备亮度、右半边调音量
+   * 长按 0.45s → 临时 2 倍速；按住期间左右滑动连续调速，松手恢复原倍速
+   * 屏幕底部 / 四周留系统手势盲区，上滑返回桌面不误触亮度或音量
    */
   useEffect(() => {
     const stage = stageRef.current
@@ -1017,21 +1020,59 @@ export function Player(): JSX.Element {
     let pid = -1
     let startX = 0
     let startY = 0
-    let mode: 'seek' | 'brightness' | 'volume' | null = null
+    let mode: 'seek' | 'brightness' | 'volume' | 'speed' | null = null
     let startTime = 0
     let startBright = brightnessRef.current
     let startVol = 0.8
     let pendingSeek: number | null = null
     let suppressUntil = 0
     let hudTimer = 0
+    let longPressTimer = 0
     let active = false
 
     const videoEl = (): HTMLVideoElement | null => stage.querySelector('video')
-    const setBrightness = (v: number): void => {
-      const val = Math.round(clampNum(v, 0.2, 1.6) * 100) / 100
-      brightnessRef.current = val
+    let brightnessNative = false
+    try {
+      brightnessNative = typeof window.api.media?.setScreenBrightness === 'function'
+    } catch {
+      brightnessNative = false
+    }
+    if (brightnessNative) {
+      void window.api.media
+        .getScreenBrightness?.()
+        .then((n) => {
+          if (typeof n === 'number' && Number.isFinite(n)) {
+            brightnessRef.current = clampNum(n, 0.05, 1)
+          }
+        })
+        .catch(() => undefined)
       const video = videoEl()
-      if (video) video.style.filter = `brightness(${val})`
+      if (video) video.style.filter = ''
+    }
+
+    const applyRate = (v: number): void => {
+      const video = videoEl()
+      if (video) {
+        try {
+          video.playbackRate = v
+        } catch {
+          /* 某些内核不支持极低倍速 */
+        }
+      }
+    }
+    const setBrightness = (v: number): void => {
+      const val = Math.round(clampNum(v, 0.05, 1) * 100) / 100
+      brightnessRef.current = val
+      if (brightnessNative) {
+        try {
+          void window.api.media.setScreenBrightness?.(val)
+        } catch {
+          /* ignore */
+        }
+      } else {
+        const video = videoEl()
+        if (video) video.style.filter = `brightness(${(0.35 + val * 0.65).toFixed(3)})`
+      }
       try {
         localStorage.setItem(BRIGHT_KEY, String(val))
       } catch {
@@ -1061,7 +1102,14 @@ export function Player(): JSX.Element {
       if (k) patchTitleMem(k, { volume: val })
       setGestureHud({ kind: 'volume', value: val })
     }
+    const clearLongPress = (): void => {
+      if (longPressTimer) {
+        window.clearTimeout(longPressTimer)
+        longPressTimer = 0
+      }
+    }
     const finish = (commit: boolean): void => {
+      clearLongPress()
       if (mode === 'seek' && active && commit && pendingSeek !== null) {
         const a = artRef.current
         if (a) {
@@ -1072,10 +1120,12 @@ export function Player(): JSX.Element {
           }
         }
       }
+      if (mode === 'speed') applyRate(rateRef.current)
       if (active && commit) suppressUntil = Date.now() + 450
       if (active) {
         if (hudTimer) window.clearTimeout(hudTimer)
-        hudTimer = window.setTimeout(() => setGestureHud(null), 560)
+        const wasSpeed = mode === 'speed'
+        hudTimer = window.setTimeout(() => setGestureHud(null), wasSpeed ? 180 : 560)
       } else {
         setGestureHud(null)
       }
@@ -1094,10 +1144,20 @@ export function Player(): JSX.Element {
         )
       )
         return
+      // 触屏盲区：底部系统手势条 / 顶部状态栏 / 左右边缘返回区不接管，避免上滑回桌面被当成亮度音量手势
+      if (
+        e.pointerType !== 'mouse' &&
+        (e.clientY >= window.innerHeight - 64 ||
+          e.clientY <= 12 ||
+          e.clientX <= 14 ||
+          e.clientX >= window.innerWidth - 14)
+      )
+        return
       if (hudTimer) {
         window.clearTimeout(hudTimer)
         hudTimer = 0
       }
+      clearLongPress()
       setGestureHud(null)
       pid = e.pointerId
       startX = e.clientX
@@ -1105,13 +1165,34 @@ export function Player(): JSX.Element {
       mode = null
       active = false
       pendingSeek = null
+      const downId = pid
+      longPressTimer = window.setTimeout(() => {
+        longPressTimer = 0
+        if (pid !== downId || mode || active) return
+        mode = 'speed'
+        active = true
+        applyRate(2)
+        setGestureHud({ kind: 'speed', value: 2 })
+      }, 460)
     }
     const onMove = (e: PointerEvent): void => {
       if (pid === -1 || e.pointerId !== pid) return
       const dx = e.clientX - startX
       const dy = e.clientY - startY
+      if (mode === 'speed') {
+        if (e.cancelable) e.preventDefault()
+        e.stopPropagation()
+        e.stopImmediatePropagation()
+        const w = Math.max(240, window.innerWidth)
+        const raw = 2 + (dx / (w * 0.5)) * 3
+        const val = Math.round(clampNum(raw, 0.25, 5) * 20) / 20
+        applyRate(val)
+        setGestureHud({ kind: 'speed', value: val })
+        return
+      }
       if (!mode) {
         if (Math.hypot(dx, dy) < 10) return
+        clearLongPress()
         active = true
         if (Math.abs(dx) >= Math.abs(dy)) {
           mode = 'seek'
@@ -1144,7 +1225,7 @@ export function Player(): JSX.Element {
         })
       } else if (mode === 'brightness') {
         const h = Math.max(240, window.innerHeight)
-        setBrightness(startBright + (-dy / (h * 0.55)) * 1.4)
+        setBrightness(startBright + (-dy / (h * 0.55)))
       } else if (mode === 'volume') {
         const h = Math.max(240, window.innerHeight)
         setVolume(startVol + (-dy / (h * 0.55)))
@@ -1181,6 +1262,15 @@ export function Player(): JSX.Element {
     stage.addEventListener('contextmenu', onCtx)
     return () => {
       if (hudTimer) window.clearTimeout(hudTimer)
+      clearLongPress()
+      applyRate(rateRef.current)
+      if (brightnessNative) {
+        try {
+          void window.api.media.resetScreenBrightness?.()
+        } catch {
+          /* ignore */
+        }
+      }
       stage.removeEventListener('pointerdown', onDown)
       window.removeEventListener('pointermove', onMove, true)
       window.removeEventListener('pointerup', onUp, true)
@@ -1438,11 +1528,16 @@ export function Player(): JSX.Element {
     }
   }, [art, saved])
 
-  /* 亮度按本机记忆应用；新片源挂上后重新贴一次滤色 */
+  /* 亮度按本机记忆应用：安卓走原生窗口亮度，桌面 / 浏览器兜底才用画面滤镜 */
   useEffect(() => {
     if (!art) return
     try {
-      art.video.style.filter = `brightness(${brightnessRef.current})`
+      const hasNative = typeof window.api.media?.setScreenBrightness === 'function'
+      if (hasNative) {
+        art.video.style.filter = ''
+      } else {
+        art.video.style.filter = `brightness(${(0.35 + brightnessRef.current * 0.65).toFixed(3)})`
+      }
     } catch {
       /* ignore */
     }
@@ -2509,7 +2604,13 @@ export function Player(): JSX.Element {
         </div>
       ) : null}
 
-      {gestureHud ? (
+      {gestureHud?.kind === 'speed' ? (
+        <div className="player-speed-hud" aria-live="polite">
+          <b>{gestureHud.value.toFixed(2).replace(/\.?0+$/, '')}x</b>
+          <span>长按倍速 · 左右滑动调速</span>
+        </div>
+      ) : null}
+      {gestureHud && gestureHud.kind !== 'speed' ? (
         <div className={`player-gesture-hud pgh-${gestureHud.kind}`} aria-live="polite">
           {gestureHud.kind === 'seek' ? (
             <>
@@ -2542,11 +2643,7 @@ export function Player(): JSX.Element {
               <div className="pgh-bar">
                 <i
                   style={{
-                    width: `${
-                      gestureHud.kind === 'brightness'
-                        ? clampNum(((gestureHud.value - 0.2) / 1.4) * 100, 0, 100)
-                        : clampNum(gestureHud.value * 100, 0, 100)
-                    }%`
+                    width: `${clampNum(gestureHud.value * 100, 0, 100)}%`
                   }}
                 />
               </div>

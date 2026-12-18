@@ -13,6 +13,9 @@ interface MediaPluginApi {
   enterPip(o: { width: number; height: number }): Promise<{ ok: boolean; error?: string; already?: boolean }>
   setBackgroundPlay(o: { enabled: boolean }): Promise<void>
   background(): Promise<{ ok: boolean }>
+  getScreenBrightness(): Promise<{ value: number }>
+  setScreenBrightness(o: { value: number }): Promise<{ ok: boolean }>
+  resetScreenBrightness(): Promise<{ ok: boolean }>
 }
 
 const Media = registerPlugin<MediaPluginApi>('Media')
@@ -68,5 +71,33 @@ export async function background(): Promise<boolean> {
     return Boolean(r?.ok)
   } catch {
     return false
+  }
+}
+
+export async function getScreenBrightness(): Promise<number | null> {
+  if (!Capacitor.isNativePlatform()) return null
+  try {
+    const r = await Media.getScreenBrightness()
+    return typeof r?.value === 'number' ? r.value : null
+  } catch {
+    return null
+  }
+}
+
+export async function setScreenBrightness(value: number): Promise<void> {
+  if (!Capacitor.isNativePlatform()) return
+  try {
+    await Media.setScreenBrightness({ value })
+  } catch {
+    /* ignore */
+  }
+}
+
+export async function resetScreenBrightness(): Promise<void> {
+  if (!Capacitor.isNativePlatform()) return
+  try {
+    await Media.resetScreenBrightness()
+  } catch {
+    /* ignore */
   }
 }

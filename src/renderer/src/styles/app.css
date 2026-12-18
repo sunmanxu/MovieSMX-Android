@@ -97,9 +97,11 @@ a {
   background-clip: padding-box;
 }
 
-::-webkit-scrollbar-thumb:hover {
-  background: rgba(255, 255, 255, 0.22);
-  background-clip: padding-box;
+@media (hover: hover) and (pointer: fine) {
+  ::-webkit-scrollbar-thumb:hover {
+    background: rgba(255, 255, 255, 0.22);
+    background-clip: padding-box;
+  }
 }
 
 ::-webkit-scrollbar-track {
@@ -191,9 +193,11 @@ a {
   -webkit-user-drag: none;
 }
 
-.logo-btn:hover {
-  transform: translateY(-1px) scale(1.04);
-  box-shadow: 0 8px 22px rgba(0, 0, 0, 0.5);
+@media (hover: hover) and (pointer: fine) {
+  .logo-btn:hover {
+    transform: translateY(-1px) scale(1.04);
+    box-shadow: 0 8px 22px rgba(0, 0, 0, 0.5);
+  }
 }
 
 .logo-btn:active {
@@ -231,9 +235,11 @@ a {
   transition: background 160ms var(--ease), color 160ms var(--ease);
 }
 
-.nav-item:hover {
-  background: rgba(255, 255, 255, 0.05);
-  color: var(--text);
+@media (hover: hover) and (pointer: fine) {
+  .nav-item:hover {
+    background: rgba(255, 255, 255, 0.05);
+    color: var(--text);
+  }
 }
 
 .nav-item.active {
@@ -383,11 +389,13 @@ a {
     border-color 160ms var(--ease);
 }
 
-.upd-btn:hover {
-  opacity: 1;
-  color: var(--text-2);
-  background: rgba(255, 255, 255, 0.05);
-  border-color: var(--line);
+@media (hover: hover) and (pointer: fine) {
+  .upd-btn:hover {
+    opacity: 1;
+    color: var(--text-2);
+    background: rgba(255, 255, 255, 0.05);
+    border-color: var(--line);
+  }
 }
 
 /* 有新版本：绿，但不刺眼——半透明底、细边框 */
@@ -398,10 +406,12 @@ a {
   border-color: rgba(74, 222, 128, 0.32);
 }
 
-.upd-btn.is-new:hover {
-  background: rgba(74, 222, 128, 0.2);
-  border-color: rgba(74, 222, 128, 0.5);
-  color: #86efac;
+@media (hover: hover) and (pointer: fine) {
+  .upd-btn.is-new:hover {
+    background: rgba(74, 222, 128, 0.2);
+    border-color: rgba(74, 222, 128, 0.5);
+    color: #86efac;
+  }
 }
 
 /* 已是最新：版本号旁边一个小对勾，压得很轻 */
@@ -478,14 +488,18 @@ body.mx-idle .art-video-player .art-bottom .art-progress {
   transition: background 140ms var(--ease), color 140ms var(--ease);
 }
 
-.win-btn:hover {
-  background: rgba(255, 255, 255, 0.1);
-  color: var(--text);
+@media (hover: hover) and (pointer: fine) {
+  .win-btn:hover {
+    background: rgba(255, 255, 255, 0.1);
+    color: var(--text);
+  }
 }
 
-.win-btn.close:hover {
-  background: #dc2626;
-  color: #fff;
+@media (hover: hover) and (pointer: fine) {
+  .win-btn.close:hover {
+    background: #dc2626;
+    color: #fff;
+  }
 }
 
 /* ------------------------------------------------------------------ 按钮 */
@@ -506,8 +520,10 @@ body.mx-idle .art-video-player .art-bottom .art-progress {
   transition: background 150ms var(--ease), border-color 150ms var(--ease), transform 120ms var(--ease);
 }
 
-.btn:hover:not(:disabled) {
-  background: rgba(255, 255, 255, 0.1);
+@media (hover: hover) and (pointer: fine) {
+  .btn:hover:not(:disabled) {
+    background: rgba(255, 255, 255, 0.1);
+  }
 }
 
 .btn:active:not(:disabled) {
@@ -541,8 +557,10 @@ body.mx-idle .art-video-player .art-bottom .art-progress {
   box-shadow: 0 8px 20px rgba(37, 99, 235, 0.3);
 }
 
-.btn-primary:hover:not(:disabled) {
-  background: linear-gradient(180deg, #4a8dfa, #2f6fee);
+@media (hover: hover) and (pointer: fine) {
+  .btn-primary:hover:not(:disabled) {
+    background: linear-gradient(180deg, #4a8dfa, #2f6fee);
+  }
 }
 
 .btn-soft {
@@ -556,8 +574,10 @@ body.mx-idle .art-video-player .art-bottom .art-progress {
   border-color: rgba(239, 68, 68, 0.3);
 }
 
-.btn-danger:hover:not(:disabled) {
-  background: rgba(239, 68, 68, 0.14);
+@media (hover: hover) and (pointer: fine) {
+  .btn-danger:hover:not(:disabled) {
+    background: rgba(239, 68, 68, 0.14);
+  }
 }
 
 .link-btn {
@@ -566,8 +586,10 @@ body.mx-idle .art-video-player .art-bottom .art-progress {
   padding: 0;
 }
 
-.link-btn:hover {
-  text-decoration: underline;
+@media (hover: hover) and (pointer: fine) {
+  .link-btn:hover {
+    text-decoration: underline;
+  }
 }
 
 .icon-btn {
@@ -580,9 +602,11 @@ body.mx-idle .art-video-player .art-bottom .art-progress {
   border: 1px solid transparent;
 }
 
-.icon-btn:hover {
-  background: rgba(255, 255, 255, 0.08);
-  color: var(--text);
+@media (hover: hover) and (pointer: fine) {
+  .icon-btn:hover {
+    background: rgba(255, 255, 255, 0.08);
+    color: var(--text);
+  }
 }
 
 .spin {
@@ -665,8 +689,10 @@ body.mx-idle .art-video-player .art-bottom .art-progress {
   color: var(--text-3);
 }
 
-a.section-more:hover {
-  color: var(--accent);
+@media (hover: hover) and (pointer: fine) {
+  a.section-more:hover {
+    color: var(--accent);
+  }
 }
 
 .notice {
@@ -797,9 +823,11 @@ a.section-more:hover {
   transition: transform 220ms var(--ease-out), box-shadow 220ms var(--ease-out);
 }
 
-.vod-card:hover .poster {
-  transform: translateY(-4px) scale(1.02);
-  box-shadow: 0 16px 34px rgba(0, 0, 0, 0.55);
+@media (hover: hover) and (pointer: fine) {
+  .vod-card:hover .poster {
+    transform: translateY(-4px) scale(1.02);
+    box-shadow: 0 16px 34px rgba(0, 0, 0, 0.55);
+  }
 }
 
 .vod-card-body {
@@ -883,10 +911,12 @@ a.section-more:hover {
   border-radius: 0;
 }
 
-.continue-card:hover .continue-poster {
-  transform: translateY(-3px);
-  border-color: var(--line-2);
-  box-shadow: 0 18px 34px rgba(0, 0, 0, 0.5);
+@media (hover: hover) and (pointer: fine) {
+  .continue-card:hover .continue-poster {
+    transform: translateY(-3px);
+    border-color: var(--line-2);
+    box-shadow: 0 18px 34px rgba(0, 0, 0, 0.5);
+  }
 }
 
 .continue-play {
@@ -909,8 +939,10 @@ a.section-more:hover {
   backdrop-filter: blur(4px);
 }
 
-.continue-card:hover .continue-play {
-  opacity: 1;
+@media (hover: hover) and (pointer: fine) {
+  .continue-card:hover .continue-play {
+    opacity: 1;
+  }
 }
 
 .continue-ep {
@@ -1025,10 +1057,16 @@ a.section-more:hover {
   transition: opacity 150ms var(--ease);
 }
 
-.fav-item:hover .icon-btn,
 .fav-item:focus-within .icon-btn {
   opacity: 1;
   pointer-events: auto;
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .fav-item:hover .icon-btn {
+    opacity: 1;
+    pointer-events: auto;
+  }
 }
 
 /* ------------------------------------------------------------------ 详情 */
@@ -1072,9 +1110,11 @@ a.section-more:hover {
   font-size: 12.5px;
 }
 
-.back-link:hover {
-  background: rgba(255, 255, 255, 0.1);
-  color: var(--text);
+@media (hover: hover) and (pointer: fine) {
+  .back-link:hover {
+    background: rgba(255, 255, 255, 0.1);
+    color: var(--text);
+  }
 }
 
 .detail-hero {
@@ -1168,9 +1208,11 @@ a.section-more:hover {
   transition: all 160ms var(--ease);
 }
 
-.source-chip:hover {
-  background: rgba(255, 255, 255, 0.08);
-  border-color: var(--line-2);
+@media (hover: hover) and (pointer: fine) {
+  .source-chip:hover {
+    background: rgba(255, 255, 255, 0.08);
+    border-color: var(--line-2);
+  }
 }
 
 .source-chip.active {
@@ -1207,8 +1249,10 @@ a.section-more:hover {
   text-align: left;
 }
 
-.source-item:hover {
-  background: rgba(255, 255, 255, 0.08);
+@media (hover: hover) and (pointer: fine) {
+  .source-item:hover {
+    background: rgba(255, 255, 255, 0.08);
+  }
 }
 
 .source-item.active {
@@ -1237,9 +1281,11 @@ a.section-more:hover {
   transition: all 150ms var(--ease);
 }
 
-.chip:hover {
-  background: rgba(255, 255, 255, 0.09);
-  color: var(--text);
+@media (hover: hover) and (pointer: fine) {
+  .chip:hover {
+    background: rgba(255, 255, 255, 0.09);
+    color: var(--text);
+  }
 }
 
 .chip.active {
@@ -1280,10 +1326,12 @@ a.section-more:hover {
   transition: all 150ms var(--ease);
 }
 
-.episode:hover {
-  background: rgba(255, 255, 255, 0.09);
-  border-color: var(--line-2);
-  color: var(--text);
+@media (hover: hover) and (pointer: fine) {
+  .episode:hover {
+    background: rgba(255, 255, 255, 0.09);
+    border-color: var(--line-2);
+    color: var(--text);
+  }
 }
 
 .episode.saved {
@@ -1413,8 +1461,10 @@ a.section-more:hover {
   font-size: 19px;
 }
 
-.art-video-player .art-control:hover {
-  color: #fff;
+@media (hover: hover) and (pointer: fine) {
+  .art-video-player .art-control:hover {
+    color: #fff;
+  }
 }
 
 /* 调音量时 Artplayer 会在左上角弹一条「Volume: 80」提示，这里整条关掉 */
@@ -1459,9 +1509,11 @@ a.section-more:hover {
   transition: color 160ms var(--ease), opacity 160ms var(--ease);
 }
 
-.art-video-player .art-control:hover .mx-dm-ic {
-  background: transparent;
-  border-color: transparent;
+@media (hover: hover) and (pointer: fine) {
+  .art-video-player .art-control:hover .mx-dm-ic {
+    background: transparent;
+    border-color: transparent;
+  }
 }
 
 .art-video-player .art-control .mx-dm-ic > i {
@@ -1501,8 +1553,10 @@ a.section-more:hover {
 }
 
 /* 齿轮转一下，设不设置一眼就分得清；触屏没有 hover，靠按下触发 */
-.art-video-player .art-control:hover .mx-dm-ic.gear .mx-dm-flag {
-  transform: rotate(90deg);
+@media (hover: hover) and (pointer: fine) {
+  .art-video-player .art-control:hover .mx-dm-ic.gear .mx-dm-flag {
+    transform: rotate(90deg);
+  }
 }
 
 /*
@@ -1585,9 +1639,11 @@ a.section-more:hover {
   cursor: pointer;
 }
 
-.dms-x:hover {
-  background: rgba(255, 255, 255, 0.06);
-  color: var(--text);
+@media (hover: hover) and (pointer: fine) {
+  .dms-x:hover {
+    background: rgba(255, 255, 255, 0.06);
+    color: var(--text);
+  }
 }
 
 .dms-body {
@@ -1692,8 +1748,10 @@ a.section-more:hover {
   cursor: pointer;
 }
 
-.dms-clear:hover:not(:disabled) {
-  background: rgba(59, 130, 246, 0.14);
+@media (hover: hover) and (pointer: fine) {
+  .dms-clear:hover:not(:disabled) {
+    background: rgba(59, 130, 246, 0.14);
+  }
 }
 
 .dms-clear:disabled {
@@ -1722,9 +1780,11 @@ a.section-more:hover {
   transition: border-color 150ms var(--ease), background 150ms var(--ease);
 }
 
-.dms-item:hover:not(:disabled) {
-  border-color: var(--accent-line);
-  background: var(--bg-4);
+@media (hover: hover) and (pointer: fine) {
+  .dms-item:hover:not(:disabled) {
+    border-color: var(--accent-line);
+    background: var(--bg-4);
+  }
 }
 
 .dms-item:disabled {
@@ -1775,8 +1835,10 @@ a.section-more:hover {
   margin-left: 2px;
 }
 
-.app-player .win-btn:hover {
-  background: rgba(255, 255, 255, 0.12);
+@media (hover: hover) and (pointer: fine) {
+  .app-player .win-btn:hover {
+    background: rgba(255, 255, 255, 0.12);
+  }
 }
 
 .app-player .win-btn:focus,
@@ -1793,8 +1855,10 @@ a.section-more:hover {
   color: var(--accent);
 }
 
-.win-btn.pin.on:hover {
-  background: rgba(59, 130, 246, 0.18);
+@media (hover: hover) and (pointer: fine) {
+  .win-btn.pin.on:hover {
+    background: rgba(59, 130, 246, 0.18);
+  }
 }
 
 .player-top button {
@@ -1837,9 +1901,11 @@ a.section-more:hover {
   transition: background 160ms var(--ease), border-color 160ms var(--ease), color 160ms var(--ease);
 }
 
-.player-mini-btn:hover {
-  color: #fff;
-  background: rgba(255, 255, 255, 0.14);
+@media (hover: hover) and (pointer: fine) {
+  .player-mini-btn:hover {
+    color: #fff;
+    background: rgba(255, 255, 255, 0.14);
+  }
 }
 
 .player-mini-btn.on {
@@ -1965,9 +2031,11 @@ a.section-more:hover {
   transition: background 160ms var(--ease), border-color 160ms var(--ease), color 160ms var(--ease);
 }
 
-.bg-play-btn:hover {
-  color: #fff;
-  background: rgba(255, 255, 255, 0.14);
+@media (hover: hover) and (pointer: fine) {
+  .bg-play-btn:hover {
+    color: #fff;
+    background: rgba(255, 255, 255, 0.14);
+  }
 }
 
 .bg-play-btn.on {
@@ -2040,8 +2108,10 @@ a.section-more:hover {
   cursor: pointer;
 }
 
-.player-error .pe-retry:hover {
-  background: rgba(255, 255, 255, 0.22);
+@media (hover: hover) and (pointer: fine) {
+  .player-error .pe-retry:hover {
+    background: rgba(255, 255, 255, 0.22);
+  }
 }
 
 .player-error .pe-note {
@@ -2296,9 +2366,11 @@ a.section-more:hover {
   text-align: left;
 }
 
-.live-group:hover {
-  background: rgba(255, 255, 255, 0.06);
-  color: var(--text);
+@media (hover: hover) and (pointer: fine) {
+  .live-group:hover {
+    background: rgba(255, 255, 255, 0.06);
+    color: var(--text);
+  }
 }
 
 .live-group.active {
@@ -2334,9 +2406,11 @@ a.section-more:hover {
   white-space: nowrap;
 }
 
-.live-channel:hover {
-  background: rgba(255, 255, 255, 0.08);
-  color: var(--text);
+@media (hover: hover) and (pointer: fine) {
+  .live-channel:hover {
+    background: rgba(255, 255, 255, 0.08);
+    color: var(--text);
+  }
 }
 
 .live-channel.active {
@@ -2599,8 +2673,10 @@ a.section-more:hover {
   content: '▾ ';
 }
 
-.db-manual > summary:hover {
-  color: var(--text);
+@media (hover: hover) and (pointer: fine) {
+  .db-manual > summary:hover {
+    color: var(--text);
+  }
 }
 
 .db-manual .kv {
@@ -2701,9 +2777,11 @@ a.section-more:hover {
   font-variant-numeric: tabular-nums;
 }
 
-.ip-chip:hover {
-  background: rgba(255, 255, 255, 0.08);
-  color: var(--text);
+@media (hover: hover) and (pointer: fine) {
+  .ip-chip:hover {
+    background: rgba(255, 255, 255, 0.08);
+    color: var(--text);
+  }
 }
 
 .ip-chip.on {
@@ -2770,13 +2848,17 @@ a.section-more:hover {
   transition: transform 320ms var(--ease);
 }
 
-.ip-fam:hover .ip-fam-poster {
-  transform: translateY(-3px);
-  box-shadow: 0 10px 22px rgba(0, 0, 0, 0.45);
+@media (hover: hover) and (pointer: fine) {
+  .ip-fam:hover .ip-fam-poster {
+    transform: translateY(-3px);
+    box-shadow: 0 10px 22px rgba(0, 0, 0, 0.45);
+  }
 }
 
-.ip-fam:hover .ip-fam-poster img {
-  transform: scale(1.04);
+@media (hover: hover) and (pointer: fine) {
+  .ip-fam:hover .ip-fam-poster img {
+    transform: scale(1.04);
+  }
 }
 
 .ip-fam-n {
@@ -2807,8 +2889,10 @@ a.section-more:hover {
   transition: color 140ms var(--ease);
 }
 
-.ip-fam:hover .ip-fam-name {
-  color: var(--text);
+@media (hover: hover) and (pointer: fine) {
+  .ip-fam:hover .ip-fam-name {
+    color: var(--text);
+  }
 }
 
 .ip-group-head {
@@ -2831,9 +2915,11 @@ a.section-more:hover {
   transition: all 140ms var(--ease);
 }
 
-.ip-back:hover {
-  background: rgba(255, 255, 255, 0.08);
-  color: var(--text);
+@media (hover: hover) and (pointer: fine) {
+  .ip-back:hover {
+    background: rgba(255, 255, 255, 0.08);
+    color: var(--text);
+  }
 }
 
 .ip-row-head {
@@ -2896,9 +2982,11 @@ a.section-more:hover {
   text-underline-offset: 3px;
 }
 
-.link-btn:hover {
-  color: #a6c9ff;
-  text-decoration-color: currentColor;
+@media (hover: hover) and (pointer: fine) {
+  .link-btn:hover {
+    color: #a6c9ff;
+    text-decoration-color: currentColor;
+  }
 }
 
 /* ------------------------------------------------------------- 骨架 / 提示 */
@@ -2984,17 +3072,21 @@ a.section-more:hover {
   transition: background 120ms var(--ease), color 120ms var(--ease);
 }
 
-.ctx-item:hover {
-  background: rgba(255, 255, 255, 0.08);
+@media (hover: hover) and (pointer: fine) {
+  .ctx-item:hover {
+    background: rgba(255, 255, 255, 0.08);
+  }
 }
 
 .ctx-item.danger {
   color: #ff8f86;
 }
 
-.ctx-item.danger:hover {
-  background: rgba(220, 38, 38, 0.2);
-  color: #ffb4ad;
+@media (hover: hover) and (pointer: fine) {
+  .ctx-item.danger:hover {
+    background: rgba(220, 38, 38, 0.2);
+    color: #ffb4ad;
+  }
 }
 
 .err-boundary {
@@ -3118,9 +3210,11 @@ a.section-more:hover {
   cursor: pointer;
 }
 
-.upd-x:hover {
-  background: rgba(255, 255, 255, 0.06);
-  color: var(--text);
+@media (hover: hover) and (pointer: fine) {
+  .upd-x:hover {
+    background: rgba(255, 255, 255, 0.06);
+    color: var(--text);
+  }
 }
 
 .upd-body {
@@ -3336,9 +3430,11 @@ a.section-more:hover {
   transition: background 0.16s var(--ease), color 0.16s var(--ease), border-color 0.16s var(--ease);
 }
 
-.chip:hover {
-  background: rgba(255, 255, 255, 0.09);
-  color: var(--text);
+@media (hover: hover) and (pointer: fine) {
+  .chip:hover {
+    background: rgba(255, 255, 255, 0.09);
+    color: var(--text);
+  }
 }
 
 .chip.active {
@@ -3449,9 +3545,11 @@ a.section-more:hover {
   transition: border-color 160ms var(--ease), background 160ms var(--ease);
 }
 
-.rt-item:hover {
-  border-color: var(--line-2);
-  background: rgba(255, 255, 255, 0.06);
+@media (hover: hover) and (pointer: fine) {
+  .rt-item:hover {
+    border-color: var(--line-2);
+    background: rgba(255, 255, 255, 0.06);
+  }
 }
 
 .rt-item .rt-score {
@@ -3714,8 +3812,10 @@ a.section-more:hover {
   transition: background 140ms var(--ease);
 }
 
-.cw-row:hover {
-  background: rgba(255, 255, 255, 0.04);
+@media (hover: hover) and (pointer: fine) {
+  .cw-row:hover {
+    background: rgba(255, 255, 255, 0.04);
+  }
 }
 
 .cw-c1 {
@@ -3798,10 +3898,12 @@ a.section-more:hover {
   transition: color 150ms var(--ease), transform 150ms var(--ease);
 }
 
-.player-back:hover {
-  background: transparent;
-  color: #fff;
-  transform: translateX(-2px);
+@media (hover: hover) and (pointer: fine) {
+  .player-back:hover {
+    background: transparent;
+    color: #fff;
+    transform: translateX(-2px);
+  }
 }
 
 /* 弹幕设置面板：二级菜单 + 卡片 + 带刻度滑杆 */
@@ -3844,9 +3946,11 @@ a.section-more:hover {
   color: var(--text-3);
 }
 
-.dmx-close:hover {
-  background: rgba(255, 255, 255, 0.1);
-  color: var(--text);
+@media (hover: hover) and (pointer: fine) {
+  .dmx-close:hover {
+    background: rgba(255, 255, 255, 0.1);
+    color: var(--text);
+  }
 }
 
 .dmx-tabs {
@@ -3866,8 +3970,10 @@ a.section-more:hover {
   transition: background 150ms var(--ease), color 150ms var(--ease);
 }
 
-.dmx-tabs > button:hover {
-  color: var(--text-2);
+@media (hover: hover) and (pointer: fine) {
+  .dmx-tabs > button:hover {
+    color: var(--text-2);
+  }
 }
 
 .dmx-tabs > button.on {
@@ -4002,9 +4108,11 @@ a.section-more:hover {
   transition: color 150ms var(--ease), border-color 150ms var(--ease);
 }
 
-.dmx-find:hover {
-  color: var(--accent);
-  border-color: var(--accent-line);
+@media (hover: hover) and (pointer: fine) {
+  .dmx-find:hover {
+    color: var(--accent);
+    border-color: var(--accent-line);
+  }
 }
 
 .toggle {
@@ -4063,8 +4171,10 @@ a.section-more:hover {
   transition: transform 160ms var(--ease);
 }
 
-.db-card:hover {
-  transform: translateY(-3px);
+@media (hover: hover) and (pointer: fine) {
+  .db-card:hover {
+    transform: translateY(-3px);
+  }
 }
 
 .db-poster {
@@ -4351,9 +4461,11 @@ a.section-more:hover {
   transition: background 140ms var(--ease), border-color 140ms var(--ease);
 }
 
-.sl-item:hover {
-  background: rgba(123, 167, 255, 0.16);
-  border-color: rgba(123, 167, 255, 0.42);
+@media (hover: hover) and (pointer: fine) {
+  .sl-item:hover {
+    background: rgba(123, 167, 255, 0.16);
+    border-color: rgba(123, 167, 255, 0.42);
+  }
 }
 
 .sl-item-name {

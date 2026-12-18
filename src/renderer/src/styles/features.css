@@ -185,10 +185,12 @@ html[data-layout='tablet'] body {
   box-shadow: 0 12px 30px rgba(0, 0, 0, 0.2);
 }
 
-.theme-light .local-menu button:hover {
-  background: rgba(0, 0, 0, 0.06);
+@media (hover: hover) and (pointer: fine) {
+  .theme-light .local-menu button:hover {
+    background: rgba(0, 0, 0, 0.06);
+  }
+  
 }
-
 .theme-light .dlv-poster,
 .theme-light .privacy-pic,
 .theme-light .nas-ico,
@@ -231,17 +233,21 @@ html[data-layout='tablet'] body {
   border-color: transparent;
 }
 
-.btn-ghost:hover:not(:disabled) {
-  background: rgba(255, 255, 255, 0.07);
+@media (hover: hover) and (pointer: fine) {
+  .btn-ghost:hover:not(:disabled) {
+    background: rgba(255, 255, 255, 0.07);
+  }
+  
 }
-
-.btn.danger:hover:not(:disabled),
-.btn-ghost.danger:hover:not(:disabled) {
-  color: #ff6b6b;
-  border-color: rgba(255, 107, 107, 0.35);
-  background: rgba(255, 107, 107, 0.1);
+@media (hover: hover) and (pointer: fine) {
+  .btn.danger:hover:not(:disabled),
+  .btn-ghost.danger:hover:not(:disabled) {
+    color: #ff6b6b;
+    border-color: rgba(255, 107, 107, 0.35);
+    background: rgba(255, 107, 107, 0.1);
+  }
+  
 }
-
 .seg-inline {
   display: inline-flex;
   padding: 3px;
@@ -647,6 +653,11 @@ html[data-layout='tablet'] body {
 
 /* ---------------- 首页 Hero 与列数 ---------------- */
 
+/* 首页分类页允许纵向滚动，横向滑动交给分类切换手势 */
+.page.page-cat {
+  touch-action: pan-y;
+}
+
 .today-hero {
   position: relative;
   width: 100%;
@@ -655,7 +666,7 @@ html[data-layout='tablet'] body {
   max-height: 340px;
   border-radius: 16px;
   overflow: hidden;
-  margin-bottom: 16px;
+  margin-bottom: 10px;
   border: 1px solid var(--line);
   background: #0d1015;
 }
@@ -697,13 +708,22 @@ html[data-layout='tablet'] body {
   left: 22px;
   top: 20px;
   right: 22px;
+  bottom: 18px;
   z-index: 2;
   display: flex;
   flex-direction: column;
   align-items: flex-start;
   gap: 7px;
   color: #fff;
-  max-width: min(56%, 640px);
+  max-width: min(66%, 720px);
+}
+
+.today-hero-head {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 7px 8px;
+  max-width: 100%;
 }
 
 .today-hero-tag {
@@ -768,10 +788,49 @@ html[data-layout='tablet'] body {
   white-space: nowrap;
 }
 
+/* 影片简介：手机 / 平板都展示，点简介文字直接进详情 */
+.today-hero-synopsis {
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  background: none;
+  appearance: none;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+  max-width: min(100%, 560px);
+  color: rgba(255, 255, 255, 0.84);
+  font-size: 12.5px;
+  line-height: 1.55;
+  text-shadow: 0 1px 8px rgba(0, 0, 0, 0.58);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  -webkit-tap-highlight-color: transparent;
+}
+
+.today-hero-synopsis:active {
+  color: #fff;
+}
+
+@media (orientation: landscape) {
+  html[data-layout='tablet'] .today-hero-copy {
+    max-width: min(68%, 760px);
+  }
+  html[data-layout='tablet'] .today-hero-synopsis {
+    max-width: 100%;
+    font-size: 13px;
+    line-height: 1.6;
+    -webkit-line-clamp: 5;
+  }
+}
+
 .today-hero-actions {
   display: flex;
   gap: 8px;
-  margin-top: 3px;
+  margin-top: auto;
 }
 
 .today-hero-detail {
@@ -805,11 +864,13 @@ html[data-layout='tablet'] body {
   transition: background 150ms ease, transform 120ms ease;
 }
 
-.today-hero-more button:hover {
-  background: rgba(255, 255, 255, 0.2);
-  color: #fff;
+@media (hover: hover) and (pointer: fine) {
+  .today-hero-more button:hover {
+    background: rgba(255, 255, 255, 0.2);
+    color: #fff;
+  }
+  
 }
-
 .today-hero-more button:active {
   transform: scale(0.96);
 }
@@ -841,30 +902,320 @@ html[data-layout='tablet'] body {
   pointer-events: none;
 }
 
-/* 右下角 5 部待选迷你卡，自动轮流高亮切换 */
+/* 「继续播放 + 竖构图迷你卡」左右两栏：手机 50/50，平板 40/60 */
+.today-dock {
+  display: grid;
+  grid-template-columns: minmax(0, 13fr) minmax(0, 7fr);
+  gap: 8px;
+  align-items: stretch;
+  margin-bottom: 12px;
+}
+
+.today-resume {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+  padding: 6px 6px 6px 7px;
+  box-sizing: border-box;
+  border-radius: 12px;
+  overflow: hidden;
+  background: rgba(12, 15, 21, 0.46);
+  border: 1px solid rgba(255, 255, 255, 0.09);
+  -webkit-backdrop-filter: blur(14px) saturate(1.25);
+  backdrop-filter: blur(14px) saturate(1.25);
+  box-shadow: 0 8px 20px rgba(0, 0, 0, 0.18);
+}
+
+.today-resume-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex: 0 0 auto;
+  gap: 4px;
+  padding: 1px 2px 5px;
+  color: rgba(255, 255, 255, 0.92);
+  font-size: 11.5px;
+  font-weight: 700;
+  line-height: 1.25;
+}
+
+.today-resume-head em {
+  font-style: normal;
+  font-size: 9.5px;
+  font-weight: 500;
+  color: rgba(255, 255, 255, 0.45);
+}
+
+.today-resume-scroll {
+  flex: 0 0 106px;
+  height: 106px;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  overflow-y: auto;
+  overflow-x: hidden;
+  overscroll-behavior: contain;
+  -webkit-overflow-scrolling: touch;
+  touch-action: pan-y;
+  padding-right: 1px;
+  scrollbar-width: thin;
+  scrollbar-color: rgba(255, 255, 255, 0.16) transparent;
+}
+
+.today-resume-scroll::-webkit-scrollbar {
+  width: 3px;
+}
+
+.today-resume-scroll::-webkit-scrollbar-thumb {
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.16);
+}
+
+.today-resume-card {
+  flex: 0 0 auto;
+  box-sizing: border-box;
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  width: 100%;
+  height: 50px;
+  padding: 4px 6px 4px 5px;
+  border: 1px solid rgba(255, 255, 255, 0.07);
+  border-radius: 12px;
+  background: linear-gradient(135deg, rgba(22, 26, 34, 0.94), rgba(15, 18, 24, 0.94));
+  color: #fff;
+  text-align: left;
+  cursor: pointer;
+  -webkit-tap-highlight-color: transparent;
+  transition: background 150ms ease, border-color 150ms ease, transform 120ms ease;
+}
+
+.today-resume-card:active {
+  transform: scale(0.992);
+}
+
+.today-resume-thumb {
+  flex: 0 0 34px;
+  width: 34px;
+  height: 34px;
+  aspect-ratio: auto;
+  box-sizing: border-box;
+  border-radius: 9px;
+  border: 1px solid rgba(255, 255, 255, 0.08);
+  background: linear-gradient(160deg, #1d222a, #14171c);
+}
+
+.today-resume-thumb .poster-ph {
+  font-size: 15px;
+}
+
+.today-resume-body {
+  flex: 1 1 auto;
+  min-width: 0;
+  height: 100%;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.today-resume-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 12px;
+  font-weight: 700;
+  line-height: 1.2;
+  color: rgba(255, 255, 255, 0.95);
+}
+
+.today-resume-meta {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 9.5px;
+  line-height: 1.25;
+  color: rgba(255, 255, 255, 0.56);
+  font-variant-numeric: tabular-nums;
+}
+
+.today-resume-bar {
+  display: block;
+  width: 100%;
+  height: 3px;
+  margin-top: auto;
+  border-radius: 999px;
+  overflow: hidden;
+  background: rgba(255, 255, 255, 0.12);
+}
+
+.today-resume-bar i {
+  display: block;
+  height: 100%;
+  border-radius: 999px;
+  background: var(--accent, #3b82f6);
+  box-shadow: 0 0 5px color-mix(in srgb, var(--accent) 55%, transparent);
+}
+
+.today-resume-empty {
+  flex: 1 1 auto;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 80px;
+  color: rgba(255, 255, 255, 0.42);
+  font-size: 11px;
+}
+
+.today-dock > .today-minis {
+  width: auto;
+  margin-bottom: 0;
+  --mini-gap: 6px;
+  --mini-pad: 6px;
+  padding: 6px;
+  border-radius: 12px;
+  align-self: stretch;
+  align-items: center;
+}
+
+.today-dock > .today-minis .today-mini {
+  gap: 3px;
+}
+
+.today-dock > .today-minis .today-mini-thumb {
+  aspect-ratio: 2 / 3;
+  border-radius: 7px;
+  border-width: 1px;
+}
+
+.today-dock > .today-minis .today-mini-name {
+  font-size: 9.5px;
+  line-height: 1.25;
+  text-align: center;
+}
+
+.today-dock > .today-minis .today-mini-score {
+  left: 2px;
+  bottom: 2px;
+  padding: 0 3px;
+  font-size: 7.5px;
+}
+
+/* 手机端：右侧迷你卡窗口缩窄到约 35%，居中显示 1 张竖构图海报，左右各露一小截并渐隐 */
+html[data-layout='phone'] .today-dock > .today-minis {
+  --mini-card-w: 66px;
+  --mini-center: calc(50% - 33px);
+  --mini-step: calc(var(--mini-card-w) + var(--mini-gap));
+}
+
+html[data-layout='phone'] .today-dock > .today-minis .today-mini-viewport {
+  -webkit-mask-image: linear-gradient(
+    90deg,
+    transparent 0,
+    rgba(0, 0, 0, 0.25) 6%,
+    #000 17%,
+    #000 83%,
+    rgba(0, 0, 0, 0.25) 94%,
+    transparent 100%
+  );
+  mask-image: linear-gradient(
+    90deg,
+    transparent 0,
+    rgba(0, 0, 0, 0.25) 6%,
+    #000 17%,
+    #000 83%,
+    rgba(0, 0, 0, 0.25) 94%,
+    transparent 100%
+  );
+  -webkit-mask-repeat: no-repeat;
+  mask-repeat: no-repeat;
+  -webkit-mask-size: 100% 100%;
+  mask-size: 100% 100%;
+}
+
+html[data-layout='phone'] .today-dock > .today-minis .today-mini:not(.on) .today-mini-name,
+html[data-layout='phone'] .today-dock > .today-minis .today-mini:not(.on) .today-mini-score {
+  visibility: hidden;
+}
+
+html[data-layout='phone'] .today-dock > .today-minis .today-mini-track {
+  transform: translate3d(
+    calc(var(--mini-drag, 0px) + var(--mini-center) - var(--mini-index, 0) * var(--mini-step)),
+    0,
+    0
+  );
+}
+
+html[data-layout='phone'] .today-dock > .today-minis .today-mini {
+  flex: 0 0 var(--mini-card-w);
+  width: var(--mini-card-w);
+}
+
+/* Hero 卡片下方的迷你卡横排：5 张窗口，轨道里放 10 部候选，左右滑动时整条轨道平移 */
 .today-minis {
-  position: absolute;
-  right: 14px;
-  bottom: 14px;
+  --mini-slots: 5;
+  --mini-gap: 8px;
+  --mini-pad: 6px;
+  --mini-step: calc((100% + var(--mini-gap)) / var(--mini-slots));
+  position: relative;
   z-index: 3;
   display: flex;
-  align-items: stretch;
-  gap: 8px;
-  padding: 6px;
-  max-width: calc(100% - 20px);
+  align-items: flex-start;
+  justify-content: flex-start;
+  width: 100%;
+  padding: var(--mini-pad);
+  margin-bottom: 16px;
   box-sizing: border-box;
   border-radius: 14px;
   overflow: hidden;
-  background: rgba(9, 12, 17, 0.55);
-  border: 1px solid rgba(255, 255, 255, 0.14);
-  backdrop-filter: blur(18px) saturate(1.25);
+  background: rgba(12, 15, 21, 0.46);
+  border: 1px solid rgba(255, 255, 255, 0.09);
   -webkit-backdrop-filter: blur(18px) saturate(1.25);
-  box-shadow: 0 12px 32px rgba(0, 0, 0, 0.36);
+  backdrop-filter: blur(18px) saturate(1.25);
+  box-shadow: 0 10px 26px rgba(0, 0, 0, 0.22);
+  touch-action: pan-y;
+  user-select: none;
+  -webkit-user-select: none;
+  cursor: grab;
+}
+
+.today-minis.is-dragging {
+  cursor: grabbing;
+}
+
+.today-mini-viewport {
+  position: relative;
+  flex: 1 1 100%;
+  width: 100%;
+  min-width: 0;
+  overflow: hidden;
+}
+
+.today-mini-track {
+  display: flex;
+  flex-direction: row;
+  align-items: stretch;
+  gap: var(--mini-gap);
+  min-width: 0;
+  width: 100%;
+  flex: 0 0 100%;
+  transform: translate3d(calc(var(--mini-drag, 0px) - var(--mini-index, 0) * var(--mini-step)), 0, 0);
+  transition: transform 360ms cubic-bezier(0.22, 0.8, 0.25, 1);
+  will-change: transform;
+}
+
+.today-minis.is-dragging .today-mini-track {
+  transition: none;
+}
+
+.today-minis.is-dragging .today-mini,
+.today-minis.is-dragging .today-mini:active {
+  transform: none;
 }
 
 .today-mini {
-  flex: 0 0 96px;
-  width: 96px;
+  flex: 0 0 calc((100% - (var(--mini-slots) - 1) * var(--mini-gap)) / var(--mini-slots));
   min-width: 0;
   display: flex;
   flex-direction: column;
@@ -875,13 +1226,13 @@ html[data-layout='tablet'] body {
   color: #fff;
   text-align: left;
   cursor: pointer;
-  opacity: 0.58;
+  opacity: 0.72;
   transition: opacity 180ms ease, transform 180ms ease;
   -webkit-tap-highlight-color: transparent;
 }
 
 .today-mini:active {
-  transform: scale(0.96);
+  transform: scale(0.97);
 }
 
 .today-mini.on {
@@ -933,6 +1284,211 @@ html[data-layout='tablet'] body {
   line-height: 1.3;
 }
 
+/* 平板端：继续播放收窄到约 40%，右侧竖构图迷你卡窗口占约 60%，按宽度自适应展示 5~6 张 */
+html[data-layout='tablet'] .today-dock {
+  display: grid;
+  grid-template-columns: minmax(0, 2fr) minmax(0, 3fr);
+  gap: 14px;
+  align-items: stretch;
+  margin-bottom: 16px;
+}
+
+html[data-layout='tablet'] .today-resume {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+  padding: 8px 8px 8px 10px;
+  box-sizing: border-box;
+  border-radius: 16px;
+  overflow: hidden;
+  background: rgba(12, 15, 21, 0.46);
+  border: 1px solid rgba(255, 255, 255, 0.09);
+  -webkit-backdrop-filter: blur(18px) saturate(1.25);
+  backdrop-filter: blur(18px) saturate(1.25);
+  box-shadow: 0 10px 26px rgba(0, 0, 0, 0.22);
+}
+
+html[data-layout='tablet'] .today-resume-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex: 0 0 auto;
+  gap: 8px;
+  padding: 2px 4px 8px;
+  color: rgba(255, 255, 255, 0.92);
+  font-size: 13px;
+  font-weight: 700;
+  line-height: 1.3;
+}
+
+html[data-layout='tablet'] .today-resume-head em {
+  font-style: normal;
+  font-size: 11px;
+  font-weight: 500;
+  color: rgba(255, 255, 255, 0.45);
+}
+
+html[data-layout='tablet'] .today-resume-scroll {
+  flex: 0 0 176px;
+  height: 176px;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  overflow-y: auto;
+  overflow-x: hidden;
+  overscroll-behavior: contain;
+  -webkit-overflow-scrolling: touch;
+  touch-action: pan-y;
+  padding-right: 2px;
+  scrollbar-width: thin;
+  scrollbar-color: rgba(255, 255, 255, 0.16) transparent;
+}
+
+html[data-layout='tablet'] .today-resume-scroll::-webkit-scrollbar {
+  width: 4px;
+}
+
+html[data-layout='tablet'] .today-resume-scroll::-webkit-scrollbar-thumb {
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.16);
+}
+
+html[data-layout='tablet'] .today-resume-card {
+  flex: 0 0 auto;
+  box-sizing: border-box;
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  width: 100%;
+  height: 84px;
+  padding: 10px 12px 10px 10px;
+  border: 1px solid rgba(255, 255, 255, 0.07);
+  border-radius: 16px;
+  background: linear-gradient(135deg, rgba(22, 26, 34, 0.94), rgba(15, 18, 24, 0.94));
+  color: #fff;
+  text-align: left;
+  cursor: pointer;
+  -webkit-tap-highlight-color: transparent;
+  transition: background 150ms ease, border-color 150ms ease, transform 120ms ease;
+}
+
+@media (hover: hover) and (pointer: fine) {
+  html[data-layout='tablet'] .today-resume-card:hover {
+    border-color: color-mix(in srgb, var(--accent) 46%, rgba(255, 255, 255, 0.14));
+    background: linear-gradient(135deg, rgba(28, 33, 44, 0.96), rgba(18, 22, 30, 0.96));
+  }
+}
+
+html[data-layout='tablet'] .today-resume-card:active {
+  transform: scale(0.992);
+}
+
+html[data-layout='tablet'] .today-resume-thumb {
+  flex: 0 0 64px;
+  width: 64px;
+  height: 64px;
+  aspect-ratio: auto;
+  box-sizing: border-box;
+  border-radius: 12px;
+  border: 1px solid rgba(255, 255, 255, 0.08);
+  background: linear-gradient(160deg, #1d222a, #14171c);
+}
+
+html[data-layout='tablet'] .today-resume-thumb .poster-ph {
+  font-size: 22px;
+}
+
+html[data-layout='tablet'] .today-resume-body {
+  flex: 1 1 auto;
+  min-width: 0;
+  height: 100%;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+html[data-layout='tablet'] .today-resume-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 15px;
+  font-weight: 700;
+  line-height: 1.25;
+  color: rgba(255, 255, 255, 0.95);
+}
+
+html[data-layout='tablet'] .today-resume-meta {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 11.5px;
+  line-height: 1.3;
+  color: rgba(255, 255, 255, 0.56);
+  font-variant-numeric: tabular-nums;
+}
+
+html[data-layout='tablet'] .today-resume-bar {
+  display: block;
+  width: 100%;
+  height: 4px;
+  margin-top: auto;
+  border-radius: 999px;
+  overflow: hidden;
+  background: rgba(255, 255, 255, 0.12);
+}
+
+html[data-layout='tablet'] .today-resume-bar i {
+  display: block;
+  height: 100%;
+  border-radius: 999px;
+  background: var(--accent, #3b82f6);
+  box-shadow: 0 0 8px color-mix(in srgb, var(--accent) 55%, transparent);
+}
+
+html[data-layout='tablet'] .today-resume-empty {
+  flex: 1 1 auto;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 120px;
+  color: rgba(255, 255, 255, 0.42);
+  font-size: 12px;
+}
+
+html[data-layout='tablet'] .today-dock > .today-minis {
+  width: auto;
+  margin-bottom: 0;
+  --mini-gap: 8px;
+  --mini-pad: 8px;
+  padding: 8px;
+  border-radius: 16px;
+  align-self: stretch;
+  align-items: center;
+}
+
+html[data-layout='tablet'] .today-dock > .today-minis .today-mini {
+  gap: 5px;
+}
+
+html[data-layout='tablet'] .today-dock > .today-minis .today-mini-thumb {
+  aspect-ratio: 2 / 3;
+  border-radius: 10px;
+}
+
+html[data-layout='tablet'] .today-dock > .today-minis .today-mini-name {
+  font-size: 11px;
+  text-align: center;
+}
+
+html[data-layout='tablet'] .today-dock > .today-minis .today-mini-score {
+  left: 4px;
+  bottom: 4px;
+  padding: 1px 4px;
+  font-size: 9px;
+}
+
 .today-hero-progress {
   position: absolute;
   left: 0;
@@ -970,19 +1526,15 @@ html[data-layout='tablet'] body {
     left: 18px;
     top: 16px;
     right: 18px;
-    max-width: 62%;
+    bottom: 16px;
+    max-width: 70%;
   }
   .today-hero-title {
     font-size: 22px;
   }
-  .today-mini {
-    flex-basis: 80px;
-    width: 80px;
-  }
   .today-minis {
-    gap: 6px;
-    right: 12px;
-    bottom: 12px;
+    --mini-gap: 6px;
+    --mini-pad: 5px;
   }
   .today-mini-name {
     font-size: 10px;
@@ -991,69 +1543,72 @@ html[data-layout='tablet'] body {
 
 @media (max-width: 640px) {
   .today-hero {
-    aspect-ratio: 16 / 9;
-    min-height: 190px;
-    max-height: 230px;
+    aspect-ratio: 16 / 10;
+    min-height: 224px;
+    max-height: 280px;
     border-radius: 14px;
   }
+  /* 手机端：迷你卡已经挪到 Hero 下方，卡片内部整块给标题、简介和左下角按钮 */
   .today-hero-copy {
     left: 12px;
     right: 12px;
-    top: 10px;
+    top: 11px;
+    bottom: 12px;
     max-width: none;
-    gap: 3px;
+    display: flex;
+    flex-direction: column;
+    align-items: flex-start;
+    gap: 4px;
+  }
+  .today-hero-head {
+    gap: 4px 6px;
   }
   .today-hero-tag {
     padding: 2px 7px;
-    font-size: 10.5px;
+    font-size: 10px;
+    white-space: nowrap;
   }
   .today-hero-title {
-    font-size: 19px;
+    font-size: 18px;
+    line-height: 1.22;
     max-width: 100%;
   }
   .today-hero-meta {
-    font-size: 11px;
-    gap: 6px;
+    min-width: 0;
+    max-width: 100%;
+    font-size: 10.5px;
+    gap: 5px;
+    overflow: hidden;
   }
   .today-hero-score {
     padding: 0 6px;
-    font-size: 10.5px;
+    font-size: 10px;
+  }
+  .today-hero-synopsis {
+    margin-top: 2px;
+    max-width: 96%;
+    font-size: 11.5px;
+    line-height: 1.5;
+    -webkit-line-clamp: 2;
   }
   .today-hero-actions {
-    margin-top: 2px;
+    margin-top: auto;
     gap: 6px;
   }
-  .today-hero-more {
-    left: 10px;
-    bottom: 10px;
-    flex-direction: column;
-    align-items: flex-start;
-    gap: 3px;
-  }
-  .today-hero-more button {
-    font-size: 10px;
-    padding: 2px 6px;
-  }
-  .today-hero-more i {
-    display: none;
-  }
-  .today-hero-note {
-    top: 8px;
-    right: 8px;
-    padding: 3px 7px;
-    font-size: 10px;
+  .today-hero-actions .btn {
+    height: 28px;
+    padding: 0 10px;
+    font-size: 11px;
+    border-radius: 8px;
   }
   .today-minis {
-    right: 8px;
-    bottom: 8px;
-    gap: 4px;
-    padding: 4px;
+    --mini-gap: 5px;
+    --mini-pad: 4px;
     border-radius: 12px;
+    margin-bottom: 12px;
   }
   .today-mini {
-    flex-basis: 48px;
-    width: 48px;
-    gap: 2px;
+    gap: 3px;
   }
   .today-mini-thumb {
     border-radius: 6px;
@@ -1070,16 +1625,57 @@ html[data-layout='tablet'] body {
   }
 }
 
-@media (max-width: 360px) {
-  .today-mini {
-    flex-basis: 42px;
-    width: 42px;
+/* 平板竖屏仍保留底部操作条，别贴到系统手势识别区，否则「下载 / 短评」容易点不中 */
+@media (orientation: portrait) {
+  html[data-layout='tablet'] .detail-page > .detail-bar {
+    padding-bottom: calc(18px + var(--inset-bottom));
   }
 }
 
-/* 平板底栏别贴到系统手势识别区，否则「下载 / 短评」容易点不中 */
-html[data-layout='tablet'] .detail-page > .detail-bar {
-  padding-bottom: calc(18px + var(--inset-bottom));
+/* 平板横屏详情页：去掉整条悬浮底栏，把操作收成简介下方一排紧凑胶囊按钮 */
+@media (orientation: landscape) {
+  html[data-layout='tablet'] .page.detail-page {
+    padding-bottom: calc(44px + var(--inset-bottom));
+  }
+  html[data-layout='tablet'] .detail-page > .detail-bar {
+    position: static;
+    left: auto;
+    right: auto;
+    bottom: auto;
+    z-index: 2;
+    width: 100%;
+    max-width: 1120px;
+    box-sizing: border-box;
+    margin: 18px auto 0;
+    padding: 0 28px;
+    background: transparent;
+    border-top: 0;
+    box-shadow: none;
+    -webkit-backdrop-filter: none;
+    backdrop-filter: none;
+    justify-content: flex-start;
+    gap: 8px;
+  }
+  html[data-layout='tablet'] .detail-bar .detail-play {
+    flex: 0 0 auto;
+    min-width: 210px;
+    height: 40px;
+    padding: 0 24px;
+    border-radius: 10px;
+    font-size: 14px;
+    box-shadow: 0 6px 18px rgba(47, 111, 216, 0.28);
+  }
+  html[data-layout='tablet'] .detail-bar .detail-ico {
+    flex: 0 0 auto;
+    width: auto;
+    height: 40px;
+    flex-direction: row;
+    gap: 6px;
+    padding: 0 14px;
+    border-radius: 10px;
+    background: rgba(255, 255, 255, 0.055);
+    font-size: 12.5px;
+  }
 }
 
 .home-grid.cat-grid.cols-4 {
@@ -1248,10 +1844,12 @@ html[data-layout='tablet'] .detail-page > .detail-bar {
   cursor: pointer;
 }
 
-.local-menu button:hover {
-  background: rgba(255, 255, 255, 0.08);
+@media (hover: hover) and (pointer: fine) {
+  .local-menu button:hover {
+    background: rgba(255, 255, 255, 0.08);
+  }
+  
 }
-
 .local-menu button.danger {
   color: #ff6b6b;
 }
@@ -1407,13 +2005,20 @@ html[data-layout='tablet'] .detail-page > .detail-bar {
   transition: background 160ms var(--ease), border-color 160ms var(--ease), transform 160ms var(--ease);
 }
 
-.dl-series-card:hover,
 .dl-series-card:focus-visible {
   background: rgba(255, 255, 255, 0.065);
   border-color: var(--line-2);
   outline: none;
 }
 
+@media (hover: hover) and (pointer: fine) {
+  .dl-series-card:hover {
+    background: rgba(255, 255, 255, 0.065);
+    border-color: var(--line-2);
+    outline: none;
+  }
+  
+}
 .dl-series-card:active {
   transform: scale(0.995);
 }
@@ -1458,10 +2063,12 @@ html[data-layout='tablet'] .detail-page > .detail-bar {
   touch-action: manipulation;
 }
 
-.dl-back-btn:hover {
-  background: rgba(255, 255, 255, 0.09);
+@media (hover: hover) and (pointer: fine) {
+  .dl-back-btn:hover {
+    background: rgba(255, 255, 255, 0.09);
+  }
+  
 }
-
 .dl-ep-list {
   display: flex;
   flex-direction: column;
@@ -1803,10 +2410,12 @@ html[data-layout='tablet'] .detail-page > .detail-bar {
   cursor: default;
 }
 
-.ai-pick:not(:disabled):hover {
-  border-color: var(--accent);
+@media (hover: hover) and (pointer: fine) {
+  .ai-pick:not(:disabled):hover {
+    border-color: var(--accent);
+  }
+  
 }
-
 .ai-pick-pic {
   width: 42px;
   height: 58px;
@@ -1892,11 +2501,13 @@ html[data-layout='tablet'] .detail-page > .detail-bar {
   cursor: pointer;
 }
 
-.ai-suggest-chip:hover {
-  border-color: var(--accent);
-  color: var(--text);
+@media (hover: hover) and (pointer: fine) {
+  .ai-suggest-chip:hover {
+    border-color: var(--accent);
+    color: var(--text);
+  }
+  
 }
-
 .ai-input-row {
   display: flex;
   gap: 8px;
@@ -2047,10 +2658,12 @@ html[data-layout='tablet'] .detail-page > .detail-bar {
   cursor: default;
 }
 
-.nas-row:not(:disabled):hover {
-  border-color: var(--accent-line, var(--accent));
+@media (hover: hover) and (pointer: fine) {
+  .nas-row:not(:disabled):hover {
+    border-color: var(--accent-line, var(--accent));
+  }
+  
 }
-
 .nas-ico {
   width: 30px;
   height: 30px;
@@ -2274,6 +2887,8 @@ html[data-layout='tablet'] .detail-page > .detail-bar {
 .kv-inline-hint {
   margin-left: 8px;
   font-size: 12px;
+  word-break: normal;
+  overflow-wrap: anywhere;
 }
 
 .dm-multi-empty {
@@ -2626,12 +3241,18 @@ html[data-layout='tablet'] .detail-page > .detail-bar {
   transition: background 0.16s ease, color 0.16s ease, border-color 0.16s ease;
 }
 
-.topbar .look-btn:hover,
 .topbar .look-btn.is-open {
   background: rgba(255, 255, 255, 0.07);
   color: var(--text);
 }
 
+@media (hover: hover) and (pointer: fine) {
+  .topbar .look-btn:hover {
+    background: rgba(255, 255, 255, 0.07);
+    color: var(--text);
+  }
+  
+}
 .topbar .look-btn.is-open {
   border-color: var(--accent-line);
   color: var(--accent);
@@ -2785,11 +3406,16 @@ html[data-layout='tablet'] .topbar .look-btn {
 }
 
 .theme-light .look-sheet-close,
-.theme-light .topbar .look-btn:hover,
 .theme-light .topbar .look-btn.is-open {
   background: rgba(0, 0, 0, 0.05);
 }
 
+@media (hover: hover) and (pointer: fine) {
+  .theme-light .topbar .look-btn:hover {
+    background: rgba(0, 0, 0, 0.05);
+  }
+  
+}
 /* ======================================================================
  * 设置页：左侧分类 / 右侧内容 + 设置搜索
  * ==================================================================== */
@@ -2905,11 +3531,13 @@ html[data-layout='tablet'] .topbar .look-btn {
   transition: background 0.16s ease, border-color 0.16s ease, color 0.16s ease;
 }
 
-.settings-nav-item:hover {
-  background: rgba(255, 255, 255, 0.05);
-  color: var(--text);
+@media (hover: hover) and (pointer: fine) {
+  .settings-nav-item:hover {
+    background: rgba(255, 255, 255, 0.05);
+    color: var(--text);
+  }
+  
 }
-
 .settings-nav-item.on {
   background: var(--accent-dim);
   border-color: var(--accent-line);
@@ -3062,10 +3690,12 @@ html[data-layout='tablet'] .topbar .look-btn {
   background: rgba(0, 0, 0, 0.06);
 }
 
-.theme-light .settings-nav-item:hover {
-  background: rgba(0, 0, 0, 0.045);
+@media (hover: hover) and (pointer: fine) {
+  .theme-light .settings-nav-item:hover {
+    background: rgba(0, 0, 0, 0.045);
+  }
+  
 }
-
 .theme-light .settings-nav-item.on .settings-nav-icon {
   background: var(--accent);
   color: #fff;

@@ -292,7 +292,10 @@ function buildApi(): Window['api'] {
       },
       pip: async (width?: number, height?: number) => media.enterPip(width ?? 16, height ?? 9),
       setBackgroundPlay: async (enabled: boolean) => media.setBackgroundPlay(enabled),
-      background: async () => media.background()
+      background: async () => media.background(),
+      getScreenBrightness: async () => media.getScreenBrightness(),
+      setScreenBrightness: async (value: number) => media.setScreenBrightness(value),
+      resetScreenBrightness: async () => media.resetScreenBrightness()
     },
 
     win: {

@@ -15,7 +15,10 @@ import android.media.MediaMetadata;
 import android.media.session.MediaSession;
 import android.media.session.PlaybackState;
 import android.os.Build;
+import android.provider.Settings;
 import android.util.Rational;
+import android.view.Window;
+import android.view.WindowManager;
 import android.webkit.WebView;
 
 import androidx.core.content.ContextCompat;
@@ -212,6 +215,72 @@ public class MediaPlugin extends Plugin {
         }
         JSObject r = new JSObject();
         r.put("ok", ok);
+        call.resolve(r);
+    }
+
+    /** 读取当前窗口亮度；没有单独设置过时回退到系统亮度（0~1） */
+    @PluginMethod
+    public void getScreenBrightness(PluginCall call) {
+        float val = -1f;
+        final Activity act = getActivity();
+        if (act != null) {
+            try {
+                val = act.getWindow().getAttributes().screenBrightness;
+                if (val < 0f) {
+                    int sys = Settings.System.getInt(
+                            act.getContentResolver(), Settings.System.SCREEN_BRIGHTNESS, 128);
+                    val = sys / 255f;
+                }
+            } catch (Throwable t) {
+                val = -1f;
+            }
+        }
+        if (val < 0f) val = 1f;
+        val = Math.max(0.05f, Math.min(1f, val));
+        JSObject r = new JSObject();
+        r.put("value", (double) val);
+        call.resolve(r);
+    }
+
+    /** 播放页手势调设备屏幕亮度：只覆盖当前窗口亮度，退出播放页时恢复系统亮度 */
+    @PluginMethod
+    public void setScreenBrightness(PluginCall call) {
+        Double raw = call.getDouble("value");
+        float val = raw == null ? 1f : raw.floatValue();
+        val = Math.max(0.05f, Math.min(1f, val));
+        final float target = val;
+        final Activity act = getActivity();
+        if (act != null) {
+            act.runOnUiThread(() -> {
+                try {
+                    Window win = act.getWindow();
+                    WindowManager.LayoutParams lp = win.getAttributes();
+                    lp.screenBrightness = target;
+                    win.setAttributes(lp);
+                } catch (Throwable ignore) {}
+            });
+        }
+        JSObject r = new JSObject();
+        r.put("ok", true);
+        call.resolve(r);
+    }
+
+    /** 退出播放页恢复跟随系统亮度 */
+    @PluginMethod
+    public void resetScreenBrightness(PluginCall call) {
+        final Activity act = getActivity();
+        if (act != null) {
+            act.runOnUiThread(() -> {
+                try {
+                    Window win = act.getWindow();
+                    WindowManager.LayoutParams lp = win.getAttributes();
+                    lp.screenBrightness = WindowManager.LayoutParams.BRIGHTNESS_OVERRIDE_NONE;
+                    win.setAttributes(lp);
+                } catch (Throwable ignore) {}
+            });
+        }
+        JSObject r = new JSObject();
+        r.put("ok", true);
         call.resolve(r);
     }
 

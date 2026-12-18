@@ -1,10 +1,16 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
-import { imgUrl } from '@/lib/img'
+import { imgUrl, isCoverLoaded, markCoverLoaded } from '@/lib/img'
 import { metaKeyOf } from '@/lib/rating'
 import { altPics } from '@/lib/picFix'
 import { touchRating, useStore } from '@/store'
 import { acquireImageSlot } from '@/lib/imgQueue'
-import { forgetNativeFail, nativeImage, nativeImgMode, setNativeImgMode } from '@native/imgCache'
+import {
+  forgetNativeFail,
+  nativeImage,
+  nativeImgMode,
+  peekNativeImage,
+  setNativeImgMode
+} from '@native/imgCache'
 
 interface Props {
   src?: string
@@ -37,9 +43,15 @@ const isHttp = (u: string): boolean => /^https?:\/\//i.test(u)
  * 手机版新增的 6 并发顺序队列保留，靠前的卡片先排队、先出图。
  */
 export function Poster({ src, name, year, sub, siteId, vodId, className, noBadge, eager }: Props): JSX.Element {
+  const nativeDefault = nativeImgMode()
+  const initialHttp = Boolean(src && isHttp(src))
+  const initialBlob = nativeDefault && initialHttp ? peekNativeImage(src as string) : ''
+  const initialDirectLoaded =
+    Boolean(src) && (!nativeDefault || !initialHttp) && isCoverLoaded(src)
   const [broken, setBroken] = useState(false)
   const [near, setNear] = useState(false)
-  const [loaded, setLoaded] = useState(false)
+  // 本次会话已经显示过 / 内存里已经有 blob：挂载即出图，不闪灰色骨架
+  const [loaded, setLoaded] = useState(Boolean(initialBlob) || initialDirectLoaded)
   /** 同片别站的海报，原图彻底废了才用 */
   const [alts, setAlts] = useState<string[]>([])
   /** 当前试到链路第几级 */
@@ -49,10 +61,10 @@ export function Poster({ src, name, year, sub, siteId, vodId, className, noBadge
   const retryRef = useRef(0)
   const askedAlt = useRef(false)
   /** 原生通道取回来的 blob 地址：WebView 直连失败后用它顶上 */
-  const [blobSrc, setBlobSrc] = useState('')
+  const [blobSrc, setBlobSrc] = useState(initialBlob)
   const nativeTried = useRef(false)
-  /** 全局模式：一旦某张图直连失败，后面整屏都改走原生通道，不再一张张等超时 */
-  const [nativeOn, setNativeOn] = useState(nativeImgMode())
+  /** 全局模式：安卓端都走原生通道（带磁盘缓存）；其他环境直连失败后也会切过来 */
+  const [nativeOn, setNativeOn] = useState(nativeDefault)
   const box = useRef<HTMLDivElement>(null)
   /** 是否拿到了全局下载队列的名额（按卡片顺序排队，靠前的先下） */
   const [gate, setGate] = useState(false)
@@ -110,12 +122,16 @@ export function Poster({ src, name, year, sub, siteId, vodId, className, noBadge
 
   // 链路：缓存版原图 → 直连原图 → 别站海报（走缓存）
   const chain: string[] = []
-  if (src) {
-    chain.push(imgUrl(src))
-    if (isHttp(src)) chain.push(src)
+  const pushChain = (u: string): void => {
+    if (u && !chain.includes(u)) chain.push(u)
   }
-  for (const a of alts) chain.push(imgUrl(a))
+  if (src) {
+    pushChain(imgUrl(src))
+    if (isHttp(src)) pushChain(src)
+  }
+  for (const a of alts) pushChain(imgUrl(a))
   const finalSrc = chain[idx] ?? ''
+  const useNative = nativeOn && isHttp(finalSrc)
 
   /** 全链都走不通：最后试一次原生通道取图；连它也失败才认输给首字占位 */
   const giveUp = useCallback((): void => {
@@ -149,9 +165,14 @@ export function Poster({ src, name, year, sub, siteId, vodId, className, noBadge
     }
     if (!askedAlt.current && siteId && vodId) {
       askedAlt.current = true
+      const baseLen = chain.length
       void altPics(name, siteId, vodId).then((list) => {
-        if (list.length) setAlts(list)
-        else giveUp()
+        if (list.length) {
+          setAlts(list)
+          setIdx(baseLen)
+        } else {
+          giveUp()
+        }
       })
       return
     }
@@ -175,35 +196,37 @@ export function Poster({ src, name, year, sub, siteId, vodId, className, noBadge
     return true
   }
 
-  // 已经切到原生模式：拿到下载队列名额后直接走原生通道，不再先等 WebView 失败一轮
+  // 走原生通道时拿到下载队列名额后直接取图（先查内存/磁盘缓存），不再先等 WebView 失败一轮
   useEffect(() => {
-    if (!near || !nativeOn || !gate || blobSrc || !src || !isHttp(src) || broken) return
+    if (!near || !useNative || !gate || blobSrc || loaded || broken || !finalSrc) return
+    nativeTried.current = true
     let alive = true
-    void nativeImage(src).then((u) => {
+    void nativeImage(finalSrc).then((u) => {
       if (!alive) return
       if (u) {
         setBlobSrc(u)
         setBroken(false)
       } else {
         releaseSlot()
-        setBroken(true)
+        forgetNativeFail(finalSrc)
+        if (!retryLater()) stepDown()
       }
     })
     return () => {
       alive = false
     }
-  }, [near, nativeOn, gate, src, blobSrc, broken, releaseSlot])
+  }, [near, useNative, gate, finalSrc, blobSrc, loaded, broken, releaseSlot, stepDown, retry])
 
   // 地址有时候既不 load 也不 error（图床把请求挂住），光靠 onError 会留一块空白。
   // 给 8 秒再不出图就先原地重试，重试用完才往下退一级。
   useEffect(() => {
-    if (!near || loaded || broken || blobSrc || nativeOn || !finalSrc) return
+    if (!near || loaded || broken || blobSrc || useNative || !finalSrc) return
     const t = window.setTimeout(() => {
       releaseSlot()
       if (!retryLater()) stepDown()
     }, 8000)
     return () => window.clearTimeout(t)
-  }, [near, loaded, broken, blobSrc, nativeOn, finalSrc, retry, stepDown, releaseSlot])
+  }, [near, loaded, broken, blobSrc, useNative, finalSrc, retry, stepDown, releaseSlot])
 
   /**
    * 认输之后别钉死。开机那一瞬间几百张图一起进场，图床稍微慢半拍就会有一批判死，
@@ -240,7 +263,7 @@ export function Poster({ src, name, year, sub, siteId, vodId, className, noBadge
   // 重试时给 URL 挂个小尾巴：换一次浏览器缓存键，免得又拿到刚才那个 404
   const imgSrc = retry > 0 ? `${finalSrc}${finalSrc.includes('?') ? '&' : '?'}rt=${retry}` : finalSrc
   /** 原生通道取回的 blob 优先；切到原生模式后直连地址不再渲染，等 blob 回来 */
-  const shownSrc = blobSrc || (nativeOn ? '' : imgSrc)
+  const shownSrc = blobSrc || (useNative ? '' : imgSrc)
   const show = !broken && Boolean(blobSrc || imgSrc) && Boolean(shownSrc)
   // 图还没到位时别把大字首字亮出来（一屏大字母看着像"封面挂了"），换成微光骨架
   const loading = near && !loaded && !broken && Boolean(blobSrc || imgSrc)
@@ -291,6 +314,7 @@ export function Poster({ src, name, year, sub, siteId, vodId, className, noBadge
           }}
           onLoad={() => {
             retryRef.current = 0
+            markCoverLoaded(src)
             releaseSlot()
             setLoaded(true)
           }}
@@ -302,7 +326,7 @@ export function Poster({ src, name, year, sub, siteId, vodId, className, noBadge
               return
             }
             // 已切到原生模式：直连失败是预期内的，等原生那边结果
-            if (nativeOn) {
+            if (useNative) {
               giveUp()
               return
             }

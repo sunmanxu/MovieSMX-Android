@@ -48,8 +48,8 @@ interface SettingsSectionMeta {
 const SETTINGS_GROUP_KEY = 'moviesmx.unified.settingsGroup'
 
 const SETTINGS_GROUPS: SettingsGroup[] = [
-  { id: 'source', label: '片源与数据', sub: '订阅 · 弹幕 · 评分 · 横图', icon: 'layers' },
   { id: 'play', label: '播放与界面', sub: '布局 · 首页 · 播放', icon: 'play' },
+  { id: 'source', label: '片源与数据', sub: '订阅 · 弹幕 · 评分 · 横图', icon: 'layers' },
   { id: 'sync', label: '同步与追剧', sub: '追剧提醒 · 云同步', icon: 'repeat' },
   { id: 'extend', label: '扩展功能', sub: '局域网互传', icon: 'sparkle' },
   { id: 'data', label: '数据与关于', sub: '备份 · 诊断 · 版本', icon: 'settings' }
@@ -109,8 +109,8 @@ const SETTINGS_SECTIONS: SettingsSectionMeta[] = [
     id: 'others',
     group: 'data',
     title: '其他端',
-    desc: 'PC 电脑端、安卓平板端下载与扫码',
-    keywords: ['版本', '下载', '更新', '其他端', 'pc', '平板', 'github', '二维码', '扫码', '安装包']
+    desc: 'PC 电脑端、安卓融合端下载与扫码',
+    keywords: ['版本', '下载', '更新', '其他端', 'pc', '平板', '融合', 'github', '二维码', '扫码', '安装包']
   },
   {
     id: 'about',
@@ -410,7 +410,7 @@ export function Settings(): JSX.Element {
     } catch {
       /* ignore */
     }
-    return 'source'
+    return 'play'
   })
   const [settingsQuery, setSettingsQuery] = useState('')
   const normalizedQuery = settingsQuery.trim().toLowerCase()
@@ -1017,14 +1017,14 @@ export function Settings(): JSX.Element {
       <section className={secClass('others')}>
         <div className="section-head">
           <h3 className="section-title">其他端</h3>
-          <span className="section-more muted">电脑装 PC 版，平板装横屏版；版本和包大小都是现查的</span>
+          <span className="section-more muted">电脑装 PC 版，安卓装融合版；版本和包大小都是现查的</span>
         </div>
         <div className="panel">
           <OtherRow label="PC 电脑端" note="Windows 安装包" repo="sunmanxu/MovieSMX" ext="exe" />
           <OtherRow
-            label="安卓平板端"
-            note="横屏版 APK"
-            repo="sunmanxu/MovieSMX-Android-HD"
+            label="安卓融合端"
+            note="手机 / 平板融合版 APK"
+            repo="sunmanxu/MovieSMX-Android"
             ext="apk"
           />
           <div className="kv dl-row">

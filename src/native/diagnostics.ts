@@ -3,7 +3,7 @@ import { JsonFile } from './store'
 import { subsStore } from './stores'
 import { activeSites } from './service'
 import { httpRequestText } from './http'
-import { clearImageMem } from './imgCache'
+import { clearImageDisk, clearImageMem, coverCacheInfo } from './imgCache'
 import { saf } from './saf'
 import { listReleases } from './update'
 
@@ -138,7 +138,8 @@ export function cacheInfo(): { keys: number; bytes: number; images: number } {
       /* ignore */
     }
   }
-  return { keys, bytes, images: 0 }
+  const covers = coverCacheInfo()
+  return { keys, bytes: bytes + covers.bytes, images: covers.count }
 }
 
 export async function clearAppCaches(): Promise<{ clearedKeys: number; clearedImages: number; message: string }> {
@@ -153,7 +154,9 @@ export async function clearAppCaches(): Promise<{ clearedKeys: number; clearedIm
       /* ignore */
     }
   }
-  const clearedImages = clearImageMem()
+  const clearedMemory = clearImageMem()
+  const clearedDisk = await clearImageDisk()
+  const clearedImages = clearedMemory + clearedDisk
   try {
     if ('caches' in window) {
       const names = await caches.keys()
@@ -165,7 +168,7 @@ export async function clearAppCaches(): Promise<{ clearedKeys: number; clearedIm
   return {
     clearedKeys,
     clearedImages,
-    message: `已清理 ${clearedKeys} 项片单缓存、${clearedImages} 张封面内存缓存`
+    message: `已清理 ${clearedKeys} 项片单缓存、${clearedImages} 张封面缓存`
   }
 }
 

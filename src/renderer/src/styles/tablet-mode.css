@@ -10,7 +10,8 @@
  */
 
 html[data-layout='tablet'] {
-  --tablet-side: 176px;
+  --tablet-side: 64px;
+  --tablet-side-expanded: 144px;
   background: #121318;
 }
 
@@ -31,23 +32,47 @@ html[data-layout='tablet'] .drawer-scrim {
   display: none !important;
 }
 
+/* 平板侧栏跟 PC 一致：默认 64px 只留图标，点底部箭头展开到 144px 显示文字；
+   收起 / 展开都是同一块透明磨砂玻璃，透出底下的背景层 */
 html[data-layout='tablet'] .sidebar {
   position: fixed;
   top: 0;
   bottom: 0;
   left: 0;
   width: calc(var(--tablet-side) + var(--inset-left));
-  padding: calc(12px + var(--inset-top)) 5px calc(12px + var(--inset-bottom))
-    calc(5px + var(--inset-left));
+  padding: calc(12px + var(--inset-top)) 8px calc(12px + var(--inset-bottom))
+    calc(8px + var(--inset-left));
+  overflow: hidden;
+  box-sizing: border-box;
   transform: none !important;
-  transition: none !important;
-  box-shadow: none;
+  transition: width 190ms var(--ease-out) !important;
+  contain: layout style;
+  will-change: width;
+  border-right: 1px solid rgba(255, 255, 255, 0.09);
+  box-shadow: 1px 0 0 rgba(255, 255, 255, 0.03) inset, 14px 0 34px rgba(0, 0, 0, 0.22);
   z-index: 50;
-  background: linear-gradient(180deg, #121318, #0b0d10 62%);
+  background: linear-gradient(180deg, rgba(24, 29, 38, 0.58), rgba(10, 13, 18, 0.66)) !important;
+  -webkit-backdrop-filter: blur(30px) saturate(160%) !important;
+  backdrop-filter: blur(30px) saturate(160%) !important;
+}
+
+html[data-layout='tablet'].theme-light .sidebar {
+  background: linear-gradient(180deg, rgba(248, 250, 252, 0.66), rgba(236, 240, 246, 0.72)) !important;
+  border-right-color: rgba(0, 0, 0, 0.08);
+}
+
+html[data-layout='tablet'].theme-pure-black .sidebar {
+  background: #000 !important;
+  -webkit-backdrop-filter: none !important;
+  backdrop-filter: none !important;
 }
 
 html[data-layout='tablet'] .sidebar.is-open {
   transform: none !important;
+}
+
+html[data-layout='tablet'] .sidebar.is-expanded {
+  width: calc(var(--tablet-side-expanded) + var(--inset-left));
 }
 
 html[data-layout='tablet'] .app-main {
@@ -56,11 +81,62 @@ html[data-layout='tablet'] .app-main {
   margin-left: calc(var(--tablet-side) + var(--inset-left));
   display: flex;
   flex-direction: column;
+  /* 不逐帧过渡 margin，改由下面的 transform 动画带走，避免整页海报墙每帧重排 */
+  transition: none;
+}
+
+html[data-layout='tablet'][data-tablet-sidebar='expanded'] .app-main {
+  margin-left: calc(var(--tablet-side-expanded) + var(--inset-left));
+}
+
+@keyframes tablet-main-collapse {
+  from {
+    transform: translate3d(calc(var(--tablet-side-expanded) - var(--tablet-side)), 0, 0);
+  }
+  to {
+    transform: translate3d(0, 0, 0);
+  }
+}
+
+@keyframes tablet-main-expand {
+  from {
+    transform: translate3d(calc(var(--tablet-side) - var(--tablet-side-expanded)), 0, 0);
+  }
+  to {
+    transform: translate3d(0, 0, 0);
+  }
+}
+
+html[data-layout='tablet'][data-tablet-sidebar-anim='collapse'] .app-main {
+  animation: tablet-main-collapse 190ms var(--ease-out) both;
+  will-change: transform;
+}
+
+html[data-layout='tablet'][data-tablet-sidebar-anim='expand'] .app-main {
+  animation: tablet-main-expand 190ms var(--ease-out) both;
+  will-change: transform;
 }
 
 html[data-layout='tablet'] .sidebar-brand {
-  padding: 2px 2px 14px;
-  gap: 9px;
+  padding: 0 4px 14px;
+  gap: 8px;
+  justify-content: flex-start;
+}
+
+html[data-layout='tablet'] .brand-text {
+  flex: 0 1 auto;
+  min-width: 0;
+  max-width: 0;
+  opacity: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  transition: max-width 190ms var(--ease-out), opacity 120ms var(--ease);
+}
+
+html[data-layout='tablet'] .sidebar.is-expanded .brand-text {
+  max-width: 88px;
+  opacity: 1;
+  transition-delay: 45ms;
 }
 
 html[data-layout='tablet'] .brand-name {
@@ -73,22 +149,96 @@ html[data-layout='tablet'] .brand-sub {
 
 html[data-layout='tablet'] .sidebar-nav {
   gap: 3px;
+  overflow: hidden;
 }
 
 html[data-layout='tablet'] .nav-item {
   height: 40px;
-  padding: 0 7px;
-  gap: 9px;
+  padding: 0 10px;
+  gap: 8px;
+  justify-content: flex-start;
+  overflow: hidden;
+  white-space: nowrap;
   font-size: 13px;
-  border-radius: 9px;
-}
-
-html[data-layout='tablet'] .nav-item span:not(.nav-count) {
-  font-size: 13px;
+  border-radius: 10px;
 }
 
 html[data-layout='tablet'] .nav-item.active {
-  padding-left: 9px;
+  padding-left: 10px;
+}
+
+html[data-layout='tablet'] .nav-item > svg {
+  flex: 0 0 18px;
+  width: 18px;
+  height: 18px;
+}
+
+html[data-layout='tablet'] .nav-label {
+  flex: 0 1 auto;
+  min-width: 0;
+  max-width: 0;
+  opacity: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  transition: max-width 190ms var(--ease-out), opacity 120ms var(--ease);
+}
+
+html[data-layout='tablet'] .sidebar.is-expanded .nav-label {
+  max-width: 82px;
+  opacity: 1;
+  transition-delay: 45ms;
+}
+
+html[data-layout='tablet'] .sidebar:not(.is-expanded) .nav-count {
+  display: none;
+}
+
+html[data-layout='tablet'] .sidebar-foot {
+  margin-top: auto;
+  padding: 8px 0 0;
+}
+
+html[data-layout='tablet'] .sidebar-toggle {
+  width: 100%;
+  height: 40px;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 0 10px;
+  border: 0;
+  border-radius: 10px;
+  background: transparent;
+  color: var(--text-2);
+  cursor: pointer;
+  overflow: hidden;
+  white-space: nowrap;
+  -webkit-tap-highlight-color: transparent;
+  transition: background 160ms var(--ease), color 160ms var(--ease);
+}
+
+html[data-layout='tablet'] .sidebar-toggle:focus {
+  outline: none;
+}
+
+html[data-layout='tablet'] .sidebar-toggle:focus-visible {
+  outline: 1px solid var(--accent);
+  outline-offset: -1px;
+}
+
+/* 只在真有鼠标悬停的设备上给 hover/active 底色；
+   触屏点完按钮宽度一变，浏览器容易把 :hover/:active 高亮粘在按钮上，所以触屏完全不用这组状态 */
+@media (hover: hover) and (pointer: fine) {
+  html[data-layout='tablet'] .sidebar-toggle:hover,
+  html[data-layout='tablet'] .sidebar-toggle:active {
+    background: rgba(255, 255, 255, 0.06);
+    color: var(--text);
+  }
+}
+
+html[data-layout='tablet'] .sidebar-toggle > svg {
+  flex: 0 0 18px;
+  width: 18px;
+  height: 18px;
 }
 
 html[data-layout='tablet'] .menu-btn,
@@ -444,11 +594,12 @@ html[data-layout='tablet'] .art-video-player .art-controls .art-control-mxPrev {
 /* 手机竖屏手动切到平板模式时：压缩侧栏并让设置控件换行，避免布局切换按钮被裁掉 */
 @media (max-width: 520px) {
   html[data-layout='tablet'] {
-    --tablet-side: 112px;
+    --tablet-side: 64px;
+    --tablet-side-expanded: 112px;
   }
   html[data-layout='tablet'] .sidebar {
-    padding-left: 6px;
-    padding-right: 4px;
+    padding-left: 10px;
+    padding-right: 10px;
   }
   html[data-layout='tablet'] .brand-name {
     font-size: 12px;
@@ -458,11 +609,11 @@ html[data-layout='tablet'] .art-video-player .art-controls .art-control-mxPrev {
   }
   html[data-layout='tablet'] .nav-item {
     height: 36px;
-    padding: 0 6px;
-    gap: 5px;
+    padding: 0 13px;
+    gap: 8px;
     font-size: 11.5px;
   }
-  html[data-layout='tablet'] .nav-item span:not(.nav-count) {
+  html[data-layout='tablet'] .nav-label {
     font-size: 11.5px;
   }
   html[data-layout='tablet'] .page {
