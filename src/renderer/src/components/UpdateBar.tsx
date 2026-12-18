@@ -73,7 +73,7 @@ export function UpdateBar(): JSX.Element | null {
       <div className="upd-bar-head">
         <span className="upd-bar-title">
           {st.phase === 'running'
-            ? `正在下载 v${st.version || ''}`
+            ? `${st.mode === 'patch' ? '正在增量更新' : '正在下载'} v${st.version || ''}`
             : st.phase === 'done'
               ? `v${st.version || ''} 已下载`
               : '下载失败'}
@@ -109,10 +109,20 @@ export function UpdateBar(): JSX.Element | null {
             {speed ? <span>{speed}</span> : null}
             {st.lineName ? <span className="upd-bar-dot">·</span> : null}
             {st.lineName ? <span className="upd-bar-line">{st.lineName}</span> : null}
+            {st.mode === 'patch' ? <span className="upd-bar-dot">·</span> : null}
+            {st.mode === 'patch' ? <span>增量更新</span> : null}
+            {st.fallbackNote ? <span className="upd-bar-dot">·</span> : null}
+            {st.fallbackNote ? <span>{st.fallbackNote}</span> : null}
           </>
         ) : null}
         {st.phase === 'done' ? (
-          <span>{st.needPermission ? '要装得先允许 MovieSMX 安装应用' : '下好了，点安装'}</span>
+          <span>
+            {st.needPermission
+              ? '要装得先允许 MovieSMX 安装应用'
+              : st.mode === 'patch'
+                ? '已通过增量更新合成，点安装'
+                : '下好了，点安装'}
+          </span>
         ) : null}
         {st.phase === 'error' ? <span>{st.error}</span> : null}
       </div>

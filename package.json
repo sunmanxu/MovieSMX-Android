@@ -1,6 +1,6 @@
 {
   "name": "moviesmx-unified",
-  "version": "1.0.7",
+  "version": "1.0.8",
   "private": true,
   "type": "module",
   "description": "MovieSMX 安卓融合版 — 自动识别手机/平板布局",
@@ -10,6 +10,7 @@
     "dev": "vite",
     "build": "vite build",
     "typecheck": "tsc --noEmit",
+    "delta": "python scripts/make-delta.py",
     "cap:sync": "cap sync android",
     "apk": "vite build && cap sync android && cd android && gradlew.bat assembleDebug"
   },

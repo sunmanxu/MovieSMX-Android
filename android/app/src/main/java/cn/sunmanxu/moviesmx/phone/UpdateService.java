@@ -7,7 +7,10 @@ import android.app.PendingIntent;
 import android.app.Service;
 import android.content.Context;
 import android.content.Intent;
+import android.content.pm.PackageInfo;
+import android.content.pm.PackageManager;
 import android.content.pm.ServiceInfo;
+import android.content.pm.Signature;
 import android.net.Uri;
 import android.os.Build;
 import android.os.IBinder;
@@ -24,14 +27,21 @@ import java.io.FileOutputStream;
 import java.io.InputStream;
 import java.net.HttpURLConnection;
 import java.net.URL;
+import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.zip.ZipEntry;
+import java.util.zip.ZipFile;
 
 /**
- * 下载安装包的前台服务。
+ * 下载安装包 / 增量补丁的前台服务。
  *
  * 为什么必须用前台服务：普通后台线程在 App 切后台 / 息屏后会被系统掐 socket
  * （典型报错 "Software caused connection abort"），几十 MB 的包根本下不完。
  * 挂上 dataSync 类型的前台服务，系统才认这是「用户可见的下载」，不会限制网络。
+ *
+ * 增量更新走 ACTION_PATCH：先下差分包，用当前已安装 APK 做字节级合成，
+ * 校验合成包的签名与版本号；任何一步失败自动改下完整 APK。
  *
  * 进度两个出口：
  * 1) 通知栏（startForeground 那条，百分比 + 已下 / 总量 + 当前线路）
@@ -44,8 +54,11 @@ public class UpdateService extends Service {
     private static final int NOTIFY_ID = 4701;
     private static final long SLOW_BYTES_PER_SEC = 200 * 1024;
     private static final long SLOW_AFTER_MS = 8000;
+    private static final byte[] APK_MAGIC = new byte[]{0x50, 0x4B};
+    private static final byte[] PATCH_MAGIC = "SMXDIF01".getBytes(StandardCharsets.US_ASCII);
 
     static final String ACTION_START = "cn.sunmanxu.moviesmx.phone.UPDATE_START";
+    static final String ACTION_PATCH = "cn.sunmanxu.moviesmx.phone.UPDATE_PATCH";
     static final String ACTION_CANCEL = "cn.sunmanxu.moviesmx.phone.UPDATE_CANCEL";
 
     /** 插件实例，用来把进度事件转给 WebView。同一进程，静态引用够了 */
@@ -62,6 +75,23 @@ public class UpdateService extends Service {
         i.putStringArrayListExtra("names", names);
         i.putExtra("fileName", fileName);
         i.putExtra("expected", expected);
+        ContextCompat.startForegroundService(ctx, i);
+    }
+
+    static void startPatch(Context ctx, ArrayList<String> urls, ArrayList<String> names,
+                           String patchName, long patchExpected,
+                           ArrayList<String> fallbackUrls, ArrayList<String> fallbackNames,
+                           String targetName, long fullExpected) {
+        Intent i = new Intent(ctx, UpdateService.class);
+        i.setAction(ACTION_PATCH);
+        i.putStringArrayListExtra("urls", urls);
+        i.putStringArrayListExtra("names", names);
+        i.putExtra("fileName", patchName);
+        i.putExtra("expected", patchExpected);
+        i.putStringArrayListExtra("fallbackUrls", fallbackUrls);
+        i.putStringArrayListExtra("fallbackNames", fallbackNames);
+        i.putExtra("targetFileName", targetName);
+        i.putExtra("fullExpected", fullExpected);
         ContextCompat.startForegroundService(ctx, i);
     }
 
@@ -98,6 +128,7 @@ public class UpdateService extends Service {
             return START_NOT_STICKY;
         }
 
+        final boolean patchReq = ACTION_PATCH.equals(intent.getAction());
         final ArrayList<String> urls = intent.getStringArrayListExtra("urls");
         final ArrayList<String> names = intent.getStringArrayListExtra("names");
         final String fileName = intent.getStringExtra("fileName");
@@ -109,26 +140,66 @@ public class UpdateService extends Service {
 
         File dir = new File(getCacheDir(), "updates");
         if (!dir.exists()) dir.mkdirs();
+
+        if (patchReq) {
+            final ArrayList<String> fallbackUrls = intent.getStringArrayListExtra("fallbackUrls");
+            final String targetFileName = intent.getStringExtra("targetFileName");
+            final long fullExpected = intent.getLongExtra("fullExpected", 0L);
+            if (fallbackUrls == null || fallbackUrls.isEmpty() || targetFileName == null) {
+                stopSelf();
+                return START_NOT_STICKY;
+            }
+
+            final File patchFile = new File(dir, fileName);
+            final File targetFile = new File(dir, targetFileName);
+            if (expected > 0 && patchFile.exists() && patchFile.length() >= expected) patchFile.delete();
+
+            Notification n = buildProgress(0, 0, 0, "准备下载增量包", true);
+            startForegroundCompat(n);
+
+            final ArrayList<String> pu = new ArrayList<>(urls);
+            final ArrayList<String> pl = normalizeLabels(names, pu.size());
+            final ArrayList<String> fullU = new ArrayList<>(fallbackUrls);
+            final ArrayList<String> fullL = normalizeLabels(
+                    intent.getStringArrayListExtra("fallbackNames"), fullU.size());
+
+            cancelled = false;
+            worker = new Thread(() -> runPatch(pu, pl, patchFile, expected, fullU, fullL, targetFile, fullExpected),
+                    "smx-update-patch");
+            worker.setDaemon(true);
+            worker.start();
+            return START_NOT_STICKY;
+        }
+
         final File out = new File(dir, fileName);
         if (expected > 0 && out.exists() && out.length() >= expected) out.delete();
 
         // 5 秒内必须 startForeground，否则系统判 ANR / 直接杀
-        Notification n = buildProgress(0, 0, 0, "准备下载");
-        if (Build.VERSION.SDK_INT >= 29) {
-            startForeground(NOTIFY_ID, n, ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC);
-        } else {
-            startForeground(NOTIFY_ID, n);
-        }
+        Notification n = buildProgress(0, 0, 0, "准备下载", false);
+        startForegroundCompat(n);
 
         final ArrayList<String> u = new ArrayList<>(urls);
-        final ArrayList<String> l = new ArrayList<>(names == null ? new ArrayList<String>() : names);
-        while (l.size() < u.size()) l.add("线路 " + (l.size() + 1));
+        final ArrayList<String> l = normalizeLabels(names, u.size());
 
         cancelled = false;
         worker = new Thread(() -> run(u, l, out, expected), "smx-update-dl");
         worker.setDaemon(true);
         worker.start();
         return START_NOT_STICKY;
+    }
+
+    private void startForegroundCompat(Notification n) {
+        if (Build.VERSION.SDK_INT >= 29) {
+            startForeground(NOTIFY_ID, n, ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC);
+        } else {
+            startForeground(NOTIFY_ID, n);
+        }
+    }
+
+    private static ArrayList<String> normalizeLabels(ArrayList<String> names, int count) {
+        ArrayList<String> l = new ArrayList<>(names == null ? new ArrayList<String>() : names);
+        while (l.size() < count) l.add("线路 " + (l.size() + 1));
+        return l;
     }
 
     @Override
@@ -140,8 +211,95 @@ public class UpdateService extends Service {
     /* ------------------------------------------------------------------ 下载 */
 
     private void run(ArrayList<String> urls, ArrayList<String> labels, File out, long expected) {
-        String lastError = "下载失败";
+        DlResult r = downloadWithLines(urls, labels, out, expected, false, "full");
+        if (r.cancelled) {
+            if (out.exists()) out.delete();
+            fail("已取消下载");
+            return;
+        }
+        if (!r.ok) {
+            fail(r.error);
+            return;
+        }
+        finishOk(out, r.line, false, urls.size());
+    }
+
+    /**
+     * 增量更新主流程：差分包下载 → 本地合成 → 校验签名/版本 → 成功；否则自动回退完整包。
+     */
+    private void runPatch(ArrayList<String> patchUrls, ArrayList<String> patchLabels,
+                          File patchFile, long patchExpected,
+                          ArrayList<String> fallbackUrls, ArrayList<String> fallbackLabels,
+                          File targetFile, long fullExpected) {
+        DlResult pr = downloadWithLines(patchUrls, patchLabels, patchFile, patchExpected, true, "patch");
+        if (pr.cancelled) {
+            if (patchFile.exists()) patchFile.delete();
+            fail("已取消下载");
+            return;
+        }
+
+        if (pr.ok) {
+            File tmp = new File(targetFile.getParentFile(), targetFile.getName() + ".tmp");
+            try {
+                if (tmp.exists()) tmp.delete();
+                DeltaPatch.apply(new File(getApplicationInfo().sourceDir), patchFile, tmp);
+                if (cancelled) {
+                    if (tmp.exists()) tmp.delete();
+                    if (patchFile.exists()) patchFile.delete();
+                    fail("已取消下载");
+                    return;
+                }
+                verifyPatchedApk(tmp, fullExpected);
+                if (targetFile.exists()) targetFile.delete();
+                if (!tmp.renameTo(targetFile)) throw new Exception("安装包写入失败");
+                if (patchFile.exists()) patchFile.delete();
+                finishOk(targetFile, pr.line, true, patchUrls.size());
+                return;
+            } catch (Throwable t) {
+                Log.w(TAG, "patch apply failed", t);
+                if (tmp.exists()) tmp.delete();
+                if (patchFile.exists()) patchFile.delete();
+                if (cancelled) {
+                    fail("已取消下载");
+                    return;
+                }
+                emitFallback("增量更新失败，已自动改用完整包", fallbackUrls.size(), fullExpected);
+            }
+        } else {
+            if (patchFile.exists()) patchFile.delete();
+            if (cancelled) {
+                fail("已取消下载");
+                return;
+            }
+            emitFallback("增量更新线路不可用，已自动改用完整包", fallbackUrls.size(), fullExpected);
+        }
+
+        if (cancelled) {
+            fail("已取消下载");
+            return;
+        }
+        if (targetFile.exists()) targetFile.delete();
+        DlResult fr = downloadWithLines(fallbackUrls, fallbackLabels, targetFile, fullExpected, false, "full");
+        if (fr.cancelled) {
+            if (targetFile.exists()) targetFile.delete();
+            fail("已取消下载");
+            return;
+        }
+        if (!fr.ok) {
+            fail(fr.error);
+            return;
+        }
+        finishOk(targetFile, fr.line, false, fallbackUrls.size());
+    }
+
+    private DlResult downloadWithLines(ArrayList<String> urls, ArrayList<String> labels, File out,
+                                       long expected, boolean patchMode, String mode) {
+        String lastError = patchMode ? "增量包下载失败" : "下载失败";
         long offset = out.exists() ? out.length() : 0;
+        if (expected > 0 && offset > expected) {
+            out.delete();
+            offset = 0;
+        }
         int bestIdx = 0;
         long bestBytes = offset;
 
@@ -149,31 +307,31 @@ public class UpdateService extends Service {
             if (cancelled) break;
             for (int tries = 0; tries < 2; tries++) {
                 if (cancelled) break;
-                switchLine(i, labels.get(i));
+                switchLine(i, labels.get(i), mode);
                 try {
-                    offset = attempt(urls.get(i), labels.get(i), out, i, urls.size(), offset);
+                    offset = attempt(urls.get(i), labels.get(i), out, i, urls.size(), offset, patchMode, mode);
                     if (cancelled) break;
                     if (expected > 0 && out.length() != expected) {
-                        lastError = "安装包大小不对，换条线路重下";
+                        lastError = patchMode ? "增量包大小不对，换条线路重下" : "安装包大小不对，换条线路重下";
                         out.delete();
                         offset = 0;
                         break;
                     }
-                    finishOk(out, labels.get(i));
-                    return;
+                    return DlResult.ok(labels.get(i));
                 } catch (SlowLineException slow) {
                     lastError = "这条线路太慢，已自动换线";
                     offset = out.exists() ? out.length() : 0;
                     break;
                 } catch (NotApkException na) {
-                    lastError = na.getMessage() == null ? "线路返回的不是安装包" : na.getMessage();
+                    lastError = na.getMessage() == null
+                            ? (patchMode ? "线路返回的不是增量包" : "线路返回的不是安装包")
+                            : na.getMessage();
                     if (out.exists()) out.delete();
                     offset = 0;
                     break;
                 } catch (CancelledException ce) {
                     if (out.exists()) out.delete();
-                    fail("已取消下载");
-                    return;
+                    return DlResult.cancelled();
                 } catch (Throwable t) {
                     lastError = t.getMessage() == null ? t.getClass().getSimpleName() : t.getMessage();
                     Log.w(TAG, "line failed: " + labels.get(i) + " -> " + lastError);
@@ -191,21 +349,20 @@ public class UpdateService extends Service {
         for (int k = 0; k < 3 && !cancelled; k++) {
             int pick = bestIdx;
             try {
-                switchLine(pick, labels.get(pick));
-                offset = attempt(urls.get(pick), labels.get(pick), out, urls.size() - 1, urls.size(), offset);
+                switchLine(pick, labels.get(pick), mode);
+                offset = attempt(urls.get(pick), labels.get(pick), out, urls.size() - 1,
+                        urls.size(), offset, patchMode, mode);
                 if (cancelled) break;
                 if (expected > 0 && out.length() != expected) {
-                    lastError = "安装包不完整，请重试";
+                    lastError = patchMode ? "增量包不完整，请重试" : "安装包不完整，请重试";
                     out.delete();
                     offset = 0;
                 } else {
-                    finishOk(out, labels.get(pick));
-                    return;
+                    return DlResult.ok(labels.get(pick));
                 }
             } catch (CancelledException ce) {
                 if (out.exists()) out.delete();
-                fail("已取消下载");
-                return;
+                return DlResult.cancelled();
             } catch (Throwable t) {
                 lastError = t.getMessage() == null ? t.getClass().getSimpleName() : t.getMessage();
                 offset = out.exists() ? out.length() : 0;
@@ -213,17 +370,16 @@ public class UpdateService extends Service {
             }
         }
 
-        fail(cancelled ? "已取消下载" : lastError);
+        if (cancelled) return DlResult.cancelled();
+        return DlResult.fail(lastError);
     }
-
-    private void attemptCore() {}
 
     /**
      * 从一条线路下（或续下）。resumeFrom > 0 带 Range：镜像回 206 就接着写，
      * 回 200 说明不支持续传，只能清空重来。返回「文件当前总字节数」。
      */
-    private long attempt(String urlStr, String label, File out, int index, int count, long resumeFrom)
-            throws Exception {
+    private long attempt(String urlStr, String label, File out, int index, int count, long resumeFrom,
+                         boolean patchMode, String mode) throws Exception {
         HttpURLConnection conn = null;
         FileOutputStream fos = null;
         InputStream in = null;
@@ -262,15 +418,19 @@ public class UpdateService extends Service {
             long winStart = start;
             long winBytes = 0;
             long lastEmit = 0;
-            boolean headerChecked = base > 0;
+            byte[] magic = patchMode ? PATCH_MAGIC : APK_MAGIC;
+            byte[] head = new byte[magic.length];
+            int headGot = base > 0 ? magic.length : 0;
             int n;
             while ((n = in.read(buf)) != -1) {
                 if (cancelled) throw new CancelledException();
-                if (!headerChecked) {
-                    if (n < 2 || buf[0] != 0x50 || buf[1] != 0x4B) {
-                        throw new NotApkException("这条线路返回的不是安装包");
+                if (headGot < magic.length) {
+                    int copy = Math.min(n, magic.length - headGot);
+                    System.arraycopy(buf, 0, head, headGot, copy);
+                    headGot += copy;
+                    if (headGot >= magic.length && !magicMatches(head, magic)) {
+                        throw new NotApkException(patchMode ? "这条线路返回的不是增量包" : "这条线路返回的不是安装包");
                     }
-                    headerChecked = true;
                 }
                 fos.write(buf, 0, n);
                 got += n;
@@ -284,19 +444,22 @@ public class UpdateService extends Service {
                         winStart = now;
                         winBytes = 0;
                     }
-                    emitProgress(overall, total, speed, label, index);
+                    emitProgress(overall, total, speed, label, index, mode);
                 }
                 if (index < count - 1 && now - start > SLOW_AFTER_MS) {
                     double avg = (base + got) * 1000.0 / Math.max(1L, now - start);
                     if (total > 0 && avg < SLOW_BYTES_PER_SEC) throw new SlowLineException();
                 }
             }
+            if (headGot < magic.length) {
+                throw new Exception("文件不完整");
+            }
             fos.flush();
             long overall = base + got;
             if (total > 0 && overall < total) {
                 throw new Exception("下载不完整（" + overall + "/" + total + "）");
             }
-            emitProgress(overall, total > 0 ? total : overall, 0, label, index);
+            emitProgress(overall, total > 0 ? total : overall, 0, label, index, mode);
             return overall;
         } finally {
             current = null;
@@ -310,15 +473,69 @@ public class UpdateService extends Service {
         }
     }
 
-    private void finishOk(File out, String label) {
+    private static boolean magicMatches(byte[] head, byte[] magic) {
+        if (head.length != magic.length) return false;
+        for (int i = 0; i < magic.length; i++) {
+            if (head[i] != magic[i]) return false;
+        }
+        return true;
+    }
+
+    /** 合成包必须还是同一个包名、同一个签名、版本号更高，否则不准拉起安装器 */
+    private void verifyPatchedApk(File apk, long expectedSize) throws Exception {
+        if (!apk.isFile()) throw new Exception("合成包不存在");
+        if (expectedSize > 0 && apk.length() != expectedSize) {
+            throw new Exception("合成包大小不对");
+        }
+        try (ZipFile zf = new ZipFile(apk)) {
+            ZipEntry manifest = zf.getEntry("AndroidManifest.xml");
+            ZipEntry dex = zf.getEntry("classes.dex");
+            if (manifest == null || dex == null) throw new Exception("合成包不是有效 APK");
+        }
+
+        PackageManager pm = getPackageManager();
+        int flags = Build.VERSION.SDK_INT >= 28
+                ? PackageManager.GET_SIGNING_CERTIFICATES
+                : PackageManager.GET_SIGNATURES;
+        PackageInfo newInfo = pm.getPackageArchiveInfo(apk.getAbsolutePath(), flags);
+        PackageInfo curInfo = pm.getPackageInfo(getPackageName(), flags);
+        if (newInfo == null || curInfo == null) throw new Exception("读不到安装包信息");
+        if (!getPackageName().equals(newInfo.packageName)) throw new Exception("包名不一致");
+
+        long curVc = Build.VERSION.SDK_INT >= 28 ? curInfo.getLongVersionCode() : curInfo.versionCode;
+        long newVc = Build.VERSION.SDK_INT >= 28 ? newInfo.getLongVersionCode() : newInfo.versionCode;
+        if (newVc <= curVc) throw new Exception("版本号没有提升");
+
+        Signature[] ns = apkSignatures(newInfo);
+        Signature[] cs = apkSignatures(curInfo);
+        if (ns == null || cs == null || ns.length == 0 || ns.length != cs.length) {
+            throw new Exception("签名信息缺失");
+        }
+        for (int i = 0; i < ns.length; i++) {
+            if (!Arrays.equals(ns[i].toByteArray(), cs[i].toByteArray())) {
+                throw new Exception("签名不一致");
+            }
+        }
+    }
+
+    private static Signature[] apkSignatures(PackageInfo pi) {
+        if (Build.VERSION.SDK_INT >= 28 && pi.signingInfo != null) {
+            Signature[] s = pi.signingInfo.getApkContentsSigners();
+            if (s != null && s.length > 0) return s;
+        }
+        return pi.signatures;
+    }
+
+    private void finishOk(File out, String label, boolean viaPatch, int lineCount) {
         final long size = out.length();
         JSObject d = new JSObject();
         d.put("path", out.getAbsolutePath());
         d.put("size", size);
         d.put("line", label);
+        d.put("mode", viaPatch ? "patch" : "full");
         emit("done", d);
 
-        Notification n = buildDone(out, label);
+        Notification n = buildDone(out, label, viaPatch);
         NotificationManager nm = (NotificationManager) getSystemService(Context.NOTIFICATION_SERVICE);
         if (nm != null) {
             nm.notify(NOTIFY_ID, n);
@@ -343,7 +560,7 @@ public class UpdateService extends Service {
         if (b != null) b.emitEvent(event, data);
     }
 
-    private void emitProgress(long got, long total, double speed, String line, int idx) {
+    private void emitProgress(long got, long total, double speed, String line, int idx, String mode) {
         int pct = total > 0 ? (int) Math.min(100, Math.max(0, got * 100 / total)) : 0;
         JSObject o = new JSObject();
         o.put("received", got);
@@ -352,15 +569,26 @@ public class UpdateService extends Service {
         o.put("speed", speed);
         o.put("line", line);
         o.put("lineIndex", idx);
+        o.put("mode", mode);
         emit("progress", o);
-        updateNotify(pct, got, total, line);
+        updateNotify(pct, got, total, line, "patch".equals(mode));
     }
 
-    private void switchLine(int idx, String line) {
+    private void switchLine(int idx, String line, String mode) {
         JSObject o = new JSObject();
         o.put("lineIndex", idx);
         o.put("line", line);
+        o.put("mode", mode);
         emit("switched", o);
+    }
+
+    private void emitFallback(String reason, int lineCount, long fullTotal) {
+        JSObject o = new JSObject();
+        o.put("reason", reason);
+        o.put("lineCount", lineCount);
+        o.put("total", fullTotal);
+        emit("fallback", o);
+        updateNotify(0, 0, fullTotal, "正在下载完整包", false);
     }
 
     /* ------------------------------------------------------------------ 通知 */
@@ -384,13 +612,14 @@ public class UpdateService extends Service {
         return PendingIntent.getActivity(this, 4101, i, flags);
     }
 
-    private Notification buildProgress(int pct, long got, long total, String line) {
+    private Notification buildProgress(int pct, long got, long total, String line, boolean patchMode) {
         ensureChannel();
         String mb = String.format(java.util.Locale.US, "%.1f / %.1f MB",
                 got / 1048576.0, total / 1048576.0);
+        String title = patchMode ? "MovieSMX 正在增量更新" : "MovieSMX 正在下载更新";
         return new NotificationCompat.Builder(this, CHANNEL_ID)
                 .setSmallIcon(android.R.drawable.stat_sys_download)
-                .setContentTitle("MovieSMX 正在下载更新")
+                .setContentTitle(title)
                 .setContentText(total > 0 ? mb : "已连接，等数据…")
                 .setSubText(line)
                 .setProgress(100, pct, total <= 0)
@@ -400,26 +629,28 @@ public class UpdateService extends Service {
                 .build();
     }
 
-    private void updateNotify(int pct, long got, long total, String line) {
+    private void updateNotify(int pct, long got, long total, String line, boolean patchMode) {
         try {
             NotificationManager nm = (NotificationManager) getSystemService(Context.NOTIFICATION_SERVICE);
-            if (nm != null) nm.notify(NOTIFY_ID, buildProgress(pct, got, total, line));
+            if (nm != null) nm.notify(NOTIFY_ID, buildProgress(pct, got, total, line, patchMode));
         } catch (Throwable t) {
             Log.w(TAG, "updateNotify failed", t);
         }
     }
 
-    private Notification buildDone(File apk, String line) {
+    private Notification buildDone(File apk, String line, boolean viaPatch) {
         ensureChannel();
         int flags = PendingIntent.FLAG_UPDATE_CURRENT;
         if (Build.VERSION.SDK_INT >= 23) flags |= PendingIntent.FLAG_IMMUTABLE;
         PendingIntent pi = PendingIntent.getActivity(this, 4102, installIntent(apk), flags);
+        String big = viaPatch
+                ? "增量包已在本机合成完整安装包，点这条通知直接进系统安装界面；装完打开 MovieSMX 就是新版本。"
+                : "安装包已下好，点这条通知直接进系统安装界面；装完打开 MovieSMX 就是新版本。";
         return new NotificationCompat.Builder(this, CHANNEL_ID)
                 .setSmallIcon(android.R.drawable.stat_sys_download_done)
                 .setContentTitle("更新已下载完成")
                 .setContentText("点这里安装（来自 " + line + "）")
-                .setStyle(new NotificationCompat.BigTextStyle()
-                        .bigText("安装包已下好，点这条通知直接进系统安装界面；装完打开 MovieSMX 就是新版本。"))
+                .setStyle(new NotificationCompat.BigTextStyle().bigText(big))
                 .setAutoCancel(true)
                 .setContentIntent(pi)
                 .build();
@@ -441,7 +672,33 @@ public class UpdateService extends Service {
         }
     }
 
-    /* ------------------------------------------------------------------ 内部异常 */
+    /* ------------------------------------------------------------------ 内部类型 */
+
+    private static class DlResult {
+        final boolean ok;
+        final boolean cancelled;
+        final String line;
+        final String error;
+
+        private DlResult(boolean ok, boolean cancelled, String line, String error) {
+            this.ok = ok;
+            this.cancelled = cancelled;
+            this.line = line;
+            this.error = error;
+        }
+
+        static DlResult ok(String line) {
+            return new DlResult(true, false, line, "");
+        }
+
+        static DlResult fail(String error) {
+            return new DlResult(false, false, "", error == null ? "下载失败" : error);
+        }
+
+        static DlResult cancelled() {
+            return new DlResult(false, true, "", "已取消下载");
+        }
+    }
 
     private static class SlowLineException extends Exception {}
 

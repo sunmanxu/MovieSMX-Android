@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from 'react'
 import { HashRouter, Route, Routes, useLocation, useNavigate } from 'react-router-dom'
 import { Sidebar } from '@/components/Sidebar'
 import { TopBar } from '@/components/TopBar'
+import { FrostBand } from '@/components/FrostBand'
 import { WinBar } from '@/components/WinBar'
 import { CloseConfirm } from '@/components/CloseConfirm'
 import { ErrorBoundary } from '@/components/ErrorBoundary'
@@ -193,6 +194,7 @@ function Layout(): JSX.Element {
     >
       <main className="app-main">
         {!inPlayer && !inDetail ? <TopBar onMenu={() => setDrawer(true)} /> : null}
+        {!inPlayer && !inDetail ? <div id="catbar-host" className="catbar-host" /> : null}
         <div className="app-content">
           <ErrorBoundary resetKey={location.pathname + location.search}>
             <Routes>
@@ -226,6 +228,7 @@ function Layout(): JSX.Element {
           }}
         />
       ) : null}
+      {!inPlayer && !inDetail ? <FrostBand /> : null}
       {!inPlayer ? <UpdateBar /> : null}
       <WinBar />
       <CloseConfirm />

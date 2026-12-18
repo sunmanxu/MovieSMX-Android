@@ -3,6 +3,7 @@ import { createPortal } from 'react-dom'
 import type { UpdateInfo } from '@shared/types'
 import {
   cancelUpdate,
+  deltaInfo,
   dismissDownload,
   dlState,
   installDownloaded,
@@ -99,6 +100,8 @@ export function UpdateDialog({ onClose }: { onClose: () => void }): JSX.Element 
   }
 
   const mb = info?.size ? (info.size / 1024 / 1024).toFixed(1) : ''
+  const delta = deltaInfo(info)
+  const deltaMb = delta ? (delta.patchSize / 1024 / 1024).toFixed(1) : ''
   const speed = fmtSpeed(dl.speed)
   const downloaded = fmtMb(dl.received)
   const totalMb = fmtMb(dl.total || info?.size || 0)
@@ -134,7 +137,13 @@ export function UpdateDialog({ onClose }: { onClose: () => void }): JSX.Element 
               <span>
                 v{info.current} → <b>v{(info.latest ?? '').replace(/^v/i, '')}</b>
               </span>
-              <span className="muted">{mb ? `安装包 ${mb} MB` : ''}</span>
+              <span className="muted">
+                {delta
+                  ? `增量更新 ${deltaMb} MB（完整包 ${mb} MB）`
+                  : mb
+                    ? `安装包 ${mb} MB`
+                    : ''}
+              </span>
             </div>
             {info.notes ? <pre className="upd-notes">{info.notes}</pre> : null}
 
@@ -153,8 +162,12 @@ export function UpdateDialog({ onClose }: { onClose: () => void }): JSX.Element 
                 </div>
                 <div className="upd-live-row">
                   <span className="muted">线路：{dl.lineName || '—'}</span>
-                  <span className="muted">{isNative() ? '慢了自己会换下一条' : ''}</span>
+                  <span className="muted">
+                    {dl.mode === 'patch' ? '增量更新' : '完整包'}
+                    {isNative() ? ' · 慢了自己换' : ''}
+                  </span>
                 </div>
+                {dl.fallbackNote ? <p className="upd-msg muted">{dl.fallbackNote}</p> : null}
               </div>
             ) : null}
 
@@ -167,6 +180,11 @@ export function UpdateDialog({ onClose }: { onClose: () => void }): JSX.Element 
                   <span>下载完成 {totalMb}</span>
                   <span className="muted">{dl.lineName}</span>
                 </div>
+                {dl.mode === 'patch' ? (
+                  <div className="upd-live-row">
+                    <span className="muted">已通过增量更新合成完整安装包</span>
+                  </div>
+                ) : null}
               </div>
             ) : null}
 
@@ -206,7 +224,7 @@ export function UpdateDialog({ onClose }: { onClose: () => void }): JSX.Element 
                 以后再说
               </button>
               <button type="button" className="btn btn-primary" onClick={() => void download()}>
-                立即更新
+                {delta ? '立即更新（增量）' : '立即更新'}
               </button>
             </>
           ) : null}

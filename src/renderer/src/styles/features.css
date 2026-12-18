@@ -3260,3 +3260,259 @@ html[data-layout='tablet'] .ip-bar {
   -webkit-backdrop-filter: none;
   backdrop-filter: none;
 }
+/* ==========================================================================
+ * 与 PC 端同步：顶栏 + 分类栏共用一条 FrostBand 磨砂带
+ *
+ *  - 分类栏通过 portal 挂到 .catbar-host（在滚动容器外），滚动内容的顶部
+ *    渐隐蒙版不会把分类按钮一起淡化；
+ *  - 顶栏 / 分类栏 / 漫威 DC 子筛选栏不再各自画实底和 blur，统一由 .frost-band
+ *    用单元素 + 同一条 mask 曲线渐隐；
+ *  - 按钮自身按 PC 的玻璃样式加半透明底 + backdrop-filter。
+ * ========================================================================== */
+
+:root {
+  --mx-topbar-h: calc(var(--phone-topbar, 52px) + var(--inset-top, 0px));
+  --catbar-gap: 10px;
+  --ip-bar-h: 0px;
+}
+
+html[data-layout='tablet'] {
+  --mx-topbar-h: calc(54px + var(--inset-top, 0px));
+  --catbar-gap: 14px;
+}
+
+@media (orientation: landscape) and (max-height: 560px) {
+  html:not([data-layout='tablet']) {
+    --mx-topbar-h: calc(var(--phone-topbar, 38px) + var(--inset-top, 0px));
+    --catbar-gap: 6px;
+  }
+}
+
+.app-main {
+  position: relative;
+}
+
+.topbar {
+  position: relative;
+  z-index: 45;
+}
+
+/* 首页（分类页）顶栏透明，磨砂由 .frost-band 统一画 */
+.app-main:has(.page-cat) .topbar {
+  background: transparent !important;
+  border-bottom-color: transparent !important;
+  backdrop-filter: none !important;
+  -webkit-backdrop-filter: none !important;
+}
+
+/* 分类栏挂载宿主：对齐 .page 的宽度与左右留白，脱离滚动容器 */
+.catbar-host {
+  position: absolute;
+  top: var(--mx-topbar-h);
+  left: 0;
+  right: 0;
+  z-index: 40;
+  width: 100%;
+  max-width: 1560px;
+  margin: 0 auto;
+  padding: 0 12px;
+  box-sizing: border-box;
+  pointer-events: none;
+}
+
+html[data-layout='tablet'] .catbar-host {
+  left: var(--inset-left, 0px);
+  right: var(--inset-right, 0px);
+  max-width: 1240px;
+  padding-left: 24px;
+  padding-right: 24px;
+}
+
+@media (orientation: landscape) and (max-height: 560px) {
+  html:not([data-layout='tablet']) .catbar-host {
+    padding-left: calc(16px + var(--cut-left, 0px));
+    padding-right: calc(16px + var(--cut-right, 0px));
+  }
+}
+
+.catbar-host .cat-bar {
+  position: static;
+  margin: 0;
+  padding-left: 0;
+  padding-right: 0;
+  pointer-events: auto;
+  background: transparent !important;
+  box-shadow: none !important;
+  backdrop-filter: none !important;
+  -webkit-backdrop-filter: none !important;
+  -webkit-mask-image: none !important;
+  mask-image: none !important;
+  isolation: auto;
+}
+
+.catbar-host .cat-bar::before {
+  content: none !important;
+}
+
+.catbar-host .cat-tools:empty,
+.catbar-host .cat-tools.is-empty {
+  display: none;
+}
+
+/* 页面顶部为绝对定位的分类栏让出同样的高度 + 原本的底部间距 */
+.page.page-cat {
+  padding-top: calc(var(--cat-bar-h, 52px) + var(--catbar-gap, 10px)) !important;
+}
+
+/* 滚动内容顶部渐隐：卡片滑到分类栏底边时完全消失 */
+.app-content:has(.page-cat) {
+  /* 上半段按分类栏实际高度做比例渐隐，下半段用实色蒙版保底不透明 */
+  -webkit-mask-image: linear-gradient(
+      180deg,
+      rgba(0, 0, 0, 0) 0%,
+      rgba(0, 0, 0, 0.06) 16%,
+      rgba(0, 0, 0, 0.22) 31%,
+      rgba(0, 0, 0, 0.5) 50%,
+      rgba(0, 0, 0, 0.78) 69%,
+      rgba(0, 0, 0, 0.94) 85%,
+      #000 100%
+    ),
+    linear-gradient(#000, #000);
+  mask-image: linear-gradient(
+      180deg,
+      rgba(0, 0, 0, 0) 0%,
+      rgba(0, 0, 0, 0.06) 16%,
+      rgba(0, 0, 0, 0.22) 31%,
+      rgba(0, 0, 0, 0.5) 50%,
+      rgba(0, 0, 0, 0.78) 69%,
+      rgba(0, 0, 0, 0.94) 85%,
+      #000 100%
+    ),
+    linear-gradient(#000, #000);
+  -webkit-mask-size: 100% var(--cat-bar-h, 52px), 100% calc(100% - var(--cat-bar-h, 52px));
+  mask-size: 100% var(--cat-bar-h, 52px), 100% calc(100% - var(--cat-bar-h, 52px));
+  -webkit-mask-position: top, bottom;
+  mask-position: top, bottom;
+  -webkit-mask-repeat: no-repeat, no-repeat;
+  mask-repeat: no-repeat, no-repeat;
+}
+
+/* 统一磨砂带：单元素、单层连续衰减（与 PC .frost-band 同一条曲线） */
+.frost-band {
+  display: none;
+  position: fixed;
+  top: 0;
+  left: 0;
+  right: 0;
+  height: calc(var(--mx-topbar-h) + var(--cat-bar-h, 52px));
+  z-index: 39;
+  pointer-events: none;
+  background: linear-gradient(
+    180deg,
+    rgba(26, 28, 32, 0.16) 0%,
+    rgba(26, 28, 32, 0.08) 55%,
+    rgba(26, 28, 32, 0) 100%
+  );
+  -webkit-backdrop-filter: blur(20px) saturate(1.15);
+  backdrop-filter: blur(20px) saturate(1.15);
+  -webkit-mask-image: linear-gradient(
+    180deg,
+    #000 0%,
+    rgba(0, 0, 0, 0.998) 12.5%,
+    rgba(0, 0, 0, 0.984) 25%,
+    rgba(0, 0, 0, 0.938) 37.5%,
+    rgba(0, 0, 0, 0.844) 50%,
+    rgba(0, 0, 0, 0.688) 62.5%,
+    rgba(0, 0, 0, 0.438) 75%,
+    rgba(0, 0, 0, 0.063) 87.5%,
+    transparent 100%
+  );
+  mask-image: linear-gradient(
+    180deg,
+    #000 0%,
+    rgba(0, 0, 0, 0.998) 12.5%,
+    rgba(0, 0, 0, 0.984) 25%,
+    rgba(0, 0, 0, 0.938) 37.5%,
+    rgba(0, 0, 0, 0.844) 50%,
+    rgba(0, 0, 0, 0.688) 62.5%,
+    rgba(0, 0, 0, 0.438) 75%,
+    rgba(0, 0, 0, 0.063) 87.5%,
+    transparent 100%
+  );
+}
+
+/* 平板侧栏常驻：磨砂带从主内容区左缘开始，不盖住侧栏 */
+html[data-layout='tablet'] .frost-band {
+  left: calc(var(--tablet-side, 176px) + var(--inset-left, 0px));
+}
+
+.app-main:has(.page-cat) ~ .frost-band {
+  display: block;
+}
+
+/* 漫威 / DC：磨砂带向下加长覆盖「电影 / 剧集 + 排序」子筛选栏 */
+.app-main:has(.page-cat.is-ip) ~ .frost-band {
+  height: calc(var(--mx-topbar-h) + var(--cat-bar-h, 52px) + var(--ip-bar-h, 0px));
+}
+
+.page-cat.is-ip .ip-bar {
+  background: transparent !important;
+  backdrop-filter: none !important;
+  -webkit-backdrop-filter: none !important;
+  box-shadow: none !important;
+  -webkit-mask-image: none !important;
+  mask-image: none !important;
+  z-index: 40;
+  isolation: auto;
+}
+
+.page-cat.is-ip .ip-bar::before {
+  content: none !important;
+}
+
+/* ---------------- 按钮玻璃样式：与 PC 的 .win-btn / .chip / .seg 对齐 ---------------- */
+
+.topbar .look-btn {
+  border: 1px solid rgba(255, 255, 255, 0.08);
+  border-color: color-mix(in srgb, var(--text) 8%, transparent);
+  background: rgba(20, 23, 28, 0.28);
+  background: color-mix(in srgb, var(--bg-2) 28%, transparent);
+  -webkit-backdrop-filter: blur(12px) saturate(1.2);
+  backdrop-filter: blur(12px) saturate(1.2);
+}
+
+.chip {
+  -webkit-backdrop-filter: blur(14px) saturate(1.2);
+  backdrop-filter: blur(14px) saturate(1.2);
+}
+
+.chip:not(.active) {
+  border-color: rgba(255, 255, 255, 0.1);
+  border-color: color-mix(in srgb, var(--text) 10%, transparent);
+}
+
+.cat-tools .seg,
+.ip-bar .seg {
+  -webkit-backdrop-filter: blur(14px) saturate(1.2);
+  backdrop-filter: blur(14px) saturate(1.2);
+}
+
+.search-box input {
+  border-color: rgba(255, 255, 255, 0.09);
+  border-color: color-mix(in srgb, var(--text) 9%, transparent);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.08),
+    0 4px 18px rgba(0, 0, 0, 0.1);
+  -webkit-backdrop-filter: blur(18px) saturate(1.35);
+  backdrop-filter: blur(18px) saturate(1.35);
+}
+
+.theme-pure-black .frost-band {
+  background: linear-gradient(
+    180deg,
+    rgba(0, 0, 0, 0.2) 0%,
+    rgba(0, 0, 0, 0.1) 55%,
+    rgba(0, 0, 0, 0) 100%
+  );
+}
+

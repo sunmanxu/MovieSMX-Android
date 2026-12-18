@@ -528,6 +528,10 @@ export interface UpdateInfo {
   size?: number
   assetName?: string
   assetUrl?: string
+  /** 增量更新补丁（Release 里的 MovieSMX-Android-v旧-to-v新.patch） */
+  patchName?: string
+  patchUrl?: string
+  patchSize?: number
   error?: string
 }
 

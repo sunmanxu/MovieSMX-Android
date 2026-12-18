@@ -1311,6 +1311,7 @@ a.section-more:hover {
 .player-stage {
   position: absolute;
   inset: 0;
+  touch-action: none;
 }
 
 .player-top {
@@ -1845,6 +1846,101 @@ a.section-more:hover {
   color: #fff;
   border-color: transparent;
   background: #3b82f6;
+}
+
+/* 播放页顶端「刷新片源」：和画中画并排靠右，刷新中图标转圈 */
+.player-top .player-refresh-btn {
+  margin-left: auto;
+}
+
+.player-top .player-refresh-btn + .player-mini-btn {
+  margin-left: 0;
+}
+
+.player-refresh-btn.refreshing svg {
+  animation: spin 0.9s linear infinite;
+}
+
+.player-refresh-btn:disabled {
+  opacity: 0.85;
+  cursor: default;
+}
+
+/*
+ * 缓冲/卡顿但视频没有被用户暂停时，左下角播放控制保持「正在播放」的暂停条，
+ * 不要把图标切成播放三角，避免用户误以为误触了暂停。
+ */
+.art-video-player.mx-buffering .art-control-playAndPause .art-icon-play {
+  display: none !important;
+}
+
+.art-video-player.mx-buffering .art-control-playAndPause .art-icon-pause {
+  display: flex !important;
+}
+
+/* 播放区手势 HUD：横滑进度 / 左半屏亮度 / 右半屏音量 */
+.player-gesture-hud {
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  transform: translate(-50%, -50%);
+  z-index: 62;
+  pointer-events: none;
+  min-width: 172px;
+  max-width: min(300px, 74vw);
+  padding: 14px 20px 15px;
+  border-radius: 16px;
+  background: rgba(12, 14, 18, 0.8);
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  box-shadow: 0 8px 30px rgba(0, 0, 0, 0.42);
+  -webkit-backdrop-filter: blur(14px);
+  backdrop-filter: blur(14px);
+  color: #fff;
+  text-align: center;
+  animation: fade-in 140ms ease;
+}
+
+.player-gesture-hud .pgh-row {
+  display: flex;
+  align-items: baseline;
+  justify-content: center;
+  gap: 10px;
+}
+
+.player-gesture-hud .pgh-label {
+  font-size: 12.5px;
+  color: rgba(255, 255, 255, 0.68);
+}
+
+.player-gesture-hud .pgh-main {
+  font-size: 26px;
+  line-height: 1.1;
+  font-weight: 700;
+  letter-spacing: 0.5px;
+  font-variant-numeric: tabular-nums;
+}
+
+.player-gesture-hud .pgh-sub {
+  margin-top: 5px;
+  font-size: 11.5px;
+  color: rgba(255, 255, 255, 0.62);
+  font-variant-numeric: tabular-nums;
+}
+
+.player-gesture-hud .pgh-bar {
+  margin-top: 10px;
+  height: 4px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.16);
+  overflow: hidden;
+}
+
+.player-gesture-hud .pgh-bar > i {
+  display: block;
+  height: 100%;
+  border-radius: 999px;
+  background: #fff;
+  transition: width 60ms linear;
 }
 
 /* 播放页顶部「后台播放」小按钮：单击开关，双击退后台 */

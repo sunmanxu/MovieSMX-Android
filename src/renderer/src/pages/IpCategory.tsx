@@ -204,11 +204,33 @@ export function IpCategory({ owner }: { owner: Owner }): JSX.Element {
 
   const ratedCount = pool.reduce((n, v) => n + (scoreOf(v, ratings) > 0 ? 1 : 0), 0)
   const label = owner === 'marvel' ? '漫威' : 'DC'
+  const barRef = useRef<HTMLDivElement>(null)
+
+  /** 电影/剧集 + 排序工具条的真实高度 → --ip-bar-h，统一磨砂带跟着加长 */
+  useEffect(() => {
+    const el = barRef.current
+    if (!el) return
+    const push = (): void => {
+      const h = Math.round(el.getBoundingClientRect().height)
+      if (h > 0) document.documentElement.style.setProperty('--ip-bar-h', `${h}px`)
+    }
+    push()
+    const ro = typeof ResizeObserver !== 'undefined' ? new ResizeObserver(push) : null
+    ro?.observe(el)
+    window.addEventListener('resize', push)
+    window.addEventListener('orientationchange', push)
+    return () => {
+      ro?.disconnect()
+      window.removeEventListener('resize', push)
+      window.removeEventListener('orientationchange', push)
+      document.documentElement.style.removeProperty('--ip-bar-h')
+    }
+  }, [])
 
   return (
     <div className="ip-wrap">
       {/* 竖屏两行：电影/剧集+部数+重扫 / 排序铺满；横屏两行并一行 */}
-      <div className="ip-bar">
+      <div className="ip-bar" ref={barRef}>
       <div className="cat-tools ip-tools">
         <div className="seg seg-sm" role="group" aria-label="子分类">
           <button

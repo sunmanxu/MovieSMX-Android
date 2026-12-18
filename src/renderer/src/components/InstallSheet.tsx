@@ -43,6 +43,7 @@ export function InstallSheet(props: { open: boolean; onClose: () => void }): JSX
         </div>
         <h3 className="inst-title">v{st.version || ''} 已下载</h3>
         <p className="inst-note">
+          {st.mode === 'patch' ? '增量更新 · ' : ''}
           {mb(st.received)}
           {st.lineName ? ` · ${st.lineName}` : ''}
           <br />

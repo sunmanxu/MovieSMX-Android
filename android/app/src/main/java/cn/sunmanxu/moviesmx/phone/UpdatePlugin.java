@@ -60,8 +60,7 @@ public class UpdatePlugin extends Plugin {
 
         String fileName = call.getString("fileName", "MovieSMX-update.apk");
         fileName = fileName.replaceAll("[^A-Za-z0-9._-]", "_");
-        Long expObj = call.getLong("expectedSize");
-        final long expected = expObj == null ? 0L : expObj;
+        final long expected = readLong(call, "expectedSize", 0L);
 
         askNotifyPermission();
         UpdateService.start(getContext(), urls, labels, fileName, expected);
@@ -71,6 +70,78 @@ public class UpdatePlugin extends Plugin {
         r.put("ok", true);
         r.put("path", out.getAbsolutePath());
         call.resolve(r);
+    }
+
+    /**
+     * 先下差分包再本地合成新 APK；差分包下载 / 合成 / 签名校验任何一步失败，
+     * UpdateService 会自动改下 fallbackLines 里的完整包，不会让用户卡在半路。
+     */
+    @PluginMethod
+    public void downloadPatch(final PluginCall call) {
+        final ArrayList<String> urls = new ArrayList<>();
+        final ArrayList<String> labels = new ArrayList<>();
+        final ArrayList<String> fallbackUrls = new ArrayList<>();
+        final ArrayList<String> fallbackLabels = new ArrayList<>();
+        try {
+            readLines(call.getArray("lines"), call.getArray("names"), urls, labels, 1);
+            readLines(call.getArray("fallbackLines"), call.getArray("fallbackNames"),
+                    fallbackUrls, fallbackLabels, 1);
+        } catch (Exception e) {
+            call.reject("增量下载参数不对");
+            return;
+        }
+        if (urls.isEmpty() || fallbackUrls.isEmpty()) {
+            call.reject("缺少下载地址");
+            return;
+        }
+
+        String patchName = safeName(call.getString("fileName", "MovieSMX-update.patch"));
+        String targetName = safeName(call.getString("targetFileName", "MovieSMX-update.apk"));
+        final long patchExpected = readLong(call, "expectedSize", 0L);
+        final long fullExpected = readLong(call, "targetSize", 0L);
+
+        askNotifyPermission();
+        UpdateService.startPatch(getContext(), urls, labels, patchName, patchExpected,
+                fallbackUrls, fallbackLabels, targetName, fullExpected);
+
+        File out = new File(new File(getContext().getCacheDir(), "updates"), targetName);
+        JSObject r = new JSObject();
+        r.put("ok", true);
+        r.put("path", out.getAbsolutePath());
+        call.resolve(r);
+    }
+
+    private static void readLines(JSArray lines, JSArray names,
+                                  ArrayList<String> urls, ArrayList<String> labels, int startAt) throws Exception {
+        if (lines == null) return;
+        for (int i = 0; i < lines.length(); i++) {
+            String u = lines.getString(i);
+            if (u == null || u.isEmpty()) continue;
+            urls.add(u);
+            String label = names != null && i < names.length() ? names.getString(i) : null;
+            labels.add(label == null || label.isEmpty() ? ("线路 " + (urls.size() + startAt - 1)) : label);
+        }
+    }
+
+    private static String safeName(String name) {
+        if (name == null || name.isEmpty()) return "MovieSMX-update.bin";
+        return name.replaceAll("[^A-Za-z0-9._-]", "_");
+    }
+
+    /**
+     * Capacitor 的 getLong 只认 Long，JSON 里小整数会被解析成 Integer 而返回 null；
+     * 这里直接读原始数据，Integer / Long / Double / 字符串都能转。
+     */
+    private static long readLong(PluginCall call, String key, long fallback) {
+        try {
+            Object v = call.getData().opt(key);
+            if (v instanceof Number) return ((Number) v).longValue();
+            if (v instanceof String) {
+                String s = ((String) v).trim();
+                if (!s.isEmpty()) return Long.parseLong(s);
+            }
+        } catch (Throwable ignore) {}
+        return fallback;
     }
 
     @PluginMethod

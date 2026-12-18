@@ -1,4 +1,5 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { createPortal } from 'react-dom'
 import type { CatKey, RatingHint, SiteCatKey, Vod } from '@shared/types'
 import { VodCard } from '@/components/VodCard'
 import { TodayHero } from '@/components/TodayHero'
@@ -208,11 +209,16 @@ export function Categories(): JSX.Element {
   const catRef = useRef<TabKey>(cat)
   const sentinel = useRef<HTMLDivElement>(null)
   const barRef = useRef<HTMLDivElement>(null)
+  /** 分类栏渲染到 Layout 的 #catbar-host（在滚动容器外），首帧挂载后再取 */
+  const [barHost, setBarHost] = useState<HTMLElement | null>(null)
+  useLayoutEffect(() => {
+    setBarHost(document.getElementById('catbar-host'))
+  }, [])
 
   /**
    * 分类条吸顶后的真实高度 → CSS 变量 --cat-bar-h。
-   * 漫威 / DC 的「电影/剧集 + 排序」工具条要贴着它吸顶，差 1px 就会漏出一条卡片的缝，
-   * 所以这里量出来再喂给 CSS，而不是写死一个猜的高度（竖屏 / 横屏 / 挖孔都不一样）。
+   * 磨砂带底部、页面顶部留白、漫威 / DC 的「电影/剧集 + 排序」工具条
+   * 都跟着它走，差 1px 就会漏出一条卡片的缝。
    */
   useEffect(() => {
     const el = barRef.current
@@ -230,8 +236,9 @@ export function Categories(): JSX.Element {
       ro?.disconnect()
       window.removeEventListener('resize', push)
       window.removeEventListener('orientationchange', push)
+      document.documentElement.style.removeProperty('--cat-bar-h')
     }
-  }, [])
+  }, [barHost])
 
   const load = useCallback(async (target: SiteCatKey, next: number, reset: boolean): Promise<void> => {
     // 换分类时新请求直接顶掉旧的；同分类滚动时不允许并发
@@ -437,73 +444,77 @@ export function Categories(): JSX.Element {
     return () => io.disconnect()
   }, [load])
 
-  return (
-    <div className={`page${isIp(cat) ? ' page-ip' : ''}`}>
-      <div className="cat-bar" ref={barRef}>
-        <div className="chip-row" role="tablist" aria-label="片源分类">
-          {visibleChips.map((c) => (
+  const catBar = (
+    <div className="cat-bar" ref={barRef}>
+      <div className="chip-row" role="tablist" aria-label="片源分类">
+        {visibleChips.map((c) => (
+          <button
+            key={c.key}
+            type="button"
+            role="tab"
+            aria-selected={cat === c.key}
+            className={`chip${cat === c.key ? ' active' : ''}`}
+            onClick={() => {
+              if (c.key !== cat) setCat(c.key)
+            }}
+          >
+            {c.label}
+          </button>
+        ))}
+        {cat === 'picks' ? (
+          <span className="chip-extra" role="group" aria-label="精选好片操作">
+            {mix.length ? <span className="cat-count">{mix.length} 部</span> : null}
             <button
-              key={c.key}
               type="button"
-              role="tab"
-              aria-selected={cat === c.key}
-              className={`chip${cat === c.key ? ' active' : ''}`}
-              onClick={() => {
-                if (c.key !== cat) setCat(c.key)
-              }}
+              className="btn btn-sm cat-shuffle"
+              title="换一批：重新抽一屏名作"
+              disabled={mixLoading}
+              onClick={() => setMixSalt((n) => n + 1)}
             >
-              {c.label}
+              {mixLoading ? <span className="spin" /> : <Icon name="refresh" size={12} />}{' '}
+              {mixLoading ? '正在加载…' : '换一批'}
             </button>
-          ))}
-          {cat === 'picks' ? (
-            <span className="chip-extra" role="group" aria-label="精选好片操作">
-              {mix.length ? <span className="cat-count">{mix.length} 部</span> : null}
-              <button
-                type="button"
-                className="btn btn-sm cat-shuffle"
-                title="换一批：重新抽一屏名作"
-                disabled={mixLoading}
-                onClick={() => setMixSalt((n) => n + 1)}
-              >
-                {mixLoading ? <span className="spin" /> : <Icon name="refresh" size={12} />}{' '}
-                {mixLoading ? '正在加载…' : '换一批'}
-              </button>
-            </span>
-          ) : null}
-        </div>
-        <div className={`cat-tools${isIp(cat) || cat === 'picks' || !showSort ? ' is-empty' : ''}`}>
-          {isIp(cat) ? null : (
-            <>
-              {showSort ? (
-                <>
-                  <span className="cat-sort-label">排序</span>
-                  <div className="seg seg-sm" role="group" aria-label="排序方式">
-                    {SORTS.map((s) => (
-                      <button
-                        key={s.key}
-                        type="button"
-                        title={s.tip}
-                        className={sort === s.key ? 'on' : ''}
-                        onClick={() => {
-                          setSort(s.key)
-                          localStorage.setItem(SORT_KEY, s.key)
-                        }}
-                      >
-                        {s.label}
-                      </button>
-                    ))}
-                  </div>
-                </>
-              ) : null}
-              {items.length ? (
-                <span className="cat-count">
-                  {sort === 'rating' ? `${items.length} 部 · 已评分 ${ratedCount}` : `${items.length} 部`}
-                </span>
-              ) : null}
-            </>
-          )}
-        </div>
+          </span>
+        ) : null}
       </div>
+      <div className={`cat-tools${isIp(cat) || cat === 'picks' || !showSort ? ' is-empty' : ''}`}>
+        {isIp(cat) ? null : (
+          <>
+            {showSort ? (
+              <>
+                <span className="cat-sort-label">排序</span>
+                <div className="seg seg-sm" role="group" aria-label="排序方式">
+                  {SORTS.map((s) => (
+                    <button
+                      key={s.key}
+                      type="button"
+                      title={s.tip}
+                      className={sort === s.key ? 'on' : ''}
+                      onClick={() => {
+                        setSort(s.key)
+                        localStorage.setItem(SORT_KEY, s.key)
+                      }}
+                    >
+                      {s.label}
+                    </button>
+                  ))}
+                </div>
+              </>
+            ) : null}
+            {items.length ? (
+              <span className="cat-count">
+                {sort === 'rating' ? `${items.length} 部 · 已评分 ${ratedCount}` : `${items.length} 部`}
+              </span>
+            ) : null}
+          </>
+        )}
+      </div>
+    </div>
+  )
+
+  return (
+    <div className={`page page-cat${isIp(cat) ? ' page-ip is-ip' : ''}`}>
+      {barHost ? createPortal(catBar, barHost) : null}
 
       {ipOn && showIp ? (
         <div className="ip-panes">

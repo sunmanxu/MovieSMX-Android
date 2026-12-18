@@ -38,6 +38,28 @@ function extraApi(): ExtraApi {
   return window.api as unknown as ExtraApi
 }
 
+type GestureHud =
+  | { kind: 'seek'; target: number; delta: number; total: number }
+  | { kind: 'brightness'; value: number }
+  | { kind: 'volume'; value: number }
+
+type SwitchCarry = { position: number; at: number }
+
+/** 换线路 / 换片源后组件可能重建，用模块级变量把播放位置带过去 */
+let pendingSwitchCarry: SwitchCarry | null = null
+
+const BRIGHT_KEY = 'smx.brightness'
+const clampNum = (v: number, lo: number, hi: number): number => Math.min(hi, Math.max(lo, v))
+function readStoredBrightness(): number {
+  try {
+    const n = Number(localStorage.getItem(BRIGHT_KEY))
+    if (Number.isFinite(n) && n >= 0.2 && n <= 1.6) return n
+  } catch {
+    /* ignore */
+  }
+  return 1
+}
+
 /** m3u8 走 hls.js，并带上 Referer（不少 CDN 会校验来源） */
 function hlsLoader(
   referer?: string,
@@ -346,7 +368,7 @@ export function Player(): JSX.Element {
   const outroDoneRef = useRef(false)
   const hintTimerRef = useRef(0)
   const [titleMem, setTitleMem] = useState<TitleMem>({})
-  /** 当前播放倍速（按钮循环档位）与长按滑动时的临时倍速 */
+  /** 当前播放倍速（按钮循环档位） */
   const [rate, setRate] = useState<number>(() => {
     try {
       const n = Number(localStorage.getItem(RATE_KEY))
@@ -358,8 +380,12 @@ export function Player(): JSX.Element {
   })
   const rateRef = useRef(rate)
   rateRef.current = rate
-  const [boostRate, setBoostRate] = useState<number | null>(null)
-  const boostRef = useRef<number | null>(null)
+  /** 手势 HUD：横滑进度 / 左半屏亮度 / 右半屏音量 */
+  const [gestureHud, setGestureHud] = useState<GestureHud | null>(null)
+  const brightnessRef = useRef<number>(readStoredBrightness())
+  /** 刷新片源：让播放器重新解析地址、重新连一次，不动选集和详情 */
+  const [reloadTick, setReloadTick] = useState(0)
+  const [refreshing, setRefreshing] = useState(false)
   /** 画面出第一帧之前一直盖着「正在加载此片源」，别对着黑屏发呆 */
   const [started, setStarted] = useState(false)
   /** 起播等了多久（秒），超过几秒才显示出来让人有底 */
@@ -716,6 +742,39 @@ export function Player(): JSX.Element {
   const autoSwapNavRef = useRef(false)
   /** 换源前记下播到第几秒，新源接着播 */
   const carryRef = useRef(0)
+  /** 手动换线路 / 换片源前调用：把当前播放秒数带给下一个播放页 */
+  const rememberForSwitch = (): void => {
+    const a = artRef.current
+    const t = a?.video?.currentTime ?? 0
+    const pos = Number.isFinite(t) && t > 1 ? Math.floor(t) : Math.floor(carryRef.current || 0)
+    if (pos > 1) {
+      carryRef.current = pos
+      pendingSwitchCarry = { position: pos, at: Date.now() }
+    } else {
+      carryRef.current = 0
+      pendingSwitchCarry = null
+    }
+  }
+  const switchLine = (li: number): void => {
+    if (li === lineIndex) return
+    const target = lines[li]
+    if (!target || !target.episodes?.length) return
+    const ei = Math.min(epIndex, Math.max(0, target.episodes.length - 1))
+    rememberForSwitch()
+    navigate(`/play/${encodeURIComponent(siteId)}/${encodeURIComponent(vodId)}/${li}/${ei}`, {
+      replace: true
+    })
+  }
+  const switchOtherSite = (o: Vod): void => {
+    const nm = detail?.name || nameFromUrl
+    rememberForSwitch()
+    navigate(
+      `/play/${encodeURIComponent(o.siteId)}/${encodeURIComponent(o.vodId)}/0/${epIndex}${
+        nm ? `?n=${encodeURIComponent(nm)}` : ''
+      }`,
+      { replace: true }
+    )
+  }
   const swapMeta = useRef({
     others: [] as Vod[],
     siteId,
@@ -747,7 +806,7 @@ export function Player(): JSX.Element {
     swapLock.current = true
     triedRef.current.add(m.siteId)
     try {
-      carryRef.current = Math.floor(artRef.current?.currentTime ?? 0)
+      rememberForSwitch()
       let list = m.others
       // 详情都没拿到（站整个挂了）时 others 是空的，这里拿历史里的片名现查一遍
       if (!list.length && m.name) {
@@ -938,72 +997,93 @@ export function Player(): JSX.Element {
     }
     const label = ctlEl('mxSpeed')?.querySelector<HTMLElement>('.mx-rate-txt')
     if (label) label.textContent = rateLabel(rate)
-    if (boostRef.current == null) {
-      const v = artRef.current?.video
-      if (v) {
-        try {
-          v.playbackRate = rate
-        } catch {
-          /* 某些内核不支持极低倍速 */
-        }
+    const v = artRef.current?.video
+    if (v) {
+      try {
+        v.playbackRate = rate
+      } catch {
+        /* 某些内核不支持极低倍速 */
       }
     }
   }, [rate, art])
 
-  /* 长按 2x、长按左右滑动调速（右到 5x，左到 0.1x），松手恢复按钮倍速 */
+  /* 播放区手势：
+   * 横滑 → 调整播放进度，屏幕中间实时显示目标时间点，松手才真正跳转
+   * 竖滑 → 屏幕左半边调亮度、右半边调音量
+   */
   useEffect(() => {
     const stage = stageRef.current
     if (!stage) return
-    let timer = 0
     let pid = -1
     let startX = 0
     let startY = 0
-    let active = false
-    let lastRate = 0
+    let mode: 'seek' | 'brightness' | 'volume' | null = null
+    let startTime = 0
+    let startBright = brightnessRef.current
+    let startVol = 0.8
+    let pendingSeek: number | null = null
     let suppressUntil = 0
-    const videoEl = (): HTMLVideoElement | null => artRef.current?.video ?? stage.querySelector('video')
+    let hudTimer = 0
+    let active = false
 
-    const applySpeed = (raw: number): void => {
-      const clamped = Math.max(0.1, Math.min(5, Math.round(raw * 10) / 10))
-      const v = videoEl()
-      if (v) {
-        try {
-          v.playbackRate = clamped
-        } catch {
-          /* ignore */
+    const videoEl = (): HTMLVideoElement | null => stage.querySelector('video')
+    const setBrightness = (v: number): void => {
+      const val = Math.round(clampNum(v, 0.2, 1.6) * 100) / 100
+      brightnessRef.current = val
+      const video = videoEl()
+      if (video) video.style.filter = `brightness(${val})`
+      try {
+        localStorage.setItem(BRIGHT_KEY, String(val))
+      } catch {
+        /* ignore */
+      }
+      setGestureHud({ kind: 'brightness', value: val })
+    }
+    const setVolume = (v: number): void => {
+      const val = Math.round(clampNum(v, 0, 1) * 100) / 100
+      const a = artRef.current
+      if (a) {
+        a.volume = val
+        if (val > 0 && a.muted) a.muted = false
+      } else {
+        const video = videoEl()
+        if (video) {
+          video.volume = val
+          if (val > 0) video.muted = false
         }
       }
-      boostRef.current = clamped
-      if (clamped !== lastRate) {
-        lastRate = clamped
-        setBoostRate(clamped)
+      try {
+        localStorage.setItem('smx.volume', String(val))
+      } catch {
+        /* ignore */
       }
+      const k = titleKeyRef.current
+      if (k) patchTitleMem(k, { volume: val })
+      setGestureHud({ kind: 'volume', value: val })
     }
-
-    const finish = (restore: boolean): void => {
-      if (timer) {
-        window.clearTimeout(timer)
-        timer = 0
-      }
-      if (active && restore) {
-        suppressUntil = Date.now() + 450
-        const v = videoEl()
-        if (v) {
+    const finish = (commit: boolean): void => {
+      if (mode === 'seek' && active && commit && pendingSeek !== null) {
+        const a = artRef.current
+        if (a) {
           try {
-            v.playbackRate = rateRef.current
+            a.currentTime = pendingSeek
           } catch {
             /* ignore */
           }
         }
-        boostRef.current = null
-        setBoostRate(null)
       }
-      clearTimeout(timer)
+      if (active && commit) suppressUntil = Date.now() + 450
+      if (active) {
+        if (hudTimer) window.clearTimeout(hudTimer)
+        hudTimer = window.setTimeout(() => setGestureHud(null), 560)
+      } else {
+        setGestureHud(null)
+      }
       pid = -1
+      mode = null
       active = false
-      lastRate = 0
+      pendingSeek = null
     }
-
     const onDown = (e: PointerEvent): void => {
       if (!e.isPrimary) return
       if (e.pointerType === 'mouse' && e.button !== 0) return
@@ -1014,45 +1094,62 @@ export function Player(): JSX.Element {
         )
       )
         return
-      finish(true)
+      if (hudTimer) {
+        window.clearTimeout(hudTimer)
+        hudTimer = 0
+      }
+      setGestureHud(null)
       pid = e.pointerId
       startX = e.clientX
       startY = e.clientY
-      timer = window.setTimeout(() => {
-        timer = 0
-        if (pid !== e.pointerId) return
-        active = true
-        lastRate = 2
-        boostRef.current = 2
-        setBoostRate(2)
-        const v = videoEl()
-        if (v) {
-          try {
-            v.playbackRate = 2
-          } catch {
-            /* ignore */
-          }
-        }
-      }, 420)
+      mode = null
+      active = false
+      pendingSeek = null
     }
-
     const onMove = (e: PointerEvent): void => {
       if (pid === -1 || e.pointerId !== pid) return
       const dx = e.clientX - startX
       const dy = e.clientY - startY
-      if (!active) {
-        if (Math.hypot(dx, dy) > 12) finish(false)
-        return
+      if (!mode) {
+        if (Math.hypot(dx, dy) < 10) return
+        active = true
+        if (Math.abs(dx) >= Math.abs(dy)) {
+          mode = 'seek'
+          const v = videoEl()
+          const cur = v?.currentTime
+          startTime = Number.isFinite(cur) ? Number(cur) : artRef.current?.currentTime ?? 0
+        } else {
+          startBright = brightnessRef.current
+          startVol = artRef.current?.volume ?? videoEl()?.volume ?? 0.8
+          mode = startX < window.innerWidth / 2 ? 'brightness' : 'volume'
+        }
       }
       if (e.cancelable) e.preventDefault()
       e.stopPropagation()
       e.stopImmediatePropagation()
-      const travel = Math.max(260, window.innerWidth) * 0.45
-      // 中心 2x；右划到 5x，左划到 0.1x
-      const next = dx >= 0 ? 2 + (dx / travel) * 3 : 2 + (dx / travel) * 1.9
-      applySpeed(next)
+      if (mode === 'seek') {
+        const v = videoEl()
+        const d = v?.duration
+        const duration = Number.isFinite(d) && Number(d) > 0 ? Number(d) : 0
+        const w = Math.max(240, stage.clientWidth || window.innerWidth)
+        // 整屏宽度约对应 18% 的屏宽秒数：平板约 180 秒、手机约 65 秒
+        const span = Math.max(45, Math.min(180, w * 0.18))
+        const raw = startTime + (dx / w) * span
+        pendingSeek = duration > 0 ? clampNum(raw, 0, Math.max(0, duration - 0.2)) : Math.max(0, raw)
+        setGestureHud({
+          kind: 'seek',
+          target: pendingSeek,
+          delta: pendingSeek - startTime,
+          total: duration
+        })
+      } else if (mode === 'brightness') {
+        const h = Math.max(240, window.innerHeight)
+        setBrightness(startBright + (-dy / (h * 0.55)) * 1.4)
+      } else if (mode === 'volume') {
+        const h = Math.max(240, window.innerHeight)
+        setVolume(startVol + (-dy / (h * 0.55)))
+      }
     }
-
     const onUp = (e: PointerEvent): void => {
       if (pid === -1 || e.pointerId !== pid) return
       if (active) {
@@ -1062,11 +1159,9 @@ export function Player(): JSX.Element {
         finish(false)
       }
     }
-
     const onCancel = (e: PointerEvent): void => {
-      if (e.pointerId === pid) finish(true)
+      if (e.pointerId === pid) finish(false)
     }
-
     const onClickCapture = (e: MouseEvent): void => {
       if (Date.now() < suppressUntil) {
         e.preventDefault()
@@ -1074,7 +1169,6 @@ export function Player(): JSX.Element {
         suppressUntil = 0
       }
     }
-
     const onCtx = (e: Event): void => {
       if (active) e.preventDefault()
     }
@@ -1086,12 +1180,7 @@ export function Player(): JSX.Element {
     stage.addEventListener('click', onClickCapture, true)
     stage.addEventListener('contextmenu', onCtx)
     return () => {
-      if (active) {
-        const v = videoEl()
-        if (v) v.playbackRate = rateRef.current
-      }
-      clearTimeout(timer)
-      boostRef.current = null
+      if (hudTimer) window.clearTimeout(hudTimer)
       stage.removeEventListener('pointerdown', onDown)
       window.removeEventListener('pointermove', onMove, true)
       window.removeEventListener('pointerup', onUp, true)
@@ -1153,6 +1242,9 @@ export function Player(): JSX.Element {
 
   const goTo = useCallback(
     (li: number, ei: number): void => {
+      // 选集/上下集属于换集，不能把这一集的播放进度带到下一集
+      carryRef.current = 0
+      pendingSwitchCarry = null
       // 选集/上下集都在播放页内替换当前历史记录，不要压栈：
       // 否则返回时会沿着看过的集数一路倒退，而不是回到详情页/首页
       navigate(`/play/${encodeURIComponent(siteId)}/${encodeURIComponent(vodId)}/${li}/${ei}`, {
@@ -1264,22 +1356,15 @@ export function Player(): JSX.Element {
         key: `l${i}`,
         name: lineLabel(l.name, i),
         sub: `同一站点 · 第 ${ei + 1} 集`,
-        go: () => goTo(i, ei)
+        go: () => switchLine(i)
       })
     })
-    const nm = detail?.name || nameFromUrl
     others.forEach((o) => {
       arr.push({
         key: `s${o.siteId}`,
         name: o.siteName || o.siteId,
         sub: o.remarks || '换这个站点',
-        go: () =>
-          navigate(
-            `/play/${encodeURIComponent(o.siteId)}/${encodeURIComponent(o.vodId)}/0/${epIndex}${
-              nm ? `?n=${encodeURIComponent(nm)}` : ''
-            }`,
-            { replace: true }
-          )
+        go: () => switchOtherSite(o)
       })
     })
     return arr.slice(0, 5)
@@ -1310,18 +1395,30 @@ export function Player(): JSX.Element {
   /* 接着上次的进度播：历史是异步来的，等它到了再 seek */
   const seekedRef = useRef(false)
   useEffect(() => {
+    // 手动换线路 / 换片源带来的进度：只在紧接着的新播放页消费一次
+    if (pendingSwitchCarry) {
+      const fresh = Date.now() - pendingSwitchCarry.at < 30_000
+      if (fresh && pendingSwitchCarry.position > 1) carryRef.current = pendingSwitchCarry.position
+      pendingSwitchCarry = null
+    } else {
+      carryRef.current = 0
+    }
     seekedRef.current = false
   }, [siteId, vodId, lineIndex, epIndex])
 
   useEffect(() => {
     if (!art || seekedRef.current) return
-    // 有历史就用历史进度；刚换过源没有历史，就接着上一个源播到的位置
-    const pos = saved?.position || carryRef.current
+    // 刚换过源就优先接着上一个源播到的位置；正常进入则用本线路的历史进度
+    const pos = carryRef.current || saved?.position || 0
     if (!pos || pos <= 5) return
     const trySeek = (): boolean => {
       const d = art.video.duration
       if (!Number.isFinite(d) || d <= 0) return false
-      if (pos >= d - 15) return true // 已经看到尾巴了，从头放
+      if (pos >= d - 15) {
+        seekedRef.current = true
+        carryRef.current = 0
+        return true // 已经看到尾巴了，从头放
+      }
       art.currentTime = pos
       seekedRef.current = true
       carryRef.current = 0
@@ -1340,6 +1437,41 @@ export function Player(): JSX.Element {
       window.clearTimeout(timer)
     }
   }, [art, saved])
+
+  /* 亮度按本机记忆应用；新片源挂上后重新贴一次滤色 */
+  useEffect(() => {
+    if (!art) return
+    try {
+      art.video.style.filter = `brightness(${brightnessRef.current})`
+    } catch {
+      /* ignore */
+    }
+  }, [art])
+
+  /* 出错时把刷新按钮的转动状态收回来 */
+  useEffect(() => {
+    if (error) setRefreshing(false)
+  }, [error])
+
+  /** 卡顿或黑屏时点顶端刷新：保留当前秒数，重新解析并重连当前片源 */
+  const refreshSource = (): void => {
+    if (!episode || refreshing) return
+    const a = artRef.current
+    const t = a?.video?.currentTime ?? 0
+    if (Number.isFinite(t) && t > 1) carryRef.current = Math.floor(t)
+    pendingSwitchCarry = null
+    seekedRef.current = false
+    triedRef.current.clear()
+    swapLock.current = false
+    setError('')
+    setSwapNote('')
+    setRefreshing(true)
+    setStarted(false)
+    setHint('正在刷新片源，重新连接…')
+    window.setTimeout(() => setHint(''), 2600)
+    window.setTimeout(() => setRefreshing(false), 20000)
+    setReloadTick((n) => n + 1)
+  }
 
   /* 每部剧的播放偏好：音量按剧记忆；片头/片尾点由下面的自动跳过逻辑使用 */
   useEffect(() => {
@@ -1705,11 +1837,22 @@ export function Player(): JSX.Element {
        * 它就一直认为还在加载，画面明明已经在放了，中间还挂个圈。
        * 播起来就在根元素上打个标记，CSS 里把那个圈压掉；暂停再放开。
        */
+      const playerEl = (): Element | null => stage.querySelector('.art-video-player')
       const markPlaying = (): void => {
-        stage.querySelector('.art-video-player')?.classList.add('mx-playing')
+        playerEl()?.classList.add('mx-playing')
       }
       const unmarkPlaying = (): void => {
-        stage.querySelector('.art-video-player')?.classList.remove('mx-playing')
+        playerEl()?.classList.remove('mx-playing')
+      }
+      /*
+       * 网速波动进入缓冲时，视频本身并没有被用户暂停；左下角按钮继续保持
+       * 「正在播放」的样子（暂停条），不要切成播放三角，免得用户以为误触了暂停。
+       */
+      const markBuffering = (): void => {
+        if (art?.video && !art.video.paused) playerEl()?.classList.add('mx-buffering')
+      }
+      const clearBuffering = (): void => {
+        playerEl()?.classList.remove('mx-buffering')
       }
       // 慢源晚一步出画面时，把之前挂出的「加载不出画面」错误条收掉，别盖着正在播的视频
       const clearPlaybackError = (): void => setError((prev) => (prev ? '' : prev))
@@ -1717,10 +1860,14 @@ export function Player(): JSX.Element {
       art.on('video:playing', () => {
         watchdogGrace = false
         stopWatchdog()
+        clearBuffering()
         markPlaying()
         setStarted(true)
+        setRefreshing(false)
         clearPlaybackError()
       })
+      art.on('video:waiting', markBuffering)
+      art.on('video:stalled', markBuffering)
       art.on('video:timeupdate', () => {
         stopWatchdog()
         markPlaying()
@@ -1735,7 +1882,10 @@ export function Player(): JSX.Element {
           clearPlaybackError()
         }
       })
-      art.on('video:pause', unmarkPlaying)
+      art.on('video:pause', () => {
+        clearBuffering()
+        unmarkPlaying()
+      })
       armWatchdog()
     }
 
@@ -1792,14 +1942,20 @@ export function Player(): JSX.Element {
       }
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [episode?.url])
+  }, [episode?.url, reloadTick])
 
   /*
    * 还在等详情（从继续观看点进来就是这条路）也照样是播放页的样子，
    * 只在中间摆一张小卡片；不再整页丢一句「正在准备播放…」。
    */
   const preparing = !started && !error && (!payload || Boolean(episode))
-  const loadTitle = swapNote || (payload ? '正在加载此片源…' : '正在准备播放…')
+  const loadTitle =
+    swapNote ||
+    (refreshing
+      ? '正在刷新片源，重新连接…'
+      : payload
+        ? '正在加载此片源…'
+        : '正在准备播放…')
   const loadSub = [
     detail?.siteName,
     episode?.name,
@@ -1931,6 +2087,16 @@ export function Player(): JSX.Element {
           <span className="pt-name">{detail?.name ?? nameFromUrl ?? (error ? '加载失败' : '加载中')}</span>
           <span className="pt-sub">{episode?.name ?? ''}</span>
         </div>
+        <button
+          type="button"
+          className={`player-mini-btn player-refresh-btn${refreshing ? ' refreshing' : ''}`}
+          title="刷新片源（卡顿时重新连接）"
+          aria-label="刷新片源"
+          disabled={refreshing}
+          onClick={refreshSource}
+        >
+          <Icon name="refresh" size={17} />
+        </button>
         <button
           type="button"
           className={`player-mini-btn${miniOn ? ' on' : ''}`}
@@ -2343,10 +2509,49 @@ export function Player(): JSX.Element {
         </div>
       ) : null}
 
-      {boostRate !== null ? (
-        <div className="player-speed-hud" aria-live="polite">
-          <b>{boostRate.toFixed(1)}x</b>
-          <span>松手恢复 {rateLabel(rate)} · 左右滑动调速</span>
+      {gestureHud ? (
+        <div className={`player-gesture-hud pgh-${gestureHud.kind}`} aria-live="polite">
+          {gestureHud.kind === 'seek' ? (
+            <>
+              <div className="pgh-row">
+                <span className="pgh-label">{gestureHud.delta >= 0 ? '快进' : '快退'}</span>
+                <b className="pgh-main">{fmtTime(gestureHud.target)}</b>
+              </div>
+              <div className="pgh-sub">
+                {fmtTime(Math.abs(gestureHud.delta))}
+                {gestureHud.total > 0 ? ` / ${fmtTime(gestureHud.total)}` : ''}
+              </div>
+              <div className="pgh-bar">
+                <i
+                  style={{
+                    width: `${
+                      gestureHud.total > 0
+                        ? clampNum((gestureHud.target / gestureHud.total) * 100, 0, 100)
+                        : 0
+                    }%`
+                  }}
+                />
+              </div>
+            </>
+          ) : (
+            <>
+              <div className="pgh-row">
+                <span className="pgh-label">{gestureHud.kind === 'brightness' ? '亮度' : '音量'}</span>
+                <b className="pgh-main">{Math.round(gestureHud.value * 100)}%</b>
+              </div>
+              <div className="pgh-bar">
+                <i
+                  style={{
+                    width: `${
+                      gestureHud.kind === 'brightness'
+                        ? clampNum(((gestureHud.value - 0.2) / 1.4) * 100, 0, 100)
+                        : clampNum(gestureHud.value * 100, 0, 100)
+                    }%`
+                  }}
+                />
+              </div>
+            </>
+          )}
         </div>
       ) : null}
       {hint ? <div className="player-hint">{hint}</div> : null}
@@ -2414,7 +2619,7 @@ export function Player(): JSX.Element {
                   type="button"
                   key={`${l.name}-${i}`}
                   className={`chip${i === lineIndex ? ' active' : ''}`}
-                  onClick={() => goTo(i, 0)}
+                  onClick={() => switchLine(i)}
                 >
                   {lineLabel(l.name, i)}
                 </button>
@@ -2450,11 +2655,7 @@ export function Player(): JSX.Element {
                   type="button"
                   className="source-item"
                   key={`${o.siteId}-${o.vodId}`}
-                  onClick={() =>
-                    navigate(
-                      `/play/${encodeURIComponent(o.siteId)}/${encodeURIComponent(o.vodId)}/0/${epIndex}`
-                    )
-                  }
+                  onClick={() => switchOtherSite(o)}
                 >
                   <div>
                     <div className="source-name">{o.siteName}</div>
@@ -2465,7 +2666,7 @@ export function Player(): JSX.Element {
               ))}
             </div>
             <p className="muted fs-12" style={{ marginTop: 14 }}>
-              换源会尽量停在同一集；每个站点的进度分开记，换过去播过的集数接着播。
+              换源会停在同一集、同一播放进度；每个站点的进度分开记。
             </p>
           </div>
         )}

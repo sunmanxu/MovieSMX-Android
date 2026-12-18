@@ -15,6 +15,9 @@ const REPO = 'sunmanxu/MovieSMX-Android'
 const API = `https://api.github.com/repos/${REPO}`
 export const RELEASES_URL = `https://github.com/${REPO}/releases/latest`
 
+/** 差分包最多占完整包的 55%，再大就直接下完整包，别为了差几分钱多一套合成风险 */
+export const PATCH_MAX_RATIO = 0.55
+
 /** 版本号转数字数组：v1.2.3 → [1,2,3] */
 function parseVer(v: string): number[] {
   return String(v)
@@ -99,7 +102,17 @@ export async function checkUpdate(current: string): Promise<UpdateInfo> {
   const r = rel.data as GhRelease | null
   if (r && r.tag_name) {
     const latest = String(r.tag_name).replace(/^v/i, '')
-    const asset = (r.assets ?? []).find((a) => /\.apk$/i.test(String(a.name ?? '')))
+    const assets = r.assets ?? []
+    const asset = assets.find((a) => /\.apk$/i.test(String(a.name ?? '')))
+    const patchName = `MovieSMX-Android-v${cur}-to-v${latest}.patch`.toLowerCase()
+    const patch = assets.find((a) => String(a.name ?? '').toLowerCase() === patchName)
+    const fullSize = Number(asset?.size ?? 0) || 0
+    const patchSize = Number(patch?.size ?? 0) || 0
+    const usePatch =
+      !!patch?.browser_download_url &&
+      patchSize > 0 &&
+      fullSize > 0 &&
+      patchSize < fullSize * PATCH_MAX_RATIO
     return {
       ok: true,
       current: cur,
@@ -109,7 +122,10 @@ export async function checkUpdate(current: string): Promise<UpdateInfo> {
       publishedAt: r.published_at ?? '',
       assetName: asset?.name,
       assetUrl: asset?.browser_download_url,
-      size: asset?.size
+      size: asset?.size,
+      patchName: usePatch ? patch?.name : undefined,
+      patchUrl: usePatch ? patch?.browser_download_url : undefined,
+      patchSize: usePatch ? patchSize : undefined
     }
   }
 

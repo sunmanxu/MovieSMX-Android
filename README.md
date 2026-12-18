@@ -112,9 +112,13 @@ Release 里的 APK 资产（`browser_download_url` + `size`）一并取回来，
 
 1. 改 `src/native/version.ts` 的 `APP_VERSION`、`package.json`、`android/app/build.gradle`（`versionName` 和 `versionCode`，后者每次 +1）
 2. `npx vite build && npx cap sync android`，再 `cd android && gradlew.bat assembleRelease`
-3. `git tag vX.Y.Z` 并推送
-4. GitHub 建 Release，正文写本版改动，附件传 APK（`MovieSMX-Android-vX.Y.Z.apk`）
-5. 装老版本的手机下次打开就会显示橙色「有更新版本」
+3. 生成增量补丁（可选，推荐）：
+   `python scripts/make-delta.py dist\MovieSMX-Android-v旧版本.apk dist\MovieSMX-Android-v新版本.apk dist\MovieSMX-Android-v旧版本-to-v新版本.patch`
+   （需要 `python -m pip install bsdiff4`）
+4. `git tag vX.Y.Z` 并推送
+5. GitHub 建 Release，正文写本版改动，附件传 APK（`MovieSMX-Android-vX.Y.Z.apk`）；
+   同版本如有上一版补丁，一起传 `MovieSMX-Android-v旧-to-v新.patch`
+6. 装老版本的手机下次打开就会显示橙色「有更新版本」
 
 ### 发布签名
 
@@ -158,6 +162,18 @@ keyPassword=***
 - 每条线路失败自动重试一次（镜像偶发断流），再不行才换线
 - 下完比对 Release 里的 `size`，不一致就删掉换线重下，避免装个半截包
 - 点「换线路」= 从下一条开始重来，仍然续传
+
+**1.5 增量更新（APK 差分升级）**
+
+- Release 里存在 `MovieSMX-Android-v当前版本-to-v最新版本.patch`，且补丁小于完整包 55% 时，
+  更新弹窗显示「增量更新 X MB（完整包 Y MB）」，点「立即更新（增量）」只下补丁
+- 补丁由 `scripts/make-delta.py` 生成（`bsdiff4` 做差分，转成 Android 标准库可直接解的 zlib 流，
+  格式 `SMXDIF01`）；合成后必须通过包名、签名、更高 versionCode 和完整包大小校验
+- 原生 `UpdateService` 在当前进程用 `applicationInfo.sourceDir`（已安装 APK）合成新包，
+  输出仍落到 `cache/updates/MovieSMX-Android-vX.Y.Z.apk`，后续装包流程不变
+- 差分包下载失败、合成失败、校验失败，或当前版本没有对应补丁时，自动回退到五线路完整包下载，
+  界面提示「已自动改用完整包」
+- 上次版本已安装后，`restoreDownloaded()` 会清掉旧的「已下载」记录，不再每次启动弹安装条
 
 **2. 进度条（`components/UpdateBar.tsx`）**
 
