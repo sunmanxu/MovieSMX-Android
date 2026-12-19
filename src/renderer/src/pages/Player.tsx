@@ -7,6 +7,7 @@ import type { DanmakuHit, DanmakuResult, PlayPayload, Vod } from '@shared/types'
 import { Icon } from '@/components/Icon'
 import { Danmaku } from '@/components/Danmaku'
 import { fmtTime, lineLabel } from '@/lib/format'
+import { inSystemGestureZone } from '@/lib/gestures'
 import { dmAreaPct, dmTopPct } from '@/lib/danmaku'
 import { makeNativeLoader } from '@/lib/hlsLoader'
 import { applySkipPoint, fwdGlyphHtml, getTitleMem, patchTitleMem, seriesKey, skipBySeconds } from '@/lib/playerMem'
@@ -173,6 +174,8 @@ function ctlHtml(icon: keyof typeof ICON_PATH, label: string): string {
 /** 倍速档位与临时长按手势 */
 const PLAY_RATES = [0.1, 0.5, 1, 3, 5] as const
 const RATE_KEY = 'smx.playbackRate'
+/** 长按调速档位：1x 以上整数档，1x 以下 0.7/0.5/0.3/0.1 */
+const HOLD_SPEED_LEVELS = [0.1, 0.3, 0.5, 0.7, 1, 2, 3, 4, 5] as const
 const BG_KEY = 'smx.backgroundPlay'
 function rateLabel(r: number): string {
   return `${r}x`
@@ -1011,8 +1014,8 @@ export function Player(): JSX.Element {
   /* 播放区手势：
    * 横滑 → 调整播放进度，屏幕中间实时显示目标时间点，松手才真正跳转
    * 竖滑 → 屏幕左半边调设备亮度、右半边调音量
-   * 长按 0.45s → 临时 2 倍速；按住期间左右滑动连续调速，松手恢复原倍速
-   * 屏幕底部 / 四周留系统手势盲区，上滑返回桌面不误触亮度或音量
+   * 长按 0.45s → 临时 2 倍速；按住期间左右滑动按档位调速，松手恢复原倍速
+   * 系统手势区（底部回桌面 / 左右边缘返回 / 顶部状态栏）统一不接管
    */
   useEffect(() => {
     const stage = stageRef.current
@@ -1144,15 +1147,8 @@ export function Player(): JSX.Element {
         )
       )
         return
-      // 触屏盲区：底部系统手势条 / 顶部状态栏 / 左右边缘返回区不接管，避免上滑回桌面被当成亮度音量手势
-      if (
-        e.pointerType !== 'mouse' &&
-        (e.clientY >= window.innerHeight - 64 ||
-          e.clientY <= 12 ||
-          e.clientX <= 14 ||
-          e.clientX >= window.innerWidth - 14)
-      )
-        return
+      // 系统手势热区（底部回桌面、左右边缘返回、顶部状态栏下拉）不接管
+      if (e.pointerType !== 'mouse' && inSystemGestureZone(e.clientX, e.clientY)) return
       if (hudTimer) {
         window.clearTimeout(hudTimer)
         hudTimer = 0
@@ -1184,8 +1180,10 @@ export function Player(): JSX.Element {
         e.stopPropagation()
         e.stopImmediatePropagation()
         const w = Math.max(240, window.innerWidth)
-        const raw = 2 + (dx / (w * 0.5)) * 3
-        const val = Math.round(clampNum(raw, 0.25, 5) * 20) / 20
+        const baseIdx = HOLD_SPEED_LEVELS.indexOf(2)
+        const steps = Math.trunc(dx / Math.max(24, w * 0.1))
+        const idx = Math.min(HOLD_SPEED_LEVELS.length - 1, Math.max(0, baseIdx + steps))
+        const val = HOLD_SPEED_LEVELS[idx]
         applyRate(val)
         setGestureHud({ kind: 'speed', value: val })
         return

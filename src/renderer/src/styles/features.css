@@ -4425,6 +4425,35 @@ html[data-layout='tablet'] .today-hero-dot.on {
   margin: 0 0 14px;
 }
 
+.home-showcase-stale {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  margin: 0 0 8px;
+  padding: 8px 10px 8px 12px;
+  border: 1px solid rgba(255, 255, 255, 0.09);
+  border-radius: 12px;
+  background: rgba(20, 23, 30, 0.88);
+  color: rgba(255, 255, 255, 0.68);
+  font-size: 11.5px;
+  line-height: 1.35;
+}
+
+.home-showcase-stale button {
+  flex: 0 0 auto;
+  height: 26px;
+  padding: 0 10px;
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.07);
+  color: rgba(255, 255, 255, 0.88);
+  font-size: 11px;
+  font-weight: 600;
+  cursor: pointer;
+  -webkit-tap-highlight-color: transparent;
+}
+
 .home-showcase-grid {
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(280px, 1fr));
@@ -5849,4 +5878,36 @@ html[data-layout='tablet'] .disc-card-blur {
     box-sizing: border-box;
     padding-top: var(--inset-top, 0px);
   }
+}
+/* ===== Home refresh v11: 分类栏按屏幕自适应 =====
+ * 手机竖屏宽不够：「精选好片 + 分类▾ + 换一部」
+ * 平板（横竖屏）或手机横屏：自动展开为完整分类按钮行（精选好片 + 电影/剧集/… + 换一部）
+ */
+.cat-full-chips {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex: none;
+}
+
+html[data-layout='tablet'] .cat-drop,
+html[data-layout='phone'] .cat-drop {
+  display: none;
+}
+
+@media (orientation: portrait) {
+  html[data-layout='phone'] .cat-drop {
+    display: inline-flex;
+  }
+
+  html[data-layout='phone'] .cat-full-chips {
+    display: none;
+  }
+}
+/* ===== v12: 路由懒加载占位 ===== */
+.route-loading {
+  display: grid;
+  place-items: center;
+  min-height: 46vh;
+  color: var(--text-3, rgba(255, 255, 255, 0.5));
 }

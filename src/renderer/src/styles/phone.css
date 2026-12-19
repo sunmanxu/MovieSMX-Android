@@ -40,6 +40,8 @@ textarea {
   --inset-bottom: 0px;
   --inset-left: 0px;
   --inset-right: 0px;
+  /* 导航栏 / 手势条本身的高度（沉浸态布局 inset 归零后仍用来给播放控制条让位） */
+  --nav-inset-bottom: 0px;
   /* 挖孔（displayCutout）单独一份：横屏时它在屏幕左右某一侧，沉浸全屏也不归零 */
   --cut-top: 0px;
   --cut-bottom: 0px;
@@ -1006,10 +1008,11 @@ textarea {
   font-size: 11px;
 }
 
-/* 底部控制条：左右各留 10px（平板是 30px），按钮间距压到最小但不粘连 */
+/* 底部控制条：左右各留 10px（平板是 30px），按钮间距压到最小但不粘连；
+ * 沉浸态 --inset-bottom 为 0，此时用 --nav-inset-bottom 避开透明手势条 */
 .art-video-player .art-bottom {
   position: relative;
-  padding: 0 10px calc(4px + var(--inset-bottom)) !important;
+  padding: 0 10px calc(4px + max(var(--inset-bottom), var(--nav-inset-bottom, 0px))) !important;
 }
 
 .art-video-player .art-controls {

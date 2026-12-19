@@ -1,4 +1,5 @@
 import { useEffect, useRef } from 'react'
+import { inSystemGestureZone } from '@/lib/gestures'
 
 interface Opts {
   /** x：左滑关闭（抽屉）；y：下滑关闭（底部浮层） */
@@ -79,6 +80,7 @@ export function useSwipeDismiss(
       const t = e.touches[0]
       const target = e.target as HTMLElement | null
       if (target?.closest(ignore)) return
+      if (inSystemGestureZone(t.clientX, t.clientY)) return
       sx = t.clientX
       sy = t.clientY
       lastX = sx

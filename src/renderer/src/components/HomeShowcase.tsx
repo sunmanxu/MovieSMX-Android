@@ -6,6 +6,7 @@ import { Icon } from '@/components/Icon'
 import type { IconName } from '@/components/Icon'
 import { Poster } from '@/components/Poster'
 import { imgCss } from '@/lib/img'
+import { useLayout } from '@/lib/layout'
 import { metaKeyOf } from '@/lib/rating'
 import { primeRatings, useStore } from '@/store'
 
@@ -20,13 +21,23 @@ interface ShowcaseCache {
   feeds: Partial<Record<CatKey, Vod[]>>
 }
 
+function cleanFeeds(raw: unknown): Partial<Record<CatKey, Vod[]>> {
+  const out: Partial<Record<CatKey, Vod[]>> = {}
+  if (!raw || typeof raw !== 'object') return out
+  for (const key of FEED_KEYS) {
+    const list = (raw as Record<string, unknown>)[key]
+    if (Array.isArray(list) && list.length > 0) out[key] = list as Vod[]
+  }
+  return out
+}
+
 function readCache(): ShowcaseCache | null {
   try {
     const raw = localStorage.getItem(CACHE_KEY)
     if (!raw) return null
     const data = JSON.parse(raw) as ShowcaseCache
     if (!data || typeof data.at !== 'number' || !data.feeds) return null
-    return data
+    return { at: data.at, feeds: cleanFeeds(data.feeds) }
   } catch {
     return null
   }
@@ -127,11 +138,19 @@ interface CardView {
 export function HomeShowcase(): JSX.Element | null {
   const navigate = useNavigate()
   const ratings = useStore((s) => s.ratings)
-  const [feeds, setFeeds] = useState<Partial<Record<CatKey, Vod[]>>>(() => readCache()?.feeds ?? {})
-  const [loading, setLoading] = useState<boolean>(() => !cacheFresh(readCache()))
+  const layout = useLayout()
+  /** 平板和横屏控制每卡海报数量，避免挤在一起或最后一张被裁掉 */
+  const miniCount = layout.effective === 'tablet' || layout.width > layout.height ? 6 : 8
+  const initialCache = useMemo(() => readCache(), [])
+  const [feeds, setFeeds] = useState<Partial<Record<CatKey, Vod[]>>>(() => initialCache?.feeds ?? {})
+  const feedsRef = useRef(feeds)
+  feedsRef.current = feeds
+  const [loading, setLoading] = useState<boolean>(() => !cacheFresh(initialCache))
+  const [stale, setStale] = useState(false)
+  const [refreshTick, setRefreshTick] = useState(0)
   const [openId, setOpenId] = useState<string>('')
   const [backdrops, setBackdrops] = useState<Record<string, string>>({})
-  const loadedAt = useRef<number>(readCache()?.at ?? 0)
+  const loadedAt = useRef<number>(initialCache?.at ?? 0)
   const backdropTried = useRef<Set<string>>(new Set())
   const mounted = useRef(true)
 
@@ -143,31 +162,43 @@ export function HomeShowcase(): JSX.Element | null {
   }, [])
 
   useEffect(() => {
-    if (cacheFresh(readCache())) return
+    const cached = readCache()
+    if (refreshTick === 0 && cacheFresh(cached)) {
+      setLoading(false)
+      setStale(false)
+      return
+    }
     let alive = true
     let pending = FEED_KEYS.length
+    let failed = false
     setLoading(true)
-    const finish = (): void => {
+    setStale(false)
+    const finish = (ok: boolean): void => {
       if (!alive) return
+      if (!ok) failed = true
       pending -= 1
-      if (pending === 0) {
-        setLoading(false)
-        loadedAt.current = Date.now()
-      }
+      if (pending > 0) return
+      const latest = feedsRef.current
+      const hasAny = FEED_KEYS.some((k) => (latest[k]?.length ?? 0) > 0)
+      loadedAt.current = failed ? cached?.at ?? loadedAt.current : Date.now()
+      setLoading(false)
+      setStale(failed && hasAny)
     }
     const load = (key: CatKey, attempt: number): void => {
       void window.api.categoryFeed(key, 0)
         .then((feed) => {
           if (!alive) return
-          const items = feed?.items ?? []
+          const items = uniqueVods(feed?.items ?? [])
           if (items.length) {
-            setFeeds((prev) => ({ ...prev, [key]: items }))
-            finish()
+            const next = { ...feedsRef.current, [key]: items }
+            feedsRef.current = next
+            setFeeds(next)
+            finish(true)
           } else if (attempt < 2) {
             window.setTimeout(() => load(key, attempt + 1), 700 * (attempt + 1))
           } else {
-            setFeeds((prev) => ({ ...prev, [key]: [] }))
-            finish()
+            // 空结果绝不写进 feeds / 缓存：保留旧数据，等下一轮或用户点重试
+            finish(false)
           }
         })
         .catch(() => {
@@ -175,7 +206,7 @@ export function HomeShowcase(): JSX.Element | null {
           if (attempt < 2) {
             window.setTimeout(() => load(key, attempt + 1), 700 * (attempt + 1))
           } else {
-            finish()
+            finish(false)
           }
         })
     }
@@ -183,15 +214,26 @@ export function HomeShowcase(): JSX.Element | null {
     return () => {
       alive = false
     }
-  }, [])
+  }, [refreshTick])
 
+  /* 只把非空片单合并进缓存；整批成功才刷新时间戳，失败时保留旧 at，下次启动仍会重试 */
   useEffect(() => {
-    if (!feeds.movie && !feeds.tv && !feeds.show && !feeds.doc) return
     if (loading) return
-    const total = FEED_KEYS.reduce((n, k) => n + (feeds[k]?.length ?? 0), 0)
-    if (total === 0) return
+    const prev = readCache()
+    const merged: Partial<Record<CatKey, Vod[]>> = { ...(prev?.feeds ?? {}) }
+    let changed = false
+    for (const key of FEED_KEYS) {
+      const list = feeds[key]
+      if (list && list.length) {
+        merged[key] = list
+        changed = true
+      }
+    }
+    if (!changed) return
+    const allReady = FEED_KEYS.every((k) => (merged[k]?.length ?? 0) > 0)
+    const at = allReady && loadedAt.current ? loadedAt.current : prev?.at ?? loadedAt.current ?? Date.now()
     try {
-      const payload: ShowcaseCache = { at: loadedAt.current || Date.now(), feeds }
+      const payload: ShowcaseCache = { at, feeds: merged }
       localStorage.setItem(CACHE_KEY, JSON.stringify(payload))
     } catch {
       /* 缓存写失败不影响展示 */
@@ -221,7 +263,7 @@ export function HomeShowcase(): JSX.Element | null {
         all = rated.length ? rated : latestByFeed[def.feed] ?? []
       }
       const preview = pickDeterministic(all, 3, day * 31 + idx * 97 + 7)
-      const mini = pickDeterministic(all, 8, day * 53 + idx * 71 + 11)
+      const mini = pickDeterministic(all, miniCount, day * 53 + idx * 71 + 11)
       const scores: Record<string, number> = {}
       for (const v of preview) {
         const score = ratings[metaKeyOf(v.name, v.year)]?.douban ?? 0
@@ -229,7 +271,7 @@ export function HomeShowcase(): JSX.Element | null {
       }
       return { def, all, preview, mini, previewScores: scores }
     })
-  }, [feeds, ratings, day])
+  }, [feeds, ratings, day, miniCount])
 
   /* 手机端大卡用 Hero 式横图背景：每张卡取预览首部去抓一张横图 */
   useEffect(() => {
@@ -309,7 +351,20 @@ export function HomeShowcase(): JSX.Element | null {
     }
   }, [openId])
 
-  if (!feeds.movie && !feeds.tv && !feeds.show && !feeds.doc) return null
+  const hasAnyFeed = FEED_KEYS.some((k) => (feeds[k]?.length ?? 0) > 0)
+  if (!hasAnyFeed && loading) return null
+  if (!hasAnyFeed) {
+    return (
+      <section className="home-showcase" aria-label="热门榜单">
+        <div className="home-showcase-stale" role="status">
+          <span>榜单片单暂时没有拉到，检查网络后重试</span>
+          <button type="button" onClick={() => setRefreshTick((n) => n + 1)}>
+            重试
+          </button>
+        </div>
+      </section>
+    )
+  }
 
   const openDetail = (v: Vod): void => {
     navigate(`/detail/${encodeURIComponent(v.siteId)}/${encodeURIComponent(v.vodId)}`, { state: v })
@@ -317,7 +372,15 @@ export function HomeShowcase(): JSX.Element | null {
 
   return (
     <>
-      <section className="home-showcase" aria-label="热门榜单">
+      <section className="home-showcase" aria-label="热门榜单" aria-busy={loading}>
+        {stale ? (
+          <div className="home-showcase-stale" role="status">
+            <span>榜单刷新失败，暂时显示上次内容</span>
+            <button type="button" onClick={() => setRefreshTick((n) => n + 1)}>
+              重试
+            </button>
+          </div>
+        ) : null}
         <div className="home-showcase-grid">
           {views.map(({ def, all, preview, mini, previewScores }) => {
             const bgUrl = backdrops[def.id] || preview[0]?.pic || ''

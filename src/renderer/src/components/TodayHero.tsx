@@ -5,6 +5,7 @@ import { Icon } from '@/components/Icon'
 import { Poster } from '@/components/Poster'
 import { imgCss } from '@/lib/img'
 import { fmtTime, tidyText, watchPercent } from '@/lib/format'
+import { inSystemGestureZone } from '@/lib/gestures'
 import { metaKeyOf } from '@/lib/rating'
 import { useStore } from '@/store'
 
@@ -225,6 +226,7 @@ export function TodayHero({ list, cat = 'picks', eyebrow }: TodayHeroProps): JSX
   const onHeroPointerDown = (e: React.PointerEvent<HTMLElement>): void => {
     if (e.pointerType === 'mouse' && e.button !== 0) return
     if (e.pointerType !== 'mouse' && !e.isPrimary) return
+    if (e.pointerType !== 'mouse' && inSystemGestureZone(e.clientX, e.clientY)) return
     if (picks.length < 2) return
     swipeRef.current = { id: e.pointerId, x: e.clientX, y: e.clientY, axis: '' }
   }

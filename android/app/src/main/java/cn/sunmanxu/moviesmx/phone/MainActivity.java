@@ -37,6 +37,8 @@ public class MainActivity extends BridgeActivity {
     private int lastR = 0;
     private int lastB = 0;
     private int lastL = 0;
+    // 导航栏 / 手势条的独立高度：沉浸时布局 inset 归零让画面铺满，但播放控制条仍要避开手势条
+    private int navB = 0;
     // 挖孔（displayCutout）单独留一份：横屏时它在左右某一侧，沉浸态也不归零，
     // 否则播放页全屏后控制条两端会被摄像头压住
     private int cutT = 0;
@@ -160,9 +162,9 @@ public class MainActivity extends BridgeActivity {
         decor.postDelayed(this::openPendingFollow, 2400);
         decor.postDelayed(this::openPendingFollow, 5000);
 
-        // 返回键：Capacitor 8 / AppCompat 把返回键接管在 androidx 的 OnBackPressedDispatcher 上，
-        // Activity.onBackPressed() 和 OnBackInvokedDispatcher 都轮不到我们，必须往这个 dispatcher 里加回调。
-        // 最后注册的优先，所以这里注册的一定先拿到返回键。
+        // 返回键 / 系统侧滑返回：统一走 AndroidX 的 OnBackPressedDispatcher。
+        // AndroidX Activity 会自动把它桥接到 Android 13+ 的 OnBackInvokedDispatcher，
+        // 这里再单独注册一次平台回调会导致一次返回触发两遍（浮层刚关又退一层页面）。
         try {
             getOnBackPressedDispatcher().addCallback(this,
                     new androidx.activity.OnBackPressedCallback(true) {
@@ -175,16 +177,8 @@ public class MainActivity extends BridgeActivity {
         } catch (Throwable t) {
             android.util.Log.w("MovieSMX", "install back callback failed", t);
         }
-
         // 兜底：万一某个系统版本还是走老通道
-        if (Build.VERSION.SDK_INT >= 33) {
-            try {
-                getOnBackInvokedDispatcher().registerOnBackInvokedCallback(
-                        android.window.OnBackInvokedDispatcher.PRIORITY_DEFAULT, this::handleBack);
-            } catch (Throwable t) {
-                android.util.Log.w("MovieSMX", "registerOnBackInvokedCallback failed", t);
-            }
-        }
+        // （只保留 OnBackPressedDispatcher 一个入口，禁止再注册平台 OnBackInvokedCallback）
     }
 
     /** 让内容铺满整屏（含状态栏 / 导航栏区域），系统栏本身画成透明 */
@@ -217,6 +211,8 @@ public class MainActivity extends BridgeActivity {
                         WindowInsetsCompat.Type.systemBars() | WindowInsetsCompat.Type.displayCutout());
                 Insets ime = insets.getInsets(WindowInsetsCompat.Type.ime());
                 Insets cut = insets.getInsets(WindowInsetsCompat.Type.displayCutout());
+                Insets nav = insets.getInsets(WindowInsetsCompat.Type.navigationBars());
+                navB = nav.bottom;
                 cutT = cut.top;
                 cutR = cut.right;
                 cutB = cut.bottom;
@@ -255,6 +251,8 @@ public class MainActivity extends BridgeActivity {
                     WindowInsetsCompat.Type.systemBars() | WindowInsetsCompat.Type.displayCutout());
             Insets ime = wi.getInsets(WindowInsetsCompat.Type.ime());
             Insets cut = wi.getInsets(WindowInsetsCompat.Type.displayCutout());
+            Insets nav = wi.getInsets(WindowInsetsCompat.Type.navigationBars());
+            navB = nav.bottom;
             cutT = cut.top;
             cutR = cut.right;
             cutB = cut.bottom;
@@ -284,11 +282,13 @@ public class MainActivity extends BridgeActivity {
             final float r = right / dens;
             final float b = bottom / dens;
             final float l = left / dens;
+            final float nav = navB / dens;
             final String js =
                     "document.documentElement.style.setProperty('--inset-top', '" + t + "px');"
                     + "document.documentElement.style.setProperty('--inset-right', '" + r + "px');"
                     + "document.documentElement.style.setProperty('--inset-bottom', '" + b + "px');"
                     + "document.documentElement.style.setProperty('--inset-left', '" + l + "px');"
+                    + "document.documentElement.style.setProperty('--nav-inset-bottom', '" + nav + "px');"
                     + "document.documentElement.style.setProperty('--cut-top', '" + (cutT / dens) + "px');"
                     + "document.documentElement.style.setProperty('--cut-right', '" + (cutR / dens) + "px');"
                     + "document.documentElement.style.setProperty('--cut-bottom', '" + (cutB / dens) + "px');"
@@ -298,8 +298,11 @@ public class MainActivity extends BridgeActivity {
     }
 
     /**
-     * 播放页沉浸：收起 / 恢复系统栏（状态栏 + 手势条 / 任务栏）。
-     * 收起后 insets 归零，网页整块铺满；上滑一次临时浮出，随后自动隐藏。
+     * 播放页沉浸：收起状态栏，但**始终保留透明的导航栏/手势条**。
+     *
+     * 之前把 systemBars() 一起隐藏，部分 HyperOS 机型会把手势热区弄错位，
+     * 表现成「底部上滑回桌面消失、要在屏幕中间上滑才行」。
+     * 背景仍是 edge-to-edge 铺满，手势条只是透明叠在画面上，系统原生上滑回桌面始终从最底端生效。
      */
     public void setImmersive(final boolean on) {
         runOnUiThread(() -> {
@@ -310,17 +313,9 @@ public class MainActivity extends BridgeActivity {
                 if (on) {
                     c.setSystemBarsBehavior(
                             WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE);
-                    // HyperOS 平板横屏：把导航栏一起隐藏后，MIUI 的手势热区会错位
-                    // （底部边缘上滑不回桌面，反而在屏幕中间上滑才触发）。
-                    // 平板横屏播放只收状态栏，底部保留透明手势条，系统原生上滑回桌面仍从最底端生效。
-                    Configuration cfg = getResources().getConfiguration();
-                    boolean tabletLand = cfg.smallestScreenWidthDp >= 600
-                            && cfg.orientation == Configuration.ORIENTATION_LANDSCAPE;
-                    if (tabletLand) {
-                        c.hide(WindowInsetsCompat.Type.statusBars());
-                    } else {
-                        c.hide(WindowInsetsCompat.Type.systemBars());
-                    }
+                    // 保留导航栏（手势条），只隐藏状态栏；两种布局 / 横竖屏统一，避免系统手势被吞
+                    c.show(WindowInsetsCompat.Type.navigationBars());
+                    c.hide(WindowInsetsCompat.Type.statusBars());
                 } else {
                     c.show(WindowInsetsCompat.Type.systemBars());
                     c.setSystemBarsBehavior(WindowInsetsControllerCompat.BEHAVIOR_DEFAULT);

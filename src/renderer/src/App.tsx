@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react'
+import { lazy, Suspense, useEffect, useRef, useState } from 'react'
 import { HashRouter, Route, Routes, useLocation, useNavigate } from 'react-router-dom'
 import { Sidebar } from '@/components/Sidebar'
 import { TopBar } from '@/components/TopBar'
@@ -7,27 +7,29 @@ import { WinBar } from '@/components/WinBar'
 import { CloseConfirm } from '@/components/CloseConfirm'
 import { ErrorBoundary } from '@/components/ErrorBoundary'
 import { UpdateBar } from '@/components/UpdateBar'
-import { Detail } from '@/pages/Detail'
-import { Douban } from '@/pages/Douban'
 import { Categories, warmCategoryFeeds } from '@/pages/Categories'
-import { Continue } from '@/pages/Continue'
-import { Follows } from '@/pages/Follows'
-import { Library } from '@/pages/Library'
-import { Live } from '@/pages/Live'
-import { Player } from '@/pages/Player'
-import { Search } from '@/pages/Search'
-import { Settings } from '@/pages/Settings'
-import { Local } from '@/pages/Local'
-import { Downloads } from '@/pages/Downloads'
-import { Nas } from '@/pages/Nas'
-import { Ai } from '@/pages/Ai'
-import { Privacy } from '@/pages/Privacy'
-import { DirectPlayer } from '@/pages/DirectPlayer'
 import { init, loadLibrary, loadSubs, refreshFollows, useStore } from '@/store'
 import { applyTheme } from '@/lib/theme'
 import { App as CapApp } from '@capacitor/app'
 import { restoreDownloaded, restorePartial } from '@native/appUpdate'
 import { useLayout } from '@/lib/layout'
+
+/* 非首屏页面按路由懒加载：主包不再背着播放器 / 详情 / 设置 / 弹幕这些大模块 */
+const Detail = lazy(() => import('@/pages/Detail').then((m) => ({ default: m.Detail })))
+const Douban = lazy(() => import('@/pages/Douban').then((m) => ({ default: m.Douban })))
+const Continue = lazy(() => import('@/pages/Continue').then((m) => ({ default: m.Continue })))
+const Follows = lazy(() => import('@/pages/Follows').then((m) => ({ default: m.Follows })))
+const Library = lazy(() => import('@/pages/Library').then((m) => ({ default: m.Library })))
+const Live = lazy(() => import('@/pages/Live').then((m) => ({ default: m.Live })))
+const Player = lazy(() => import('@/pages/Player').then((m) => ({ default: m.Player })))
+const Search = lazy(() => import('@/pages/Search').then((m) => ({ default: m.Search })))
+const Settings = lazy(() => import('@/pages/Settings').then((m) => ({ default: m.Settings })))
+const Local = lazy(() => import('@/pages/Local').then((m) => ({ default: m.Local })))
+const Downloads = lazy(() => import('@/pages/Downloads').then((m) => ({ default: m.Downloads })))
+const Nas = lazy(() => import('@/pages/Nas').then((m) => ({ default: m.Nas })))
+const Ai = lazy(() => import('@/pages/Ai').then((m) => ({ default: m.Ai })))
+const Privacy = lazy(() => import('@/pages/Privacy').then((m) => ({ default: m.Privacy })))
+const DirectPlayer = lazy(() => import('@/pages/DirectPlayer').then((m) => ({ default: m.DirectPlayer })))
 
 function Layout(): JSX.Element {
   const location = useLocation()
@@ -197,25 +199,33 @@ function Layout(): JSX.Element {
         {!inPlayer && !inDetail ? <div id="catbar-host" className="catbar-host" /> : null}
         <div className="app-content">
           <ErrorBoundary resetKey={location.pathname + location.search}>
-            <Routes>
-              <Route path="/" element={<Categories />} />
-              <Route path="/categories" element={<Categories />} />
-              <Route path="/continue" element={<Continue />} />
-              <Route path="/follows" element={<Follows />} />
-              <Route path="/search" element={<Search />} />
-              <Route path="/detail/:siteId/:vodId" element={<Detail />} />
-              <Route path="/play/:siteId/:vodId/:line/:ep" element={<Player />} />
-              <Route path="/live" element={<Live />} />
-              <Route path="/library" element={<Library />} />
-              <Route path="/douban" element={<Douban />} />
-              <Route path="/local" element={<Local />} />
-              <Route path="/downloads" element={<Downloads />} />
-              <Route path="/nas" element={<Nas />} />
-              <Route path="/ai" element={<Ai />} />
-              <Route path="/privacy" element={<Privacy />} />
-              <Route path="/direct" element={<DirectPlayer />} />
-              <Route path="/settings" element={<Settings />} />
-            </Routes>
+            <Suspense
+              fallback={
+                <div className="route-loading" role="status" aria-live="polite">
+                  <span className="spin" />
+                </div>
+              }
+            >
+              <Routes>
+                <Route path="/" element={<Categories />} />
+                <Route path="/categories" element={<Categories />} />
+                <Route path="/continue" element={<Continue />} />
+                <Route path="/follows" element={<Follows />} />
+                <Route path="/search" element={<Search />} />
+                <Route path="/detail/:siteId/:vodId" element={<Detail />} />
+                <Route path="/play/:siteId/:vodId/:line/:ep" element={<Player />} />
+                <Route path="/live" element={<Live />} />
+                <Route path="/library" element={<Library />} />
+                <Route path="/douban" element={<Douban />} />
+                <Route path="/local" element={<Local />} />
+                <Route path="/downloads" element={<Downloads />} />
+                <Route path="/nas" element={<Nas />} />
+                <Route path="/ai" element={<Ai />} />
+                <Route path="/privacy" element={<Privacy />} />
+                <Route path="/direct" element={<DirectPlayer />} />
+                <Route path="/settings" element={<Settings />} />
+              </Routes>
+            </Suspense>
           </ErrorBoundary>
         </div>
       </main>

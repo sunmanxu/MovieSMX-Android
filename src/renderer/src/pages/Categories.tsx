@@ -8,6 +8,7 @@ import { Icon } from '@/components/Icon'
 import { primeRatings, useStore } from '@/store'
 import { metaKeyOf } from '@/lib/rating'
 import { prefetchCovers } from '@/lib/img'
+import { inSystemGestureZone } from '@/lib/gestures'
 import { IpCategory } from './IpCategory'
 
 type TabKey = CatKey | 'picks'
@@ -475,6 +476,7 @@ export function Categories(): JSX.Element {
   /* 首页左右滑切换分类：从右往左滑去下一个分类，从左往右滑回上一个分类 */
   const onCatPointerDown = (e: React.PointerEvent<HTMLDivElement>): void => {
     if (e.pointerType === 'mouse' || !e.isPrimary) return
+    if (inSystemGestureZone(e.clientX, e.clientY)) return
     const t = e.target as Element | null
     if (
       t?.closest(
@@ -578,6 +580,25 @@ export function Categories(): JSX.Element {
                 ))}
             </div>
           ) : null}
+        </div>
+        <div className="cat-full-chips" role="presentation">
+          {visibleChips
+            .filter((c) => c.key !== 'picks')
+            .map((c) => (
+              <button
+                key={c.key}
+                type="button"
+                role="tab"
+                aria-selected={cat === c.key}
+                className={`chip${cat === c.key ? ' active' : ''}`}
+                onClick={() => {
+                  setCatMenuOpen(false)
+                  if (c.key !== cat) setCat(c.key)
+                }}
+              >
+                {c.label}
+              </button>
+            ))}
         </div>
         {cat === 'picks' ? (
           <span className="chip-extra" role="group" aria-label="精选好片操作">
