@@ -2,13 +2,14 @@ import { useEffect, useRef, useState, useSyncExternalStore } from 'react'
 import { createPortal } from 'react-dom'
 import type { UpdateInfo } from '@shared/types'
 import {
-  cancelUpdate,
   deltaInfo,
   dismissDownload,
   dlState,
   installDownloaded,
   isNative,
   openInstallPermission,
+  pauseUpdate,
+  resumeUpdate,
   retryWithNextLine,
   startUpdateDownload,
   subscribeDl
@@ -17,75 +18,67 @@ import { RELEASES_URL } from '@native/update'
 import { Icon } from './Icon'
 import { fmtMb, fmtSpeed } from './UpdateBar'
 
-type Phase = 'checking' | 'latest' | 'available' | 'running' | 'done' | 'error'
+type LocalPhase = 'checking' | 'latest' | 'available' | 'error'
+type Phase = LocalPhase | 'running' | 'paused' | 'done'
 
 /**
  * 更新弹窗。安卓上不跳站外：点「立即更新」直接在 App 里下、下完拉起系统安装器。
- * 关掉弹窗下载不停，底部那条进度条会接着走（见 UpdateBar）。
+ * 关掉弹窗下载不停（暂停也会保留进度），底部进度条和再次打开弹窗都会接着上次状态。
  */
 export function UpdateDialog({ onClose }: { onClose: () => void }): JSX.Element {
-  const [phase, setPhase] = useState<Phase>('checking')
+  const [localPhase, setLocalPhase] = useState<LocalPhase>('checking')
   const [info, setInfo] = useState<UpdateInfo | null>(null)
   const [msg, setMsg] = useState('')
   const dl = useSyncExternalStore(subscribeDl, dlState, dlState)
-  /** 本次弹窗里点过下载（或打开时正在下载）才把全局状态并进来 */
-  const started = useRef(dl.phase === 'running' || dl.phase === 'done')
+  const dlRef = useRef(dl)
+  dlRef.current = dl
+  const wasRunning = useRef(false)
+
+  const globalActive = dl.phase === 'running' || dl.phase === 'paused' || dl.phase === 'done'
+  const phase: Phase =
+    dl.phase === 'running' || dl.phase === 'paused' || dl.phase === 'done' ? dl.phase : localPhase
 
   async function check(): Promise<void> {
-    if (started.current) return
-    setPhase('checking')
+    if (!globalActive) setLocalPhase('checking')
     setMsg('')
-    const res = (await window.api.update.check()) as UpdateInfo
-    setInfo(res)
-    if (!res.ok) {
-      setMsg(res.error ?? '检查失败')
-      setPhase('error')
-    } else if (res.hasUpdate) setPhase('available')
-    else setPhase('latest')
+    try {
+      const res = (await window.api.update.check()) as UpdateInfo
+      setInfo(res)
+      if (dlRef.current.phase === 'running' || dlRef.current.phase === 'paused' || dlRef.current.phase === 'done') return
+      if (!res.ok) {
+        setMsg(res.error ?? '检查失败')
+        setLocalPhase('error')
+      } else if (res.hasUpdate) setLocalPhase('available')
+      else setLocalPhase('latest')
+    } catch (err) {
+      if (dlRef.current.phase === 'running' || dlRef.current.phase === 'paused' || dlRef.current.phase === 'done') return
+      setMsg((err as Error)?.message ?? '检查失败')
+      setLocalPhase('error')
+    }
   }
 
   useEffect(() => {
     void check()
-    return () => {
-      /* 关闭弹窗不影响下载 */
-    }
+    /* 关闭弹窗不影响下载；组件卸载也不改全局下载状态 */
   }, [])
 
-  // 打开时如果已经在后台下载，直接接着显示进度
-  const first = useRef(true)
   useEffect(() => {
-    if (!first.current) return
-    first.current = false
-    if (dl.phase === 'running') setPhase('running')
-    else if (dl.phase === 'done') setPhase('done')
-  }, [dl.phase])
-
-  // 下载状态跟着全局走：关掉再打开也能接上
-  useEffect(() => {
-    if (!started.current) return
-    if (dl.phase === 'running') setPhase('running')
-    else if (dl.phase === 'done') {
-      /*
-       * 下完就退场：交给屏幕中间那个「已下载 / 立即安装」确认层，
-       * 别让两个弹窗叠在一起（这一版之前就是弹窗套弹窗、再加底部一条，看着乱）。
-       */
+    if (dl.phase === 'running') wasRunning.current = true
+    if (dl.phase === 'done' && wasRunning.current) {
+      wasRunning.current = false
       onClose()
-    } else if (dl.phase === 'error') {
-      setPhase('error')
-      setMsg(dl.error)
     }
+    if (dl.phase === 'error' && dl.error) setMsg(dl.error)
   }, [dl.phase, dl.error, onClose])
 
   async function download(): Promise<void> {
     if (!info) return
     if (!info.assetUrl) {
       setMsg('这个版本没挂 APK，只能去 Release 页面拿')
-      setPhase('error')
+      setLocalPhase('error')
       return
     }
     setMsg('')
-    started.current = true
-    setPhase('running')
     await startUpdateDownload(info)
   }
 
@@ -93,12 +86,23 @@ export function UpdateDialog({ onClose }: { onClose: () => void }): JSX.Element 
     const err = await installDownloaded()
     if (err) {
       setMsg(err)
-      if (dl.needPermission) setPhase('error')
+      if (dl.needPermission) setLocalPhase('error')
       return
     }
     setMsg('系统安装界面已经弹出，点安装覆盖即可；装完打开 MovieSMX 就是新版本。')
   }
 
+  async function pause(): Promise<void> {
+    await pauseUpdate()
+  }
+
+  async function resume(): Promise<void> {
+    setMsg('')
+    await resumeUpdate()
+  }
+
+  const latestVer = (dl.version || info?.latest || '').replace(/^v/i, '')
+  const currentVer = info?.current ?? ''
   const mb = info?.size ? (info.size / 1024 / 1024).toFixed(1) : ''
   const delta = deltaInfo(info)
   const deltaMb = delta ? (delta.patchSize / 1024 / 1024).toFixed(1) : ''
@@ -106,6 +110,7 @@ export function UpdateDialog({ onClose }: { onClose: () => void }): JSX.Element 
   const downloaded = fmtMb(dl.received)
   const totalMb = fmtMb(dl.total || info?.size || 0)
   const pct = dl.phase === 'done' ? 100 : dl.percent
+  const showVersionBody = Boolean(info || dl.version)
 
   return createPortal(
     <div className="upd-mask" onClick={onClose}>
@@ -131,40 +136,45 @@ export function UpdateDialog({ onClose }: { onClose: () => void }): JSX.Element 
           </div>
         ) : null}
 
-        {(phase === 'available' || phase === 'running' || phase === 'done') && info ? (
+        {(phase === 'available' || phase === 'running' || phase === 'paused' || phase === 'done') && showVersionBody ? (
           <div className="upd-body">
             <div className="upd-ver">
               <span>
-                v{info.current} → <b>v{(info.latest ?? '').replace(/^v/i, '')}</b>
+                {currentVer ? `v${currentVer} → ` : ''}
+                <b>v{latestVer}</b>
               </span>
               <span className="muted">
                 {delta
                   ? `增量更新 ${deltaMb} MB（完整包 ${mb} MB）`
                   : mb
                     ? `安装包 ${mb} MB`
-                    : ''}
+                    : dl.mode === 'patch'
+                      ? '增量更新'
+                      : ''}
               </span>
             </div>
-            {info.notes ? <pre className="upd-notes">{info.notes}</pre> : null}
+            {info?.notes ? <pre className="upd-notes">{info.notes}</pre> : null}
 
-            {phase === 'running' ? (
+            {phase === 'running' || phase === 'paused' ? (
               <div className="upd-live">
-                <div className="upd-progress">
+                <div className={`upd-progress${phase === 'paused' ? ' is-paused' : ''}`}>
                   <span style={{ width: `${Math.max(2, pct)}%` }} />
                 </div>
                 <div className="upd-live-row">
-                  <span>{pct > 0 ? `${pct}%` : '连接中…'}</span>
+                  <span>
+                    {phase === 'paused' ? `已暂停 ${pct}%` : pct > 0 ? `${pct}%` : '连接中…'}
+                  </span>
                   <span className="muted">
                     {downloaded}
                     {totalMb ? ` / ${totalMb}` : ''}
-                    {speed ? ` · ${speed}` : ''}
+                    {phase === 'running' && speed ? ` · ${speed}` : ''}
                   </span>
                 </div>
                 <div className="upd-live-row">
                   <span className="muted">线路：{dl.lineName || '—'}</span>
                   <span className="muted">
                     {dl.mode === 'patch' ? '增量更新' : '完整包'}
-                    {isNative() ? ' · 慢了自己换' : ''}
+                    {phase === 'paused' ? ' · 进度已保留' : isNative() ? ' · 慢了自己换' : ''}
                   </span>
                 </div>
                 {dl.fallbackNote ? <p className="upd-msg muted">{dl.fallbackNote}</p> : null}
@@ -231,14 +241,25 @@ export function UpdateDialog({ onClose }: { onClose: () => void }): JSX.Element 
 
           {phase === 'running' ? (
             <>
-              <button type="button" className="btn" onClick={() => void cancelUpdate()}>
-                取消
+              <button type="button" className="btn" onClick={() => void pause()}>
+                暂停
               </button>
               <button type="button" className="btn" onClick={() => void retryWithNextLine()}>
                 换线路
               </button>
               <button type="button" className="btn btn-primary" onClick={onClose}>
                 后台下载
+              </button>
+            </>
+          ) : null}
+
+          {phase === 'paused' ? (
+            <>
+              <button type="button" className="btn" onClick={onClose}>
+                关闭
+              </button>
+              <button type="button" className="btn btn-primary" onClick={() => void resume()}>
+                继续更新
               </button>
             </>
           ) : null}

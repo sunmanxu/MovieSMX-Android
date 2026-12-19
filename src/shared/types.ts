@@ -167,6 +167,8 @@ export interface HistoryItem {
   vodId: string
   name: string
   pic: string
+  /** 采集站类型名，首页继续播放按电影 / 电视剧分栏用 */
+  typeName?: string
   lineIndex: number
   epIndex: number
   epName: string

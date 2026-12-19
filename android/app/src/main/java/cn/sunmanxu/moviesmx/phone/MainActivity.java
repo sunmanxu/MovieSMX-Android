@@ -5,6 +5,7 @@ import android.content.res.Configuration;
 import android.graphics.Color;
 import android.os.Build;
 import android.os.Bundle;
+import android.view.MotionEvent;
 import android.view.View;
 import android.view.WindowManager;
 import android.webkit.WebView;
@@ -52,6 +53,75 @@ public class MainActivity extends BridgeActivity {
     private boolean immersive = false;
     /** 点追剧通知进来时要跳的详情页 hash（等 WebView 就绪后再跳） */
     private String pendingFollow = null;
+
+    /** 底部边缘上滑返回桌面兜底手势（防止某些 ROM 在沉浸态把系统手势区吃掉） */
+    private boolean edgeHomeArmed = false;
+    private int edgeHomePointerId = -1;
+    private float edgeHomeStartX = 0f;
+    private float edgeHomeStartY = 0f;
+    private long edgeHomeDownTime = 0L;
+
+    @Override
+    public boolean dispatchTouchEvent(MotionEvent ev) {
+        try {
+            trackEdgeHomeGesture(ev);
+        } catch (Throwable ignore) {}
+        return super.dispatchTouchEvent(ev);
+    }
+
+    /**
+     * 系统手势兜底：从屏幕最底端边缘起手、快速向上滑，直接回桌面。
+     * 只在最底部一小条热区内生效，不拦截/不消费原生事件；系统自己处理了会发 ACTION_CANCEL，
+     * 兜底只负责系统没识别到的那部分触摸。
+     */
+    private void trackEdgeHomeGesture(MotionEvent ev) {
+        final int action = ev.getActionMasked();
+        final float density = getResources().getDisplayMetrics().density;
+        if (action == MotionEvent.ACTION_DOWN) {
+            edgeHomeArmed = false;
+            edgeHomePointerId = -1;
+            if (ev.getPointerCount() != 1) return;
+            final float h = getWindow().getDecorView().getHeight();
+            final float edge = 32f * density;
+            final float y = ev.getY();
+            if (h > 0 && y >= h - edge) {
+                edgeHomeArmed = true;
+                edgeHomePointerId = ev.getPointerId(0);
+                edgeHomeStartX = ev.getX();
+                edgeHomeStartY = y;
+                edgeHomeDownTime = ev.getEventTime();
+            }
+        } else if (action == MotionEvent.ACTION_MOVE) {
+            if (!edgeHomeArmed) return;
+            final int idx = ev.findPointerIndex(edgeHomePointerId);
+            if (idx < 0) return;
+            final float dx = ev.getX(idx) - edgeHomeStartX;
+            final float up = edgeHomeStartY - ev.getY(idx);
+            final long dt = ev.getEventTime() - edgeHomeDownTime;
+            if (up > 48f * density && up > Math.abs(dx) * 1.2f && dt < 800L) {
+                edgeHomeArmed = false;
+                edgeHomePointerId = -1;
+                goHome();
+            }
+        } else if (action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_CANCEL) {
+            edgeHomeArmed = false;
+            edgeHomePointerId = -1;
+        }
+    }
+
+    private void goHome() {
+        try {
+            Intent home = new Intent(Intent.ACTION_MAIN);
+            home.addCategory(Intent.CATEGORY_HOME);
+            home.setFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+            startActivity(home);
+        } catch (Throwable t) {
+            android.util.Log.w("MovieSMX", "goHome failed", t);
+            try {
+                moveTaskToBack(true);
+            } catch (Throwable ignore) {}
+        }
+    }
 
     @Override
     public void onCreate(Bundle savedInstanceState) {
@@ -240,13 +310,23 @@ public class MainActivity extends BridgeActivity {
                 if (on) {
                     c.setSystemBarsBehavior(
                             WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE);
-                    c.hide(WindowInsetsCompat.Type.systemBars());
+                    // HyperOS 平板横屏：把导航栏一起隐藏后，MIUI 的手势热区会错位
+                    // （底部边缘上滑不回桌面，反而在屏幕中间上滑才触发）。
+                    // 平板横屏播放只收状态栏，底部保留透明手势条，系统原生上滑回桌面仍从最底端生效。
+                    Configuration cfg = getResources().getConfiguration();
+                    boolean tabletLand = cfg.smallestScreenWidthDp >= 600
+                            && cfg.orientation == Configuration.ORIENTATION_LANDSCAPE;
+                    if (tabletLand) {
+                        c.hide(WindowInsetsCompat.Type.statusBars());
+                    } else {
+                        c.hide(WindowInsetsCompat.Type.systemBars());
+                    }
                 } else {
                     c.show(WindowInsetsCompat.Type.systemBars());
+                    c.setSystemBarsBehavior(WindowInsetsControllerCompat.BEHAVIOR_DEFAULT);
                     // 恢复常驻时的图标明暗：深色底 → 浅色图标
                     c.setAppearanceLightStatusBars(false);
                     c.setAppearanceLightNavigationBars(false);
-                    // 横屏常态还要把状态栏再收回去，别被 show 顶出来
                     applyBarsForOrientation();
                 }
             } catch (Throwable t) {
@@ -259,26 +339,29 @@ public class MainActivity extends BridgeActivity {
     }
 
     /**
-     * 横屏常态就把系统状态栏收起来：横屏高度本来就紧，状态栏那一行时间/电量
-     * 压在搜索栏上方只会白占高度。竖屏照旧常驻。播放页的沉浸态另有 setImmersive。
+     * 常态布局：手机横屏隐藏状态栏，让网页整体顶到屏幕上沿；底部导航栏保持显示，
+     * 避免系统上滑回桌面手势被吞。平板横屏不隐藏（HyperOS 平板隐藏系统栏会被吞手势），
+     * 只有进入播放页 setImmersive(true) 才收起 systemBars，退出时恢复。
      */
     private void applyBarsForOrientation() {
+        if (immersive) return;
         try {
-            final boolean land =
-                    getResources().getConfiguration().orientation == Configuration.ORIENTATION_LANDSCAPE;
             WindowInsetsControllerCompat c =
                     WindowCompat.getInsetsController(getWindow(), getWindow().getDecorView());
-            c.setSystemBarsBehavior(
-                    WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE);
+            Configuration cfg = getResources().getConfiguration();
+            boolean phoneLandscape = cfg.smallestScreenWidthDp < 600
+                    && cfg.orientation == Configuration.ORIENTATION_LANDSCAPE;
             c.setAppearanceLightStatusBars(false);
             c.setAppearanceLightNavigationBars(false);
-            if (land) {
-                // FLAG_FULLSCREEN 是最硬的一道闩：只靠 hide(statusBars()) 在部分 ROM 上会被顶回来
-                getWindow().addFlags(WindowManager.LayoutParams.FLAG_FULLSCREEN);
+            getWindow().clearFlags(WindowManager.LayoutParams.FLAG_FULLSCREEN);
+            if (phoneLandscape) {
+                c.setSystemBarsBehavior(
+                        WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE);
+                c.show(WindowInsetsCompat.Type.navigationBars());
                 c.hide(WindowInsetsCompat.Type.statusBars());
-            } else if (!immersive) {
-                getWindow().clearFlags(WindowManager.LayoutParams.FLAG_FULLSCREEN);
-                c.show(WindowInsetsCompat.Type.statusBars());
+            } else {
+                c.setSystemBarsBehavior(WindowInsetsControllerCompat.BEHAVIOR_DEFAULT);
+                c.show(WindowInsetsCompat.Type.systemBars());
             }
         } catch (Throwable t) {
             android.util.Log.w("MovieSMX", "applyBarsForOrientation failed", t);

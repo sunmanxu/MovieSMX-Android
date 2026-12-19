@@ -4146,3 +4146,1707 @@ html[data-layout='tablet'] .frost-band {
   );
 }
 
+
+/* ==========================================================================
+ * 手机横屏首页：顶部 38px 顶栏 + 34px 分类栏后只剩约 290px，
+ * 把 Hero 压成紧凑横幅（150px），继续播放 / 迷你卡双窗口改回 50/50
+ * 并让迷你卡窗口按宽度展示多张（约 4~5 张），首屏即可同时看到三者。
+ * ========================================================================== */
+@media (orientation: landscape) and (max-height: 560px) {
+  html[data-layout='phone'] .page.page-cat {
+    padding-bottom: calc(8px + var(--inset-bottom));
+  }
+
+  html[data-layout='phone'] .today-hero {
+    aspect-ratio: auto;
+    height: 150px;
+    min-height: 0;
+    max-height: none;
+    margin-bottom: 8px;
+    border-radius: 13px;
+  }
+
+  html[data-layout='phone'] .today-hero-art {
+    background-position: center 30%;
+  }
+
+  html[data-layout='phone'] .today-hero-copy {
+    left: 14px;
+    right: 14px;
+    top: 10px;
+    bottom: 10px;
+    max-width: 66%;
+    gap: 4px;
+  }
+
+  html[data-layout='phone'] .today-hero-head {
+    gap: 3px 6px;
+  }
+
+  html[data-layout='phone'] .today-hero-tag {
+    padding: 2px 7px;
+    font-size: 10px;
+  }
+
+  html[data-layout='phone'] .today-hero-title {
+    font-size: 21px;
+    line-height: 1.15;
+    -webkit-line-clamp: 1;
+  }
+
+  html[data-layout='phone'] .today-hero-meta {
+    min-width: 0;
+    max-width: 100%;
+    gap: 5px;
+    font-size: 10.5px;
+    line-height: 1.25;
+  }
+
+  html[data-layout='phone'] .today-hero-score {
+    padding: 0 6px;
+    font-size: 10px;
+  }
+
+  html[data-layout='phone'] .today-hero-synopsis {
+    margin-top: 1px;
+    max-width: 100%;
+    font-size: 11px;
+    line-height: 1.4;
+    -webkit-line-clamp: 2;
+  }
+
+  html[data-layout='phone'] .today-hero-actions {
+    gap: 6px;
+  }
+
+  html[data-layout='phone'] .today-hero-actions .btn {
+    height: 27px;
+    padding: 0 10px;
+    font-size: 11px;
+    border-radius: 8px;
+  }
+
+  /* 双窗口 50/50：横屏右侧空间足够按列宽展示多张迷你卡 */
+  html[data-layout='phone'] .today-dock {
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+    gap: 8px;
+    margin-bottom: 10px;
+  }
+
+  html[data-layout='phone'] .today-dock .today-resume {
+    padding: 5px 5px 5px 6px;
+    border-radius: 12px;
+  }
+
+  html[data-layout='phone'] .today-resume-head {
+    padding: 0 2px 4px;
+    font-size: 11px;
+    line-height: 1.2;
+  }
+
+  html[data-layout='phone'] .today-resume-head em {
+    font-size: 9px;
+  }
+
+  html[data-layout='phone'] .today-resume-scroll {
+    flex: 1 1 84px;
+    height: 84px;
+    min-height: 0;
+    gap: 4px;
+  }
+
+  html[data-layout='phone'] .today-resume-card {
+    height: 40px;
+    padding: 3px 5px 3px 4px;
+    gap: 6px;
+    border-radius: 9px;
+  }
+
+  html[data-layout='phone'] .today-resume-thumb {
+    flex: 0 0 28px;
+    width: 28px;
+    height: 28px;
+    border-radius: 7px;
+  }
+
+  html[data-layout='phone'] .today-resume-body {
+    gap: 1px;
+  }
+
+  html[data-layout='phone'] .today-resume-name {
+    font-size: 11px;
+    line-height: 1.2;
+  }
+
+  html[data-layout='phone'] .today-resume-meta {
+    font-size: 9px;
+    line-height: 1.2;
+  }
+
+  html[data-layout='phone'] .today-resume-empty {
+    min-height: 60px;
+    font-size: 10px;
+  }
+
+  /* 横屏不再用竖屏的单张居中露边，改回标准多槽轨道 */
+  html[data-layout='phone'] .today-dock > .today-minis {
+    --mini-gap: 6px;
+    --mini-pad: 5px;
+    --mini-step: calc((100% + var(--mini-gap)) / var(--mini-slots));
+    width: auto;
+    margin-bottom: 0;
+    padding: 5px;
+    border-radius: 12px;
+    align-self: stretch;
+    align-items: center;
+  }
+
+  html[data-layout='phone'] .today-dock > .today-minis .today-mini-viewport {
+    -webkit-mask-image: none;
+    mask-image: none;
+  }
+
+  html[data-layout='phone'] .today-dock > .today-minis .today-mini-track {
+    transform: translate3d(
+      calc(var(--mini-drag, 0px) - var(--mini-index, 0) * var(--mini-step)),
+      0,
+      0
+    );
+  }
+
+  html[data-layout='phone'] .today-dock > .today-minis .today-mini {
+    flex: 0 0 calc((100% - (var(--mini-slots) - 1) * var(--mini-gap)) / var(--mini-slots));
+    width: auto;
+    gap: 3px;
+  }
+
+  html[data-layout='phone'] .today-dock > .today-minis .today-mini-thumb {
+    aspect-ratio: 2 / 3;
+    border-radius: 7px;
+    border-width: 1px;
+  }
+
+  html[data-layout='phone'] .today-dock > .today-minis .today-mini-name,
+  html[data-layout='phone'] .today-dock > .today-minis .today-mini:not(.on) .today-mini-name {
+    font-size: 9.5px;
+    text-align: center;
+    visibility: visible;
+  }
+
+  html[data-layout='phone'] .today-dock > .today-minis .today-mini-score,
+  html[data-layout='phone'] .today-dock > .today-minis .today-mini:not(.on) .today-mini-score {
+    visibility: visible;
+    left: 3px;
+    bottom: 3px;
+    padding: 0 3px;
+    font-size: 8px;
+  }
+}
+
+/* ===== Home refresh v1: Hero dots + dual resume + showcase cards ===== */
+
+.today-dock,
+html[data-layout='tablet'] .today-dock,
+html[data-layout='phone'] .today-dock {
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+}
+
+.today-hero {
+  touch-action: pan-y;
+  -webkit-user-select: none;
+  user-select: none;
+}
+
+.today-hero-dots {
+  position: absolute;
+  right: 16px;
+  bottom: 15px;
+  z-index: 6;
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  padding: 5px 8px;
+  border-radius: 999px;
+  background: rgba(0, 0, 0, 0.34);
+  border: 1px solid rgba(255, 255, 255, 0.1);
+  -webkit-backdrop-filter: blur(10px);
+  backdrop-filter: blur(10px);
+}
+
+.today-hero-dot {
+  width: 6px;
+  height: 6px;
+  padding: 0;
+  border: 0;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.36);
+  cursor: pointer;
+  -webkit-tap-highlight-color: transparent;
+  transition: width 200ms ease, background 200ms ease, box-shadow 200ms ease;
+}
+
+.today-hero-dot.on {
+  width: 18px;
+  background: #fff;
+  box-shadow: 0 0 10px rgba(255, 255, 255, 0.55);
+}
+
+html[data-layout='tablet'] .today-hero-dots {
+  right: 20px;
+  bottom: 18px;
+  gap: 6px;
+  padding: 6px 9px;
+}
+
+html[data-layout='tablet'] .today-hero-dot {
+  width: 7px;
+  height: 7px;
+}
+
+html[data-layout='tablet'] .today-hero-dot.on {
+  width: 22px;
+}
+
+.today-resume-scroll {
+  scrollbar-width: none;
+}
+
+.today-resume-scroll::-webkit-scrollbar {
+  width: 0;
+  height: 0;
+}
+
+.today-resume-card {
+  flex: 0 0 auto;
+}
+
+/* 榜单大卡片 */
+.home-showcase {
+  margin: 0 0 14px;
+}
+
+.home-showcase-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(280px, 1fr));
+  gap: 10px;
+}
+
+.disc-card {
+  --tone: #3b82f6;
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  border-radius: 16px;
+  border: 1px solid rgba(255, 255, 255, 0.075);
+  background: linear-gradient(160deg, rgba(21, 25, 33, 0.92), rgba(13, 16, 22, 0.92));
+  box-shadow: 0 10px 24px rgba(0, 0, 0, 0.2);
+  overflow: hidden;
+}
+
+.disc-card::before {
+  content: '';
+  position: absolute;
+  inset: 0 0 auto 0;
+  height: 2px;
+  background: linear-gradient(90deg, color-mix(in srgb, var(--tone) 85%, #fff), transparent 82%);
+  opacity: 0.85;
+}
+
+.disc-card.tone-blue { --tone: #3b82f6; }
+.disc-card.tone-violet { --tone: #8b5cf6; }
+.disc-card.tone-amber { --tone: #f59e0b; }
+.disc-card.tone-rose { --tone: #f43f5e; }
+.disc-card.tone-teal { --tone: #14b8a6; }
+.disc-card.tone-green { --tone: #22c55e; }
+
+.disc-card-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 11px 10px 8px 12px;
+}
+
+.disc-card-titlewrap {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.disc-card-icon {
+  flex: 0 0 auto;
+  display: grid;
+  place-items: center;
+  width: 28px;
+  height: 28px;
+  border-radius: 9px;
+  color: color-mix(in srgb, var(--tone) 78%, #fff);
+  background: color-mix(in srgb, var(--tone) 16%, transparent);
+  border: 1px solid color-mix(in srgb, var(--tone) 30%, transparent);
+}
+
+.disc-card-titles {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  min-width: 0;
+}
+
+.disc-card-title {
+  margin: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: rgba(255, 255, 255, 0.95);
+  font-size: 13px;
+  font-weight: 700;
+  letter-spacing: 0.01em;
+  line-height: 1.25;
+}
+
+.disc-card-sub {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: rgba(255, 255, 255, 0.42);
+  font-size: 9.5px;
+  line-height: 1.25;
+}
+
+.disc-card-all {
+  flex: 0 0 auto;
+  display: inline-flex;
+  align-items: center;
+  gap: 1px;
+  height: 26px;
+  padding: 0 7px 0 9px;
+  border: 1px solid rgba(255, 255, 255, 0.09);
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.045);
+  color: rgba(255, 255, 255, 0.72);
+  font-size: 10.5px;
+  font-weight: 600;
+  cursor: pointer;
+  -webkit-tap-highlight-color: transparent;
+}
+
+.disc-card-all:disabled {
+  opacity: 0.35;
+  cursor: default;
+}
+
+.disc-card-body {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 0 5px 6px;
+}
+
+.disc-row {
+  display: grid;
+  grid-template-columns: 32px minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 9px;
+  width: 100%;
+  padding: 5px 7px;
+  border: 0;
+  border-radius: 10px;
+  background: transparent;
+  color: #fff;
+  text-align: left;
+  cursor: pointer;
+  -webkit-tap-highlight-color: transparent;
+  transition: background 140ms ease;
+}
+
+.disc-row:active {
+  background: rgba(255, 255, 255, 0.075);
+}
+
+.disc-thumb {
+  flex: 0 0 32px;
+  width: 32px;
+  height: 46px;
+  aspect-ratio: auto;
+  border-radius: 7px;
+  overflow: hidden;
+  background: linear-gradient(160deg, #1d222a, #14171c);
+}
+
+.disc-thumb .poster-ph {
+  font-size: 13px;
+}
+
+.disc-row-text {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  min-width: 0;
+}
+
+.disc-row-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: rgba(255, 255, 255, 0.93);
+  font-size: 12px;
+  font-weight: 600;
+  line-height: 1.25;
+}
+
+.disc-row-meta {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: rgba(255, 255, 255, 0.42);
+  font-size: 9.5px;
+  line-height: 1.25;
+}
+
+.disc-score {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  color: #f5c451;
+  font-size: 10.5px;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+}
+
+.disc-score svg {
+  color: #f5c451;
+}
+
+.disc-card-empty {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 138px;
+  color: rgba(255, 255, 255, 0.38);
+  font-size: 11px;
+}
+
+/* 全部榜单弹层 */
+.disc-sheet-mask {
+  position: fixed;
+  inset: 0;
+  z-index: 130;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: calc(14px + env(safe-area-inset-top, 0px)) 12px calc(14px + env(safe-area-inset-bottom, 0px));
+  background: rgba(0, 0, 0, 0.62);
+  -webkit-backdrop-filter: blur(5px);
+  backdrop-filter: blur(5px);
+  animation: discMaskIn 160ms ease both;
+}
+
+@keyframes discMaskIn {
+  from { opacity: 0; }
+  to { opacity: 1; }
+}
+
+.disc-sheet {
+  display: flex;
+  flex-direction: column;
+  width: min(560px, 100%);
+  max-height: min(84dvh, 760px);
+  min-height: 0;
+  border-radius: 18px;
+  border: 1px solid rgba(255, 255, 255, 0.1);
+  background: #111419;
+  box-shadow: 0 24px 70px rgba(0, 0, 0, 0.62);
+  overflow: hidden;
+  animation: discSheetIn 200ms cubic-bezier(0.2, 0.8, 0.2, 1) both;
+}
+
+@keyframes discSheetIn {
+  from { opacity: 0; transform: translateY(14px) scale(0.985); }
+  to { opacity: 1; transform: translateY(0) scale(1); }
+}
+
+.disc-sheet-head {
+  flex: 0 0 auto;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 14px 14px 11px 16px;
+  border-bottom: 1px solid rgba(255, 255, 255, 0.075);
+}
+
+.disc-sheet-titling {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.disc-sheet-titling h3 {
+  margin: 0;
+  color: rgba(255, 255, 255, 0.96);
+  font-size: 16px;
+  font-weight: 700;
+  line-height: 1.25;
+}
+
+.disc-sheet-titling span {
+  color: rgba(255, 255, 255, 0.42);
+  font-size: 10.5px;
+  line-height: 1.3;
+}
+
+.disc-sheet-close {
+  flex: 0 0 auto;
+  display: grid;
+  place-items: center;
+  width: 34px;
+  height: 34px;
+  padding: 0;
+  border: 1px solid rgba(255, 255, 255, 0.08);
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.05);
+  color: rgba(255, 255, 255, 0.75);
+  cursor: pointer;
+  -webkit-tap-highlight-color: transparent;
+}
+
+.disc-sheet-list {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  -webkit-overflow-scrolling: touch;
+  padding: 6px 8px calc(10px + env(safe-area-inset-bottom, 0px));
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.disc-rank-row {
+  display: grid;
+  grid-template-columns: 22px 34px minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 9px;
+  width: 100%;
+  padding: 6px 8px;
+  border: 0;
+  border-radius: 12px;
+  background: transparent;
+  color: #fff;
+  text-align: left;
+  cursor: pointer;
+  -webkit-tap-highlight-color: transparent;
+}
+
+.disc-rank-row:active {
+  background: rgba(255, 255, 255, 0.075);
+}
+
+.disc-rank-no {
+  color: rgba(255, 255, 255, 0.38);
+  font-size: 11px;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+  text-align: center;
+}
+
+.disc-rank-no.top {
+  color: #f5c451;
+}
+
+.disc-rank-thumb {
+  flex: 0 0 34px;
+  width: 34px;
+  height: 48px;
+  aspect-ratio: auto;
+  border-radius: 7px;
+  overflow: hidden;
+  background: linear-gradient(160deg, #1d222a, #14171c);
+}
+
+.disc-rank-thumb .poster-ph {
+  font-size: 13px;
+}
+
+.disc-rank-score {
+  white-space: nowrap;
+  color: #f5c451;
+  font-size: 10.5px;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+}
+
+.disc-rank-score.muted {
+  color: rgba(255, 255, 255, 0.32);
+  font-weight: 500;
+}
+
+html[data-layout='tablet'] .home-showcase-grid {
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 12px;
+}
+
+html[data-layout='tablet'] .disc-card-title {
+  font-size: 14px;
+}
+
+html[data-layout='tablet'] .disc-row {
+  grid-template-columns: 38px minmax(0, 1fr) auto;
+  padding: 6px 8px;
+}
+
+html[data-layout='tablet'] .disc-thumb {
+  width: 38px;
+  height: 54px;
+  flex-basis: 38px;
+}
+
+html[data-layout='tablet'] .disc-row-name {
+  font-size: 13px;
+}
+
+html[data-layout='tablet'] .disc-sheet {
+  width: min(620px, 100%);
+}
+
+@media (max-width: 520px) {
+  .home-showcase-grid {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 9px;
+  }
+}
+
+html[data-layout='phone'] .home-showcase {
+  margin-bottom: 12px;
+}
+
+html[data-layout='phone'] .home-showcase-grid {
+  grid-template-columns: minmax(0, 1fr);
+  gap: 9px;
+}
+
+html[data-layout='phone'] .today-hero-dots {
+  right: 12px;
+  bottom: 10px;
+  gap: 4px;
+  padding: 4px 7px;
+}
+
+html[data-layout='phone'] .today-hero-dot {
+  width: 5px;
+  height: 5px;
+}
+
+html[data-layout='phone'] .today-hero-dot.on {
+  width: 15px;
+}
+
+/* ===== 右上角新版本提醒 + 暂停态进度 ===== */
+.upd-toast {
+  position: fixed;
+  top: calc(var(--inset-top, 0px) + 48px);
+  right: calc(var(--inset-right, 0px) + 14px);
+  z-index: 140;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  width: min(286px, calc(100vw - 28px));
+  padding: 10px 10px 10px 12px;
+  border-radius: 14px;
+  border: 1px solid color-mix(in srgb, var(--accent, #3b82f6) 38%, rgba(255, 255, 255, 0.1));
+  background: rgba(17, 20, 26, 0.92);
+  -webkit-backdrop-filter: blur(16px) saturate(1.3);
+  backdrop-filter: blur(16px) saturate(1.3);
+  box-shadow: 0 16px 40px rgba(0, 0, 0, 0.46);
+  color: #fff;
+  cursor: pointer;
+  animation: updToastIn 260ms cubic-bezier(0.2, 0.85, 0.25, 1) both;
+  -webkit-tap-highlight-color: transparent;
+}
+
+@keyframes updToastIn {
+  from { opacity: 0; transform: translate(16px, -8px) scale(0.97); }
+  to { opacity: 1; transform: translate(0, 0) scale(1); }
+}
+
+.upd-toast-icon {
+  flex: 0 0 auto;
+  display: grid;
+  place-items: center;
+  width: 34px;
+  height: 34px;
+  border-radius: 11px;
+  color: #fff;
+  background: linear-gradient(145deg, color-mix(in srgb, var(--accent, #3b82f6) 88%, #fff), color-mix(in srgb, var(--accent, #3b82f6) 68%, #000));
+  box-shadow: 0 6px 16px color-mix(in srgb, var(--accent, #3b82f6) 35%, transparent);
+}
+
+.upd-toast-text {
+  flex: 1 1 auto;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.upd-toast-text strong {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 12.5px;
+  font-weight: 700;
+  line-height: 1.25;
+}
+
+.upd-toast-text span {
+  color: rgba(255, 255, 255, 0.52);
+  font-size: 10.5px;
+  line-height: 1.25;
+}
+
+.upd-toast-x {
+  flex: 0 0 auto;
+  display: grid;
+  place-items: center;
+  width: 26px;
+  height: 26px;
+  padding: 0;
+  border: 0;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.06);
+  color: rgba(255, 255, 255, 0.6);
+  cursor: pointer;
+  -webkit-tap-highlight-color: transparent;
+}
+
+html[data-layout='tablet'] .upd-toast {
+  top: calc(var(--inset-top, 0px) + 54px);
+  right: calc(var(--inset-right, 0px) + 18px);
+  width: min(320px, calc(100vw - 36px));
+}
+
+.upd-progress.is-paused span {
+  opacity: 0.72;
+  background: linear-gradient(90deg, rgba(255, 255, 255, 0.45), rgba(255, 255, 255, 0.55));
+  box-shadow: none;
+}
+
+/* ===== Home refresh v2: 单栏横滑继续播放 + 手机榜单大卡 + 分类下拉 ===== */
+
+/* 继续播放合并成单栏，一行横滑；第一张占约 2/3，右侧露第二张并渐隐提示可滑 */
+.today-dock,
+html[data-layout='tablet'] .today-dock,
+html[data-layout='phone'] .today-dock {
+  display: block;
+  grid-template-columns: minmax(0, 1fr);
+  margin-bottom: 12px;
+}
+
+html[data-layout='tablet'] .today-dock {
+  margin-bottom: 16px;
+}
+
+.today-dock .today-resume {
+  padding: 8px 9px 9px 10px;
+  border-radius: 14px;
+}
+
+html[data-layout='tablet'] .today-dock .today-resume {
+  padding: 10px 12px 12px 14px;
+  border-radius: 16px;
+}
+
+html[data-layout='phone'] .today-dock .today-resume {
+  padding: 7px 8px 8px 9px;
+  border-radius: 13px;
+}
+
+.today-dock .today-resume-head,
+html[data-layout='tablet'] .today-resume-head,
+html[data-layout='phone'] .today-resume-head {
+  padding-bottom: 6px;
+}
+
+.today-dock .today-resume-scroll,
+html[data-layout='tablet'] .today-resume-scroll,
+html[data-layout='phone'] .today-resume-scroll {
+  flex: none;
+  height: auto;
+  min-height: 0;
+  width: 100%;
+  display: flex;
+  flex-direction: row;
+  align-items: stretch;
+  gap: 8px;
+  overflow-x: auto;
+  overflow-y: hidden;
+  overscroll-behavior-x: contain;
+  -webkit-overflow-scrolling: touch;
+  touch-action: pan-x;
+  scroll-snap-type: x proximity;
+  padding: 0 2px 2px 0;
+  scrollbar-width: none;
+  -webkit-mask-image: linear-gradient(90deg, #000 0, #000 calc(100% - 44px), transparent 100%);
+  mask-image: linear-gradient(90deg, #000 0, #000 calc(100% - 44px), transparent 100%);
+}
+
+html[data-layout='tablet'] .today-resume-scroll {
+  gap: 10px;
+  -webkit-mask-image: linear-gradient(90deg, #000 0, #000 calc(100% - 64px), transparent 100%);
+  mask-image: linear-gradient(90deg, #000 0, #000 calc(100% - 64px), transparent 100%);
+}
+
+html[data-layout='phone'] .today-resume-scroll {
+  gap: 6px;
+  -webkit-mask-image: linear-gradient(90deg, #000 0, #000 calc(100% - 38px), transparent 100%);
+  mask-image: linear-gradient(90deg, #000 0, #000 calc(100% - 38px), transparent 100%);
+}
+
+.today-resume-scroll::-webkit-scrollbar {
+  width: 0;
+  height: 0;
+  display: none;
+}
+
+.today-dock .today-resume-card {
+  flex: 0 0 64%;
+  width: 64%;
+  min-width: 0;
+  height: 54px;
+  box-sizing: border-box;
+  scroll-snap-align: start;
+}
+
+html[data-layout='tablet'] .today-resume-card {
+  flex: 0 0 64%;
+  width: 64%;
+  height: 84px;
+}
+
+html[data-layout='phone'] .today-resume-card {
+  flex: 0 0 64%;
+  width: 64%;
+  height: 48px;
+  padding: 4px 6px 4px 5px;
+}
+
+.today-dock .today-resume-empty {
+  flex: 1 0 100%;
+  width: 100%;
+  min-height: 48px;
+}
+
+/* 分类栏：精选好片 + 分类下拉 + 换一部 */
+.cat-chip-row {
+  overflow: visible;
+  overflow-x: visible;
+  overflow-y: visible;
+}
+
+.cat-drop {
+  position: relative;
+  flex: none;
+  display: inline-flex;
+  z-index: 2;
+}
+
+.cat-drop-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.cat-drop-btn svg {
+  opacity: 0.72;
+  transition: transform 180ms ease;
+}
+
+.cat-drop.open .cat-drop-btn svg {
+  transform: rotate(180deg);
+}
+
+.cat-drop-menu {
+  position: absolute;
+  top: calc(100% + 8px);
+  left: 0;
+  z-index: 70;
+  display: grid;
+  grid-template-columns: repeat(2, minmax(84px, 1fr));
+  gap: 6px;
+  min-width: 204px;
+  padding: 8px;
+  box-sizing: border-box;
+  border-radius: 14px;
+  border: 1px solid rgba(255, 255, 255, 0.13);
+  background: rgba(16, 19, 26, 0.97);
+  box-shadow: 0 18px 42px rgba(0, 0, 0, 0.48);
+  -webkit-backdrop-filter: blur(20px) saturate(1.25);
+  backdrop-filter: blur(20px) saturate(1.25);
+  animation: catDropIn 150ms ease both;
+}
+
+@keyframes catDropIn {
+  from { opacity: 0; transform: translateY(-4px) scale(0.98); }
+  to { opacity: 1; transform: translateY(0) scale(1); }
+}
+
+.cat-drop-item {
+  height: 34px;
+  padding: 0 10px;
+  border: 0;
+  border-radius: 9px;
+  background: transparent;
+  color: rgba(255, 255, 255, 0.7);
+  font-size: 12.5px;
+  font-weight: 600;
+  text-align: left;
+  cursor: pointer;
+  -webkit-tap-highlight-color: transparent;
+}
+
+.cat-drop-item:active {
+  background: rgba(255, 255, 255, 0.1);
+}
+
+.cat-drop-item.active {
+  background: var(--accent, #3b82f6);
+  color: #fff;
+}
+
+html[data-layout='phone'] .cat-drop-menu {
+  min-width: 194px;
+  gap: 5px;
+  padding: 7px;
+  border-radius: 13px;
+}
+
+html[data-layout='phone'] .cat-drop-item {
+  height: 31px;
+  padding: 0 9px;
+  font-size: 12px;
+}
+
+html[data-layout='tablet'] .cat-drop-menu {
+  min-width: 224px;
+  gap: 7px;
+  padding: 9px;
+}
+
+html[data-layout='tablet'] .cat-drop-item {
+  height: 36px;
+  font-size: 13px;
+}
+
+/* 手机端榜单大卡：Hero 式横图背景 + 当前三行列表 + 上方悬浮横滑迷你卡 */
+.disc-card-bg,
+.disc-card-shade,
+.disc-minis {
+  display: none;
+}
+
+html[data-layout='phone'] .disc-card {
+  min-height: 0;
+  padding-top: 100px;
+  border-color: rgba(255, 255, 255, 0.1);
+  background: linear-gradient(160deg, rgba(16, 19, 26, 0.96), rgba(10, 12, 18, 0.98));
+  box-shadow: 0 12px 30px rgba(0, 0, 0, 0.28);
+}
+
+html[data-layout='phone'] .disc-card-bg {
+  display: block;
+  position: absolute;
+  inset: 0;
+  z-index: 0;
+  background-size: cover;
+  background-position: center 28%;
+  transform: scale(1.02);
+  pointer-events: none;
+}
+
+html[data-layout='phone'] .disc-card:not(.has-backdrop) .disc-card-bg {
+  filter: blur(16px) brightness(0.55) saturate(1.1);
+  transform: scale(1.18);
+}
+
+html[data-layout='phone'] .disc-card-shade {
+  display: block;
+  position: absolute;
+  inset: 0;
+  z-index: 1;
+  pointer-events: none;
+  background: linear-gradient(
+    180deg,
+    rgba(6, 8, 12, 0.14) 0%,
+    rgba(6, 8, 12, 0.28) 28%,
+    rgba(7, 9, 13, 0.78) 62%,
+    rgba(6, 8, 12, 0.96) 100%
+  );
+}
+
+html[data-layout='phone'] .disc-card::before {
+  z-index: 3;
+}
+
+html[data-layout='phone'] .disc-card-head,
+html[data-layout='phone'] .disc-card-body {
+  position: relative;
+  z-index: 2;
+}
+
+html[data-layout='phone'] .disc-card-head {
+  padding: 8px 12px 8px 14px;
+}
+
+html[data-layout='phone'] .disc-card-title {
+  font-size: 14px;
+  text-shadow: 0 1px 8px rgba(0, 0, 0, 0.65);
+}
+
+html[data-layout='phone'] .disc-card-sub {
+  color: rgba(255, 255, 255, 0.62);
+  font-size: 10px;
+}
+
+html[data-layout='phone'] .disc-card-all {
+  border-color: rgba(255, 255, 255, 0.16);
+  background: rgba(8, 10, 14, 0.46);
+  color: rgba(255, 255, 255, 0.88);
+  -webkit-backdrop-filter: blur(10px);
+  backdrop-filter: blur(10px);
+}
+
+html[data-layout='phone'] .disc-card-body {
+  gap: 4px;
+  padding: 0 7px 8px;
+}
+
+html[data-layout='phone'] .disc-row {
+  padding: 5px 8px;
+  border: 1px solid rgba(255, 255, 255, 0.055);
+  background: rgba(8, 10, 14, 0.42);
+  -webkit-backdrop-filter: blur(8px);
+  backdrop-filter: blur(8px);
+}
+
+html[data-layout='phone'] .disc-row-meta {
+  color: rgba(255, 255, 255, 0.58);
+}
+
+html[data-layout='phone'] .disc-minis {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  position: absolute;
+  top: 8px;
+  left: 0;
+  right: 0;
+  z-index: 2;
+  height: 90px;
+  padding: 4px 14px 0;
+  box-sizing: border-box;
+  overflow-x: auto;
+  overflow-y: hidden;
+  overscroll-behavior-x: contain;
+  -webkit-overflow-scrolling: touch;
+  touch-action: pan-x;
+  scroll-snap-type: x proximity;
+  scrollbar-width: none;
+  -webkit-mask-image: linear-gradient(90deg, #000 0, #000 calc(100% - 28px), transparent 100%);
+  mask-image: linear-gradient(90deg, #000 0, #000 calc(100% - 28px), transparent 100%);
+}
+
+html[data-layout='phone'] .disc-minis::-webkit-scrollbar {
+  display: none;
+}
+
+html[data-layout='phone'] .disc-mini {
+  flex: 0 0 54px;
+  width: 54px;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: #fff;
+  text-align: left;
+  cursor: pointer;
+  scroll-snap-align: start;
+  -webkit-tap-highlight-color: transparent;
+}
+
+html[data-layout='phone'] .disc-mini-poster {
+  width: 54px;
+  height: 76px;
+  aspect-ratio: auto;
+  border-radius: 9px;
+  overflow: hidden;
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  box-shadow: 0 7px 16px rgba(0, 0, 0, 0.5);
+  background: linear-gradient(160deg, #1d222a, #14171c);
+}
+
+html[data-layout='phone'] .disc-mini-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 9px;
+  line-height: 1.25;
+  color: rgba(255, 255, 255, 0.88);
+  text-shadow: 0 1px 4px rgba(0, 0, 0, 0.85);
+}
+
+/* ===== Home refresh v3: 小卡片区可纵向滚动 + 手机榜单卡改为标题在上、只留放大迷你卡 ===== */
+
+/* 横滑队列里起手也能继续上下滚页面 */
+.today-dock .today-resume-scroll,
+html[data-layout='tablet'] .today-resume-scroll,
+html[data-layout='phone'] .today-resume-scroll {
+  touch-action: pan-x pan-y;
+}
+
+.disc-card-surface {
+  display: contents;
+}
+
+.disc-card-blur {
+  display: none;
+}
+
+html[data-layout='phone'] .disc-card {
+  gap: 7px;
+  padding-top: 0;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  box-shadow: none;
+  overflow: visible;
+}
+
+html[data-layout='phone'] .disc-card::before {
+  display: none;
+}
+
+html[data-layout='phone'] .disc-card-head {
+  padding: 0 2px;
+  min-height: 38px;
+  align-items: center;
+}
+
+html[data-layout='phone'] .disc-card-title {
+  font-size: 15px;
+  text-shadow: none;
+}
+
+html[data-layout='phone'] .disc-card-sub {
+  color: var(--text-3, rgba(255, 255, 255, 0.48));
+  font-size: 10.5px;
+  text-shadow: none;
+}
+
+html[data-layout='phone'] .disc-card-icon {
+  width: 30px;
+  height: 30px;
+  border-radius: 10px;
+}
+
+html[data-layout='phone'] .disc-card-surface {
+  display: block;
+  position: relative;
+  padding: 14px 0 16px;
+  border-radius: 16px;
+  border: 1px solid rgba(255, 255, 255, 0.1);
+  background: linear-gradient(160deg, rgba(16, 19, 26, 0.96), rgba(10, 12, 18, 0.98));
+  box-shadow: 0 12px 30px rgba(0, 0, 0, 0.28);
+  overflow: hidden;
+}
+
+html[data-layout='phone'] .disc-card-surface::before {
+  content: '';
+  position: absolute;
+  inset: 0 0 auto 0;
+  height: 2px;
+  z-index: 4;
+  background: linear-gradient(90deg, color-mix(in srgb, var(--tone) 85%, #fff), transparent 82%);
+  opacity: 0.85;
+}
+
+html[data-layout='phone'] .disc-card-bg {
+  z-index: 0;
+  filter: brightness(0.84) saturate(1.05);
+}
+
+html[data-layout='phone'] .disc-card-blur {
+  display: block;
+  position: absolute;
+  inset: 0;
+  z-index: 1;
+  pointer-events: none;
+  -webkit-backdrop-filter: blur(9px) saturate(1.05);
+  backdrop-filter: blur(9px) saturate(1.05);
+  -webkit-mask-image: linear-gradient(180deg, transparent 8%, rgba(0, 0, 0, 0.35) 42%, #000 90%);
+  mask-image: linear-gradient(180deg, transparent 8%, rgba(0, 0, 0, 0.35) 42%, #000 90%);
+}
+
+html[data-layout='phone'] .disc-card-shade {
+  z-index: 2;
+  background: linear-gradient(
+    180deg,
+    rgba(6, 8, 12, 0.08) 0%,
+    rgba(6, 8, 12, 0.2) 38%,
+    rgba(6, 8, 12, 0.5) 76%,
+    rgba(6, 8, 12, 0.72) 100%
+  );
+}
+
+html[data-layout='phone'] .disc-card-body {
+  display: none;
+}
+
+html[data-layout='phone'] .disc-minis {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  position: relative;
+  top: auto;
+  left: auto;
+  right: auto;
+  z-index: 3;
+  height: auto;
+  padding: 2px 14px 2px;
+  box-sizing: border-box;
+  overflow-x: auto;
+  overflow-y: hidden;
+  overscroll-behavior-x: contain;
+  -webkit-overflow-scrolling: touch;
+  touch-action: pan-x pan-y;
+  scroll-snap-type: none;
+  scrollbar-width: none;
+  -webkit-mask-image: linear-gradient(90deg, #000 0, #000 calc(100% - 28px), transparent 100%);
+  mask-image: linear-gradient(90deg, #000 0, #000 calc(100% - 28px), transparent 100%);
+}
+
+html[data-layout='phone'] .disc-minis::-webkit-scrollbar {
+  display: none;
+}
+
+html[data-layout='phone'] .disc-mini {
+  flex: 0 0 96px;
+  width: 96px;
+  gap: 5px;
+  scroll-snap-align: none;
+}
+
+html[data-layout='phone'] .disc-mini-poster {
+  width: 96px;
+  height: 144px;
+  aspect-ratio: 2 / 3;
+  border-radius: 11px;
+  border: 1px solid rgba(255, 255, 255, 0.15);
+  box-shadow: 0 8px 18px rgba(0, 0, 0, 0.52);
+  background: linear-gradient(160deg, #1d222a, #14171c);
+}
+
+html[data-layout='phone'] .disc-mini-name {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  overflow: hidden;
+  white-space: normal;
+  word-break: break-word;
+  text-overflow: clip;
+  min-height: 29px;
+  font-size: 11.5px;
+  line-height: 1.26;
+  color: rgba(255, 255, 255, 0.92);
+  text-shadow: 0 1px 5px rgba(0, 0, 0, 0.9);
+}
+
+/* ===== Home refresh v4: 榜单背景覆盖标题并加深模糊 / 去右侧渐隐 / 继续播放卡加高 / 手机侧栏收窄 ===== */
+
+html[data-layout='phone'] .disc-card {
+  gap: 0;
+}
+
+html[data-layout='phone'] .disc-card-surface {
+  padding: 13px 0 15px;
+}
+
+html[data-layout='phone'] .disc-card-head {
+  padding: 0 14px 10px;
+  min-height: 0;
+  z-index: 4;
+}
+
+html[data-layout='phone'] .disc-card-bg {
+  z-index: 0;
+  filter: blur(1.2px) brightness(0.82) saturate(1.06);
+  transform: scale(1.03);
+}
+
+html[data-layout='phone'] .disc-card-blur {
+  z-index: 1;
+  -webkit-backdrop-filter: blur(18px) saturate(1.1);
+  backdrop-filter: blur(18px) saturate(1.1);
+  -webkit-mask-image: linear-gradient(180deg, transparent 0%, rgba(0, 0, 0, 0.55) 26%, #000 62%);
+  mask-image: linear-gradient(180deg, transparent 0%, rgba(0, 0, 0, 0.55) 26%, #000 62%);
+}
+
+html[data-layout='phone'] .disc-card-shade {
+  z-index: 2;
+  background: linear-gradient(
+    180deg,
+    rgba(6, 8, 12, 0.24) 0%,
+    rgba(6, 8, 12, 0.3) 34%,
+    rgba(6, 8, 12, 0.52) 70%,
+    rgba(6, 8, 12, 0.72) 100%
+  );
+}
+
+html[data-layout='phone'] .disc-minis {
+  z-index: 3;
+  padding: 0 14px 2px;
+  scroll-snap-type: none;
+  -webkit-mask-image: none;
+  mask-image: none;
+}
+
+/* 继续播放卡片：加高、加粗信息层级，辨识度更高 */
+html[data-layout='phone'] .today-dock .today-resume {
+  padding: 8px 9px 9px 10px;
+}
+
+html[data-layout='phone'] .today-resume-head {
+  padding-bottom: 7px;
+  font-size: 13px;
+}
+
+html[data-layout='phone'] .today-dock .today-resume-card,
+html[data-layout='phone'] .today-resume-card {
+  height: 68px;
+  padding: 6px 9px 6px 7px;
+  gap: 9px;
+  border-radius: 12px;
+}
+
+html[data-layout='phone'] .today-resume-thumb {
+  flex: 0 0 46px;
+  width: 46px;
+  height: 46px;
+  border-radius: 9px;
+}
+
+html[data-layout='phone'] .today-resume-name {
+  font-size: 13px;
+  line-height: 1.25;
+}
+
+html[data-layout='phone'] .today-resume-meta {
+  font-size: 10px;
+  line-height: 1.25;
+}
+
+html[data-layout='phone'] .today-resume-body {
+  gap: 3px;
+}
+
+/* 手机端首页侧边栏收窄，去掉大片空当 */
+html[data-layout='phone'] .sidebar {
+  width: min(42vw, 158px);
+  padding: calc(10px + var(--inset-top)) 5px calc(10px + var(--inset-bottom));
+  box-shadow: 10px 0 28px rgba(0, 0, 0, 0.55);
+}
+
+html[data-layout='phone'] .sidebar-brand {
+  padding: 2px 2px 12px;
+  gap: 7px;
+}
+
+html[data-layout='phone'] .brand-name {
+  font-size: 14.5px;
+  white-space: nowrap;
+}
+
+html[data-layout='phone'] .brand-sub {
+  font-size: 10px;
+  white-space: nowrap;
+}
+
+html[data-layout='phone'] .sidebar-nav {
+  gap: 4px;
+}
+
+html[data-layout='phone'] .nav-item {
+  height: 44px;
+  padding: 0 7px;
+  gap: 8px;
+  font-size: 14px;
+  border-radius: 10px;
+}
+
+html[data-layout='phone'] .nav-item span:not(.nav-count) {
+  font-size: 14px;
+}
+
+html[data-layout='phone'] .nav-item.active {
+  padding-left: 8px;
+}
+
+html[data-layout='phone'] .nav-count {
+  min-width: 18px;
+  height: 17px;
+  padding: 0 5px;
+  font-size: 10px;
+}
+
+/* ===== Home refresh v5: 平板端沿用手机版榜单大卡（背景铺满标题+底部深模糊+放大迷你卡，去右侧渐隐） ===== */
+
+html[data-layout='tablet'] .home-showcase-grid {
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px;
+}
+
+html[data-layout='tablet'] .disc-card {
+  gap: 0;
+  padding-top: 0;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  box-shadow: none;
+  overflow: visible;
+}
+
+html[data-layout='tablet'] .disc-card::before {
+  display: none;
+}
+
+html[data-layout='tablet'] .disc-card-surface {
+  display: block;
+  position: relative;
+  padding: 15px 0 17px;
+  border-radius: 18px;
+  border: 1px solid rgba(255, 255, 255, 0.1);
+  background: linear-gradient(160deg, rgba(16, 19, 26, 0.96), rgba(10, 12, 18, 0.98));
+  box-shadow: 0 12px 30px rgba(0, 0, 0, 0.28);
+  overflow: hidden;
+}
+
+html[data-layout='tablet'] .disc-card-surface::before {
+  content: '';
+  position: absolute;
+  inset: 0 0 auto 0;
+  height: 2px;
+  z-index: 4;
+  background: linear-gradient(90deg, color-mix(in srgb, var(--tone) 85%, #fff), transparent 82%);
+  opacity: 0.85;
+}
+
+html[data-layout='tablet'] .disc-card-head {
+  position: relative;
+  z-index: 4;
+  padding: 0 16px 12px;
+  min-height: 0;
+  align-items: center;
+}
+
+html[data-layout='tablet'] .disc-card-title {
+  font-size: 16px;
+  text-shadow: 0 1px 8px rgba(0, 0, 0, 0.65);
+}
+
+html[data-layout='tablet'] .disc-card-sub {
+  color: rgba(255, 255, 255, 0.56);
+  font-size: 11px;
+  text-shadow: 0 1px 6px rgba(0, 0, 0, 0.6);
+}
+
+html[data-layout='tablet'] .disc-card-icon {
+  width: 32px;
+  height: 32px;
+  border-radius: 10px;
+}
+
+html[data-layout='tablet'] .disc-card-all {
+  height: 30px;
+  padding: 0 10px 0 12px;
+  border-color: rgba(255, 255, 255, 0.16);
+  background: rgba(8, 10, 14, 0.46);
+  color: rgba(255, 255, 255, 0.88);
+  font-size: 12px;
+  -webkit-backdrop-filter: blur(10px);
+  backdrop-filter: blur(10px);
+}
+
+html[data-layout='tablet'] .disc-card-bg {
+  display: block;
+  position: absolute;
+  inset: 0;
+  z-index: 0;
+  background-size: cover;
+  background-position: center 28%;
+  filter: blur(1.4px) brightness(0.82) saturate(1.06);
+  transform: scale(1.03);
+  pointer-events: none;
+}
+
+html[data-layout='tablet'] .disc-card:not(.has-backdrop) .disc-card-bg {
+  filter: blur(18px) brightness(0.55) saturate(1.1);
+  transform: scale(1.18);
+}
+
+html[data-layout='tablet'] .disc-card-blur {
+  display: block;
+  position: absolute;
+  inset: 0;
+  z-index: 1;
+  pointer-events: none;
+  -webkit-backdrop-filter: blur(20px) saturate(1.1);
+  backdrop-filter: blur(20px) saturate(1.1);
+  -webkit-mask-image: linear-gradient(180deg, transparent 0%, rgba(0, 0, 0, 0.55) 26%, #000 62%);
+  mask-image: linear-gradient(180deg, transparent 0%, rgba(0, 0, 0, 0.55) 26%, #000 62%);
+}
+
+html[data-layout='tablet'] .disc-card-shade {
+  display: block;
+  position: absolute;
+  inset: 0;
+  z-index: 2;
+  pointer-events: none;
+  background: linear-gradient(
+    180deg,
+    rgba(6, 8, 12, 0.24) 0%,
+    rgba(6, 8, 12, 0.3) 34%,
+    rgba(6, 8, 12, 0.52) 70%,
+    rgba(6, 8, 12, 0.72) 100%
+  );
+}
+
+html[data-layout='tablet'] .disc-card-body {
+  display: none;
+}
+
+html[data-layout='tablet'] .disc-minis {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  position: relative;
+  z-index: 3;
+  height: auto;
+  padding: 0 16px 2px;
+  box-sizing: border-box;
+  overflow-x: auto;
+  overflow-y: hidden;
+  overscroll-behavior-x: contain;
+  -webkit-overflow-scrolling: touch;
+  touch-action: pan-x pan-y;
+  scroll-snap-type: none;
+  scrollbar-width: none;
+  -webkit-mask-image: none;
+  mask-image: none;
+}
+
+html[data-layout='tablet'] .disc-minis::-webkit-scrollbar {
+  display: none;
+}
+
+html[data-layout='tablet'] .disc-mini {
+  flex: 0 0 29%;
+  width: 29%;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: #fff;
+  text-align: left;
+  cursor: pointer;
+  scroll-snap-align: none;
+  -webkit-tap-highlight-color: transparent;
+}
+
+html[data-layout='tablet'] .disc-mini-poster {
+  width: 100%;
+  height: auto;
+  aspect-ratio: 2 / 3;
+  border-radius: 12px;
+  overflow: hidden;
+  border: 1px solid rgba(255, 255, 255, 0.15);
+  box-shadow: 0 8px 20px rgba(0, 0, 0, 0.52);
+  background: linear-gradient(160deg, #1d222a, #14171c);
+}
+
+html[data-layout='tablet'] .disc-mini-name {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  overflow: hidden;
+  white-space: normal;
+  word-break: break-word;
+  text-overflow: clip;
+  min-height: 32px;
+  font-size: 12.5px;
+  line-height: 1.28;
+  color: rgba(255, 255, 255, 0.92);
+  text-shadow: 0 1px 5px rgba(0, 0, 0, 0.9);
+}
+
+/* ===== Home refresh v6: 继续播放横滑条允许纵向滚动链回页面 ===== */
+.today-dock .today-resume-scroll,
+html[data-layout='tablet'] .today-resume-scroll,
+html[data-layout='phone'] .today-resume-scroll {
+  overscroll-behavior-x: contain;
+  overscroll-behavior-y: auto;
+  touch-action: pan-x pan-y;
+}
+
+/* ===== Home refresh v7: 榜单大卡底部背景再加重模糊 ===== */
+html[data-layout='phone'] .disc-card-blur {
+  -webkit-backdrop-filter: blur(28px) saturate(1.12);
+  backdrop-filter: blur(28px) saturate(1.12);
+  -webkit-mask-image: linear-gradient(180deg, transparent 0%, rgba(0, 0, 0, 0.62) 22%, #000 52%);
+  mask-image: linear-gradient(180deg, transparent 0%, rgba(0, 0, 0, 0.62) 22%, #000 52%);
+}
+
+html[data-layout='tablet'] .disc-card-blur {
+  -webkit-backdrop-filter: blur(32px) saturate(1.12);
+  backdrop-filter: blur(32px) saturate(1.12);
+  -webkit-mask-image: linear-gradient(180deg, transparent 0%, rgba(0, 0, 0, 0.62) 22%, #000 52%);
+  mask-image: linear-gradient(180deg, transparent 0%, rgba(0, 0, 0, 0.62) 22%, #000 52%);
+}
+/* ===== Home refresh v8: 榜单大卡背景改为整体均匀模糊（取消渐变遮罩） ===== */
+html[data-layout='phone'] .disc-card-blur {
+  -webkit-backdrop-filter: blur(24px) saturate(1.12);
+  backdrop-filter: blur(24px) saturate(1.12);
+  -webkit-mask-image: none;
+  mask-image: none;
+}
+
+html[data-layout='tablet'] .disc-card-blur {
+  -webkit-backdrop-filter: blur(28px) saturate(1.12);
+  backdrop-filter: blur(28px) saturate(1.12);
+  -webkit-mask-image: none;
+  mask-image: none;
+}
+/* ===== Home refresh v9: 横屏（平板横屏 / 手机横屏）继续播放卡片缩窄为 2 张整卡 + 第 3 张露一半 ===== */
+@media (orientation: landscape) {
+  html[data-layout='tablet'] .today-resume-card {
+    flex: 0 0 calc((100% - 20px) / 2.5);
+    width: calc((100% - 20px) / 2.5);
+  }
+
+  html[data-layout='phone'] .today-resume-card {
+    flex: 0 0 calc((100% - 12px) / 2.5);
+    width: calc((100% - 12px) / 2.5);
+  }
+}
+/* ===== Home refresh v10: 手机横屏顶栏把状态栏高度作为顶部内边距，去掉搜索栏与分类栏之间的大空档 ===== */
+@media (orientation: landscape) and (max-height: 560px) {
+  html[data-layout='phone'] .topbar {
+    box-sizing: border-box;
+    padding-top: var(--inset-top, 0px);
+  }
+}

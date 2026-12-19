@@ -151,6 +151,12 @@ public class UpdatePlugin extends Plugin {
     }
 
     @PluginMethod
+    public void pause(PluginCall call) {
+        UpdateService.pause(getContext());
+        call.resolve();
+    }
+
+    @PluginMethod
     public void install(PluginCall call) {
         final String path = call.getString("path", "");
         final File f = new File(path);

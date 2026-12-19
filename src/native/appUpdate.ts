@@ -50,7 +50,7 @@ export function deltaInfo(info: UpdateInfo | null): { patchSize: number; fullSiz
 /* ------------------------------------------------------------------ 原生桥 */
 
 interface AppUpdateApi {
-  download(o: { lines: string[]; names: string[]; fileName: string; expectedSize?: number }): Promise<{ ok: boolean; error?: string }>
+  download(o: { lines: string[]; names: string[]; fileName: string; expectedSize?: number }): Promise<{ ok: boolean; error?: string; path?: string }>
   downloadPatch(o: {
     lines: string[]
     names: string[]
@@ -60,8 +60,9 @@ interface AppUpdateApi {
     fallbackNames: string[]
     targetFileName: string
     targetSize?: number
-  }): Promise<{ ok: boolean; error?: string }>
+  }): Promise<{ ok: boolean; error?: string; path?: string }>
   cancel(): Promise<void>
+  pause(): Promise<void>
   install(o: { path: string }): Promise<{ ok: boolean; error?: string; needPermission?: boolean }>
   openInstallSettings(): Promise<void>
   exists(o: { path: string }): Promise<{ exists: boolean; size?: number }>
@@ -83,7 +84,7 @@ export async function openInBrowser(url: string): Promise<void> {
 
 /* ------------------------------------------------------------------ 状态 */
 
-export type DlPhase = 'idle' | 'running' | 'done' | 'error'
+export type DlPhase = 'idle' | 'running' | 'paused' | 'done' | 'error'
 export type DlMode = 'full' | 'patch'
 
 export interface DlState {
@@ -165,8 +166,48 @@ export function isNative(): boolean {
 
 /** 下完的包记一笔，App 被杀掉重开还能接着装 */
 const LAST_KEY = 'mx.update.lastApk'
+/** 下到一半的进度记一笔，关弹窗 / 重开 App 都能接着下 */
+const PARTIAL_KEY = 'mx.update.partial'
+let lastPartialSave = 0
+
+function clearPartial(): void {
+  try {
+    localStorage.removeItem(PARTIAL_KEY)
+  } catch {
+    /* ignore */
+  }
+}
+
+function savePartial(force = false): void {
+  if (state.phase !== 'running' && state.phase !== 'paused') return
+  const now = Date.now()
+  if (!force && now - lastPartialSave < 800) return
+  lastPartialSave = now
+  try {
+    localStorage.setItem(
+      PARTIAL_KEY,
+      JSON.stringify({
+        version: state.version,
+        mode: state.mode,
+        percent: state.percent,
+        received: state.received,
+        total: state.total,
+        lineName: state.lineName,
+        lineIndex: state.lineIndex,
+        lineCount: state.lineCount,
+        path: state.path,
+        fullTotal: state.fullTotal,
+        patchTotal: state.patchTotal,
+        fallbackNote: state.fallbackNote
+      })
+    )
+  } catch {
+    /* 存不进去不影响下载 */
+  }
+}
 
 function persistDone(): void {
+  clearPartial()
   if (!state.path) return
   try {
     localStorage.setItem(
@@ -242,6 +283,62 @@ export async function restoreDownloaded(): Promise<void> {
   }
 }
 
+/** App 启动时：上次暂停的半成品还在就把 paused 状态挂回来 */
+export async function restorePartial(): Promise<void> {
+  if (state.phase !== 'idle' || !isNative()) return
+  let rec: {
+    version?: string
+    mode?: string
+    percent?: number
+    received?: number
+    total?: number
+    lineName?: string
+    lineIndex?: number
+    lineCount?: number
+    path?: string
+    fullTotal?: number
+    patchTotal?: number
+    fallbackNote?: string
+  } | null = null
+  try {
+    rec = JSON.parse(localStorage.getItem(PARTIAL_KEY) ?? 'null')
+  } catch {
+    rec = null
+  }
+  if (!rec?.version || !rec.path) return
+  if (compareVersion(rec.version, APP_VERSION) <= 0) {
+    clearPartial()
+    return
+  }
+  try {
+    const r = await AppUpdate.exists({ path: rec.path })
+    if (!r.exists || !r.size || r.size < 1024) {
+      clearPartial()
+      return
+    }
+    const total = rec.total || 0
+    set({
+      ...INIT,
+      phase: 'paused',
+      mode: rec.mode === 'full' ? 'full' : 'patch',
+      percent: total > 0 ? Math.min(99, Math.max(1, Math.round((r.size * 100) / total))) : rec.percent || 0,
+      received: r.size,
+      total,
+      lineName: rec.lineName ?? '',
+      lineIndex: rec.lineIndex ?? 0,
+      lineCount: rec.lineCount ?? 0,
+      path: rec.path,
+      version: rec.version,
+      fullTotal: rec.fullTotal ?? 0,
+      patchTotal: rec.patchTotal ?? 0,
+      fallbackNote: rec.fallbackNote ?? '',
+      autoSheet: false
+    })
+  } catch {
+    clearPartial()
+  }
+}
+
 let bound = false
 let binding: Promise<void> | null = null
 
@@ -279,6 +376,26 @@ async function bind(): Promise<void> {
           lineIndex: e.lineIndex ?? state.lineIndex,
           ...(m ? { mode: m } : {})
         })
+        savePartial()
+      }
+    )
+    await AppUpdate.addListener(
+      'paused',
+      (e: { path?: string; size?: number; line?: string; mode?: string; lineCount?: number }) => {
+        const m = modeOf(e.mode)
+        const received = e.size ?? state.received
+        const total = state.total || 0
+        set({
+          phase: 'paused',
+          percent: total > 0 ? Math.min(99, Math.round((received * 100) / total)) : state.percent,
+          received,
+          speed: 0,
+          path: e.path ?? state.path,
+          lineName: e.line ?? state.lineName,
+          lineCount: e.lineCount ?? state.lineCount,
+          ...(m ? { mode: m } : {})
+        })
+        savePartial(true)
       }
     )
     await AppUpdate.addListener(
@@ -338,7 +455,8 @@ export async function startUpdateDownload(
     set({ ...INIT, phase: 'error', error: '这个版本没挂 APK', version })
     return
   }
-  if (state.phase === 'running') return
+  if (state.phase === 'running' || state.phase === 'paused') return
+  clearPartial()
 
   const sourceUrl = usePatch ? (info.patchUrl as string) : (info.assetUrl as string)
   const lines = linesFor(sourceUrl, rotate)
@@ -373,6 +491,7 @@ export async function startUpdateDownload(
         targetSize: info.size ?? 0
       })
       if (!res.ok) set({ phase: 'error', error: res.error ?? '增量更新没能开始' })
+      else if (res.path) set({ path: res.path })
     } else {
       const res = await AppUpdate.download({
         lines: lines.map((l) => l.url),
@@ -381,6 +500,7 @@ export async function startUpdateDownload(
         expectedSize: info.size ?? 0
       })
       if (!res.ok) set({ phase: 'error', error: res.error ?? '下载没能开始' })
+      else if (res.path) set({ path: res.path })
     }
   } catch (err) {
     // 旧壳没有 downloadPatch（例如开发时热更新到旧 APK）直接退回完整包
@@ -393,6 +513,81 @@ export async function startUpdateDownload(
       return
     }
     set({ phase: 'error', error: (err as Error)?.message ?? '下载没能开始' })
+  }
+}
+
+/** 暂停当前下载：保留已下好的部分，稍后点「继续更新」用 Range 续传 */
+export async function pauseUpdate(): Promise<void> {
+  if (state.phase !== 'running') return
+  if (isNative()) {
+    try {
+      await AppUpdate.pause()
+    } catch {
+      /* 原生没接住就只改界面状态 */
+    }
+  }
+  set({ phase: 'paused', speed: 0 })
+  savePartial(true)
+}
+
+/** 从暂停状态继续：按当前模式（增量 / 完整包）和线路接着下 */
+export async function resumeUpdate(): Promise<void> {
+  if (state.phase !== 'paused') return
+  let info = lastInfo
+  const ver = state.version
+  if (!info || String(info.latest ?? '').replace(/^v/i, '') !== ver) {
+    try {
+      info = (await window.api.update.check()) as UpdateInfo
+      lastInfo = info
+    } catch {
+      info = null
+    }
+  }
+  if (!info?.assetUrl) {
+    set({ phase: 'error', error: '拿不到更新地址，请连网后重新检查更新' })
+    return
+  }
+  const delta = deltaInfo(info)
+  const useFull = state.mode === 'full' || !delta
+  if (!useFull && !info.patchUrl) {
+    set({ phase: 'error', error: '这个版本没有增量包，请重新检查更新' })
+    return
+  }
+  if (!isNative()) {
+    set({ phase: 'error', error: '只有 App 内才能继续下载' })
+    return
+  }
+  await bind()
+  const sourceUrl = useFull ? info.assetUrl : (info.patchUrl as string)
+  const lines = linesFor(sourceUrl, state.lineIndex || 0)
+  set({ phase: 'running', speed: 0, error: '' })
+  try {
+    if (useFull) {
+      const res = await AppUpdate.download({
+        lines: lines.map((l) => l.url),
+        names: lines.map((l) => l.name),
+        fileName: `MovieSMX-Android-v${ver || 'update'}.apk`,
+        expectedSize: info.size ?? 0
+      })
+      if (!res.ok) set({ phase: 'error', error: res.error ?? '续传没能开始' })
+      else if (res.path) set({ path: res.path })
+    } else {
+      const fullLines = linesFor(info.assetUrl as string, 0)
+      const res = await AppUpdate.downloadPatch({
+        lines: lines.map((l) => l.url),
+        names: lines.map((l) => l.name),
+        fileName: `MovieSMX-Android-v${ver || 'update'}-delta.patch`,
+        expectedSize: info.patchSize ?? 0,
+        fallbackLines: fullLines.map((l) => l.url),
+        fallbackNames: fullLines.map((l) => l.name),
+        targetFileName: `MovieSMX-Android-v${ver || 'update'}.apk`,
+        targetSize: info.size ?? 0
+      })
+      if (!res.ok) set({ phase: 'error', error: res.error ?? '续传没能开始' })
+      else if (res.path) set({ path: res.path })
+    }
+  } catch (err) {
+    set({ phase: 'error', error: (err as Error)?.message ?? '续传没能开始' })
   }
 }
 
@@ -419,7 +614,8 @@ export async function cancelUpdate(): Promise<void> {
       /* 没在下载就算了 */
     }
   }
-  if (state.phase === 'running') set({ phase: 'idle', speed: 0 })
+  clearPartial()
+  if (state.phase === 'running' || state.phase === 'paused') set({ phase: 'idle', speed: 0 })
 }
 
 /** 拉起系统安装器 */
@@ -452,7 +648,8 @@ export async function openInstallPermission(): Promise<void> {
 }
 
 export function dismissDownload(): void {
-  if (state.phase === 'running') return
+  if (state.phase === 'running' || state.phase === 'paused') return
+  clearPartial()
   if (state.phase === 'done') {
     try {
       localStorage.removeItem(LAST_KEY)

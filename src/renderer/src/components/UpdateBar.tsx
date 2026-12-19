@@ -1,10 +1,11 @@
 import { useEffect, useState, useSyncExternalStore } from 'react'
 import {
-  cancelUpdate,
   dismissDownload,
   dlState,
   installDownloaded,
   openInstallPermission,
+  pauseUpdate,
+  resumeUpdate,
   retryWithNextLine,
   subscribeDl
 } from '@native/appUpdate'
@@ -74,25 +75,29 @@ export function UpdateBar(): JSX.Element | null {
         <span className="upd-bar-title">
           {st.phase === 'running'
             ? `${st.mode === 'patch' ? '正在增量更新' : '正在下载'} v${st.version || ''}`
-            : st.phase === 'done'
-              ? `v${st.version || ''} 已下载`
-              : '下载失败'}
+            : st.phase === 'paused'
+              ? `已暂停更新 v${st.version || ''}`
+              : st.phase === 'done'
+                ? `v${st.version || ''} 已下载`
+                : '下载失败'}
         </span>
         <span className="upd-bar-pct">
           {st.phase === 'running'
             ? st.received > 0
               ? `${st.percent}%`
               : '连接中…'
-            : st.phase === 'done'
-              ? size || ''
-              : ''}
+            : st.phase === 'paused'
+              ? `${st.percent}%`
+              : st.phase === 'done'
+                ? size || ''
+                : ''}
         </span>
         <button
           type="button"
           className="upd-bar-x"
           aria-label="收起"
           onClick={() => dismissDownload()}
-          disabled={st.phase === 'running'}
+          disabled={st.phase === 'running' || st.phase === 'paused'}
         >
           <Icon name="close" size={13} />
         </button>
@@ -115,6 +120,12 @@ export function UpdateBar(): JSX.Element | null {
             {st.fallbackNote ? <span>{st.fallbackNote}</span> : null}
           </>
         ) : null}
+        {st.phase === 'paused' ? (
+          <span>
+            {got}
+            {size ? ` / ${size}` : ''} · 进度已保留，点继续更新接着下
+          </span>
+        ) : null}
         {st.phase === 'done' ? (
           <span>
             {st.needPermission
@@ -130,11 +141,19 @@ export function UpdateBar(): JSX.Element | null {
       <div className="upd-bar-actions">
         {st.phase === 'running' ? (
           <>
-            <button type="button" className="upd-bar-btn" onClick={() => void cancelUpdate()}>
-              取消
+            <button type="button" className="upd-bar-btn" onClick={() => void pauseUpdate()}>
+              暂停
             </button>
             <button type="button" className="upd-bar-btn" onClick={() => void retryWithNextLine()}>
               换线路
+            </button>
+          </>
+        ) : null}
+
+        {st.phase === 'paused' ? (
+          <>
+            <button type="button" className="upd-bar-btn is-primary" onClick={() => void resumeUpdate()}>
+              继续更新
             </button>
           </>
         ) : null}

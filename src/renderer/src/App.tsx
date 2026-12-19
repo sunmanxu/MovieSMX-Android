@@ -26,7 +26,7 @@ import { DirectPlayer } from '@/pages/DirectPlayer'
 import { init, loadLibrary, loadSubs, refreshFollows, useStore } from '@/store'
 import { applyTheme } from '@/lib/theme'
 import { App as CapApp } from '@capacitor/app'
-import { restoreDownloaded } from '@native/appUpdate'
+import { restoreDownloaded, restorePartial } from '@native/appUpdate'
 import { useLayout } from '@/lib/layout'
 
 function Layout(): JSX.Element {
@@ -93,7 +93,7 @@ function Layout(): JSX.Element {
 
   // 上次下好的安装包还在的话，把底部那条「安装」挂回来
   useEffect(() => {
-    void restoreDownloaded()
+    void restoreDownloaded().then(() => restorePartial())
   }, [])
 
   // 追剧：启动 / 回到前台时重读磁盘并检查一轮更新（后台原生任务可能已写入新集数）

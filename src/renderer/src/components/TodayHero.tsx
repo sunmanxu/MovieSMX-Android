@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { useNavigate } from 'react-router-dom'
 import type { Vod } from '@shared/types'
 import { Icon } from '@/components/Icon'
@@ -6,15 +6,11 @@ import { Poster } from '@/components/Poster'
 import { imgCss } from '@/lib/img'
 import { fmtTime, tidyText, watchPercent } from '@/lib/format'
 import { metaKeyOf } from '@/lib/rating'
-import { useLayout } from '@/lib/layout'
 import { useStore } from '@/store'
 
 const INTERVAL = 6500
-/** 每日候选总数（Hero 大卡在这 10 部里自动轮换） */
-const PICK_COUNT = 10
-/** 迷你卡竖构图的最小宽度：手机按 50% 栏宽显示 2 张，平板按 60% 栏宽自适应 5~6 张 */
-const PHONE_MINI_MIN_WIDTH = 64
-const TABLET_MINI_MIN_WIDTH = 98
+/** 每日候选总数：Hero 大卡在这 6 部里自动轮换，右下角 6 个指示点一一对应 */
+const PICK_COUNT = 6
 
 type BackdropApi = (name: string, year: string) => Promise<{ url: string } | null>
 
@@ -44,19 +40,15 @@ interface TodayHeroProps {
 }
 
 /**
- * 首页「今日精选」Hero：每天从片库里抽 5 部候选，
- * 右下角一次展示 3 张迷你卡，自动轮流切换，也可以点卡片手动切换；
- * 手机端竖排、平板端横排；
- * 每部片的横图多线路抓取，失败再回退竖版封面模糊垫底。
- * 支持「换一张图 / 不感兴趣 / 换一批」，各分类各自记录候选与批次。
+ * 首页「今日精选」Hero：
+ * - 每天抽 6 部候选，自动轮播，支持左右滑动切换，右下角圆点同步指示；
+ * - Hero 下方是单栏「继续播放」横滑队列，单卡约占 2/3 宽，右侧露下一张并渐隐；
+ * - 每部片的横图多线路抓取，失败再回退竖版封面模糊垫底。
  */
 export function TodayHero({ list, cat = 'picks', eyebrow }: TodayHeroProps): JSX.Element | null {
   const navigate = useNavigate()
-  const layout = useLayout()
   const ratings = useStore((s) => s.ratings)
   const history = useStore((s) => s.history)
-  const minisRef = useRef<HTMLDivElement>(null)
-  const [slotCount, setSlotCount] = useState(() => (layout.effective === 'tablet' ? 6 : 2))
   const resumeItems = useMemo(
     () => history.map((group) => ({ group, item: group.items[0] })).filter((x) => Boolean(x.item)),
     [history]
@@ -80,54 +72,20 @@ export function TodayHero({ list, cat = 'picks', eyebrow }: TodayHeroProps): JSX
     return Array.from({ length: n }, (_, i) => pool[(start + i) % pool.length]).filter(Boolean)
   }, [list, day])
 
-  /* 按迷你卡窗口的实际宽度算一次能放几张竖构图迷你卡（平板 5~6 张，手机 2 张） */
-  const miniSlots = Math.max(1, Math.min(slotCount, Math.max(1, picks.length)))
-  const hasMiniWindow = picks.length > 0
-  useLayoutEffect(() => {
-    const el = minisRef.current
-    if (!el) return
-    const measure = (): void => {
-      const cs = getComputedStyle(el)
-      const padX = (Number.parseFloat(cs.paddingLeft) || 0) + (Number.parseFloat(cs.paddingRight) || 0)
-      const gap = Number.parseFloat(cs.columnGap || cs.gap) || 0
-      const inner = Math.max(0, el.clientWidth - padX)
-      const minW = layout.effective === 'tablet' ? TABLET_MINI_MIN_WIDTH : PHONE_MINI_MIN_WIDTH
-      const n = Math.max(1, Math.floor((inner + gap) / (minW + gap)))
-      setSlotCount((prev) => (prev === n ? prev : n))
-    }
-    measure()
-    const ro = typeof ResizeObserver !== 'undefined' ? new ResizeObserver(measure) : null
-    ro?.observe(el)
-    window.addEventListener('resize', measure)
-    return () => {
-      ro?.disconnect()
-      window.removeEventListener('resize', measure)
-    }
-  }, [layout.effective, hasMiniWindow])
-
   const [active, setActive] = useState(0)
-  const [miniStart, setMiniStart] = useState(0)
   const [paused, setPaused] = useState(false)
+  const [dragging, setDragging] = useState(false)
   const [backdrops, setBackdrops] = useState<Record<string, string>>({})
   const [intros, setIntros] = useState<Record<string, string>>({})
   const introInflight = useRef<Set<string>>(new Set())
-  const [dragging, setDragging] = useState(false)
-  const [dragOffset, setDragOffset] = useState(0)
-  const dragRef = useRef<{
-    id: number
-    x: number
-    y: number
-    moved: boolean
-    step: number
-  } | null>(null)
   const inflight = useRef<Set<string>>(new Set())
   const loadedKeys = useRef<Set<string>>(new Set())
   const mounted = useRef(true)
-  const suppressMiniClick = useRef(false)
+  const swipeRef = useRef<{ id: number; x: number; y: number; axis: '' | 'h' | 'v' } | null>(null)
+  const suppressClick = useRef(false)
+  const suppressTimer = useRef(0)
 
   const safeActive = picks.length ? Math.min(active, picks.length - 1) : 0
-  const maxMiniStart = Math.max(0, picks.length - miniSlots)
-  const miniStartSafe = Math.max(0, Math.min(maxMiniStart, miniStart))
   const vod = picks[safeActive] ?? null
   const vodKey = vod ? `${vod.siteId}-${vod.vodId}` : ''
   const picksKey = picks.map((v) => `${v.siteId}:${v.vodId}`).join('|')
@@ -177,8 +135,7 @@ export function TodayHero({ list, cat = 'picks', eyebrow }: TodayHeroProps): JSX
     const reset = (): void => {
       setPaused(false)
       setDragging(false)
-      setDragOffset(0)
-      dragRef.current = null
+      swipeRef.current = null
     }
     window.addEventListener('blur', reset)
     return () => window.removeEventListener('blur', reset)
@@ -186,25 +143,8 @@ export function TodayHero({ list, cat = 'picks', eyebrow }: TodayHeroProps): JSX
 
   useEffect(() => {
     setActive(0)
-    setMiniStart(0)
   }, [day, picks.length, cat])
 
-  /* 自动轮换或点击切到窗口外的候选时，让迷你卡窗口平滑跟过去 */
-  useEffect(() => {
-    if (!picks.length) return
-    if (picks.length <= miniSlots) {
-      if (miniStart !== 0) setMiniStart(0)
-      return
-    }
-    const maxStart = picks.length - miniSlots
-    let next = miniStartSafe
-    if (safeActive < next) next = safeActive
-    else if (safeActive > next + miniSlots - 1) next = safeActive - (miniSlots - 1)
-    next = Math.max(0, Math.min(maxStart, next))
-    if (next !== miniStartSafe) setMiniStart(next)
-  }, [safeActive, picks.length, miniSlots, miniStart, miniStartSafe])
-
-  
   /* 当前候选立即加载横图；失败时自动重试两次，避免一次网络抖动让 Hero 一直是模糊海报 */
   const [stillAttempt, setStillAttempt] = useState(0)
   useEffect(() => {
@@ -268,82 +208,70 @@ export function TodayHero({ list, cat = 'picks', eyebrow }: TodayHeroProps): JSX
     return () => window.clearTimeout(timer)
   }, [safeActive, paused, dragging, picks.length])
 
+  useEffect(
+    () => () => {
+      window.clearTimeout(suppressTimer.current)
+    },
+    []
+  )
+
   if (!vod) return null
 
-  /* 迷你卡左右滑动：轨道上始终有全部候选，窗口只显示 3 张；滑一次平滑挪一格 */
-  const shiftMinis = (step: number): void => {
+  const shiftHero = (step: number): void => {
     if (picks.length < 2) return
-    const len = picks.length
-    if (len <= miniSlots) {
-      setActive((safeActive + step + len) % len)
-      return
-    }
-    const maxStart = len - miniSlots
-    const cur = Math.max(0, Math.min(maxStart, miniStartSafe))
-    const next = Math.max(0, Math.min(maxStart, cur + step))
-    if (next === cur) return
-    setMiniStart(next)
-    /* 当前大片如果被滑出窗口，就选中新进入视野的那张 */
-    if (safeActive < next) setActive(next)
-    else if (safeActive > next + miniSlots - 1) setActive(next + miniSlots - 1)
+    setActive((i) => (i + step + picks.length) % picks.length)
   }
 
-  const onMinisPointerDown = (e: React.PointerEvent<HTMLDivElement>): void => {
+  const onHeroPointerDown = (e: React.PointerEvent<HTMLElement>): void => {
     if (e.pointerType === 'mouse' && e.button !== 0) return
+    if (e.pointerType !== 'mouse' && !e.isPrimary) return
     if (picks.length < 2) return
-    const track = e.currentTarget.querySelector('.today-mini-track') as HTMLElement | null
-    const card = e.currentTarget.querySelector('.today-mini') as HTMLElement | null
-    const style = track ? getComputedStyle(track) : null
-    const vertical = style?.flexDirection === 'column'
-    const gap = Number.parseFloat((vertical ? style?.rowGap : style?.columnGap) || '0') || 0
-    const size = card ? (vertical ? card.offsetHeight : card.offsetWidth) : 80
-    dragRef.current = { id: e.pointerId, x: e.clientX, y: e.clientY, moved: false, step: size + gap }
+    swipeRef.current = { id: e.pointerId, x: e.clientX, y: e.clientY, axis: '' }
   }
 
-  const onMinisPointerMove = (e: React.PointerEvent<HTMLDivElement>): void => {
-    const d = dragRef.current
-    if (!d || d.id !== e.pointerId) return
-    const dx = e.clientX - d.x
-    const dy = e.clientY - d.y
-    if (!d.moved) {
-      if (Math.abs(dx) < 6 && Math.abs(dy) < 6) return
-      if (Math.abs(dy) > Math.abs(dx)) {
-        dragRef.current = null
+  const onHeroPointerMove = (e: React.PointerEvent<HTMLElement>): void => {
+    const s = swipeRef.current
+    if (!s || s.id !== e.pointerId) return
+    const dx = e.clientX - s.x
+    const dy = e.clientY - s.y
+    if (!s.axis) {
+      if (Math.hypot(dx, dy) < 8) return
+      if (Math.abs(dx) > Math.abs(dy) * 1.2) {
+        s.axis = 'h'
+        setDragging(true)
+        try {
+          e.currentTarget.setPointerCapture(e.pointerId)
+        } catch {
+          /* ignore */
+        }
+      } else {
+        s.axis = 'v'
+        swipeRef.current = null
         return
       }
-      d.moved = true
-      setDragging(true)
-      try {
-        e.currentTarget.setPointerCapture(e.pointerId)
-      } catch {
-        /* ignore */
-      }
     }
-    const limit = Math.max(20, d.step * 0.92)
-    setDragOffset(Math.max(-limit, Math.min(limit, dx * 0.9)))
+    if (s.axis === 'h' && e.cancelable) e.preventDefault()
   }
 
-  const finishMinisDrag = (e: React.PointerEvent<HTMLDivElement>, cancelled: boolean): void => {
-    const d = dragRef.current
-    if (!d || d.id !== e.pointerId) return
-    dragRef.current = null
-    if (!d.moved) return
+  const finishHeroSwipe = (e: React.PointerEvent<HTMLElement>, cancelled: boolean): void => {
+    const s = swipeRef.current
+    if (!s || s.id !== e.pointerId) return
+    swipeRef.current = null
     setDragging(false)
-    setDragOffset(0)
     try {
       e.currentTarget.releasePointerCapture(e.pointerId)
     } catch {
       /* ignore */
     }
-    suppressMiniClick.current = true
-    window.setTimeout(() => {
-      suppressMiniClick.current = false
-    }, 260)
-    if (cancelled) return
-    const dx = e.clientX - d.x
-    const threshold = Math.min(28, Math.max(18, d.step * 0.24))
-    if (dx <= -threshold) shiftMinis(1)
-    else if (dx >= threshold) shiftMinis(-1)
+    if (cancelled || s.axis !== 'h') return
+    const dx = e.clientX - s.x
+    if (Math.abs(dx) < 42) return
+    suppressClick.current = true
+    window.clearTimeout(suppressTimer.current)
+    suppressTimer.current = window.setTimeout(() => {
+      suppressClick.current = false
+    }, 320)
+    shiftHero(dx < 0 ? 1 : -1)
   }
 
   const open = (): void => {
@@ -367,6 +295,17 @@ export function TodayHero({ list, cat = 'picks', eyebrow }: TodayHeroProps): JSX
         onPointerLeave={(e) => {
           if (e.pointerType === 'mouse' && window.matchMedia('(hover: hover) and (pointer: fine)').matches) {
             setPaused(false)
+          }
+        }}
+        onPointerDown={onHeroPointerDown}
+        onPointerMove={onHeroPointerMove}
+        onPointerUp={(e) => finishHeroSwipe(e, false)}
+        onPointerCancel={(e) => finishHeroSwipe(e, true)}
+        onClickCapture={(e) => {
+          if (suppressClick.current) {
+            e.preventDefault()
+            e.stopPropagation()
+            suppressClick.current = false
           }
         }}
       >
@@ -401,6 +340,23 @@ export function TodayHero({ list, cat = 'picks', eyebrow }: TodayHeroProps): JSX
             </button>
           </div>
         </div>
+
+        {picks.length > 1 ? (
+          <div className="today-hero-dots" role="tablist" aria-label="切换今日精选">
+            {picks.map((item, i) => (
+              <button
+                key={`${item.siteId}-${item.vodId}`}
+                type="button"
+                role="tab"
+                aria-selected={i === safeActive}
+                aria-label={`第 ${i + 1} 部：${item.name}`}
+                title={item.name}
+                className={`today-hero-dot${i === safeActive ? ' on' : ''}`}
+                onClick={() => setActive(i)}
+              />
+            ))}
+          </div>
+        ) : null}
 
         <div className="today-hero-progress" aria-hidden="true">
           <i
@@ -466,57 +422,6 @@ export function TodayHero({ list, cat = 'picks', eyebrow }: TodayHeroProps): JSX
             )}
           </div>
         </section>
-
-        <div
-          ref={minisRef}
-          className={`today-minis${dragging ? ' is-dragging' : ''}`}
-          style={{ '--mini-slots': String(miniSlots) } as React.CSSProperties}
-          onPointerDown={onMinisPointerDown}
-          onPointerMove={onMinisPointerMove}
-          onPointerUp={(e) => finishMinisDrag(e, false)}
-          onPointerCancel={(e) => finishMinisDrag(e, true)}
-          onClickCapture={(e) => {
-            if (suppressMiniClick.current) {
-              e.preventDefault()
-              e.stopPropagation()
-            }
-          }}
-        >
-          <div className="today-mini-viewport">
-            <div
-              className="today-mini-track"
-              role="tablist"
-              aria-label={`${label}候选，可左右滑动切换`}
-              style={
-                {
-                  '--mini-index': miniStartSafe,
-                  '--mini-drag': `${dragOffset}px`
-                } as React.CSSProperties
-              }
-            >
-              {picks.map((item, i) => {
-                const on = i === safeActive
-                const rt = ratings[metaKeyOf(item.name, item.year)]?.douban ?? 0
-                return (
-                  <button
-                    key={`${item.siteId}-${item.vodId}`}
-                    type="button"
-                    role="tab"
-                    aria-selected={on}
-                    className={`today-mini${on ? ' on' : ''}`}
-                    title={item.name}
-                    onClick={() => setActive(i)}
-                  >
-                    <span className="today-mini-thumb" style={{ backgroundImage: imgCss(item.pic) }}>
-                      {rt > 0 ? <em className="today-mini-score">{rt.toFixed(1)}</em> : null}
-                    </span>
-                    <span className="today-mini-name">{item.name}</span>
-                  </button>
-                )
-              })}
-            </div>
-          </div>
-        </div>
       </div>
     </>
   )

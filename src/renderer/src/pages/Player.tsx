@@ -1686,6 +1686,7 @@ export function Player(): JSX.Element {
         vodId: resVodId,
         name: detail?.name ?? '',
         pic: detail?.pic ?? '',
+        typeName: detail?.typeName ?? '',
         lineIndex,
         epIndex,
         epName: episode.name,

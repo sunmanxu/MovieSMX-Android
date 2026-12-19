@@ -1,6 +1,6 @@
 {
   "name": "moviesmx-unified",
-  "version": "1.0.9",
+  "version": "1.1.0",
   "private": true,
   "type": "module",
   "description": "MovieSMX 安卓融合版 — 自动识别手机/平板布局",

@@ -3,6 +3,7 @@ import { createPortal } from 'react-dom'
 import type { CatKey, RatingHint, SiteCatKey, Vod } from '@shared/types'
 import { VodCard } from '@/components/VodCard'
 import { TodayHero } from '@/components/TodayHero'
+import { HomeShowcase } from '@/components/HomeShowcase'
 import { Icon } from '@/components/Icon'
 import { primeRatings, useStore } from '@/store'
 import { metaKeyOf } from '@/lib/rating'
@@ -179,12 +180,36 @@ export function Categories(): JSX.Element {
     () => CHIPS.filter((c) => (c.key === 'picks' ? showPicks : isIp(c.key) ? showIp : true)),
     [showPicks, showIp]
   )
+  const [catMenuOpen, setCatMenuOpen] = useState(false)
+  const menuWrapRef = useRef<HTMLDivElement>(null)
 
   // 设置里把当前分类关掉时自动退回一个可见分类
   useEffect(() => {
     if (cat === 'picks' && !showPicks) setCat('movie')
     else if (isIp(cat) && !showIp) setCat('movie')
   }, [cat, showPicks, showIp])
+
+  /* 分类下拉：点外部 / Esc 关闭，切换分类后自动收起 */
+  useEffect(() => {
+    if (!catMenuOpen) return
+    const onDown = (e: PointerEvent): void => {
+      const el = menuWrapRef.current
+      if (el && !el.contains(e.target as Node)) setCatMenuOpen(false)
+    }
+    const onKey = (e: KeyboardEvent): void => {
+      if (e.key === 'Escape') setCatMenuOpen(false)
+    }
+    window.addEventListener('pointerdown', onDown, true)
+    window.addEventListener('keydown', onKey)
+    return () => {
+      window.removeEventListener('pointerdown', onDown, true)
+      window.removeEventListener('keydown', onKey)
+    }
+  }, [catMenuOpen])
+
+  useEffect(() => {
+    setCatMenuOpen(false)
+  }, [cat])
 
   /** 精选好片（名作墙）：先用上次的缓存秒开，再按批往后补新搜到的 */
   const [mix, setMix] = useState<Vod[]>(() => readMixCache())
@@ -363,7 +388,7 @@ export function Categories(): JSX.Element {
         if (list.length) apply(list)
         else {
           setMix((prev) => {
-            if (!prev.length) setMixErr('这一批没搜到，点「换一批」再试试')
+            if (!prev.length) setMixErr('这一批没搜到，点「换一部」再试试')
             return prev
           })
         }
@@ -453,7 +478,7 @@ export function Categories(): JSX.Element {
     const t = e.target as Element | null
     if (
       t?.closest(
-        '#catbar-host, .cat-bar, .chip-row, .today-dock, .today-resume, .today-minis, .sidebar, .topbar, .seg, .switch, input, textarea, select'
+        '#catbar-host, .cat-bar, .chip-row, .today-hero, .today-dock, .today-resume, .today-minis, .home-showcase, .disc-sheet-mask, .sidebar, .topbar, .seg, .switch, input, textarea, select'
       )
     )
       return
@@ -506,33 +531,66 @@ export function Categories(): JSX.Element {
 
   const catBar = (
     <div className="cat-bar" ref={barRef}>
-      <div className="chip-row" role="tablist" aria-label="片源分类">
-        {visibleChips.map((c) => (
+      <div className="chip-row cat-chip-row" role="tablist" aria-label="片源分类">
+        {visibleChips.some((c) => c.key === 'picks') ? (
           <button
-            key={c.key}
             type="button"
             role="tab"
-            aria-selected={cat === c.key}
-            className={`chip${cat === c.key ? ' active' : ''}`}
+            aria-selected={cat === 'picks'}
+            className={`chip${cat === 'picks' ? ' active' : ''}`}
             onClick={() => {
-              if (c.key !== cat) setCat(c.key)
+              setCatMenuOpen(false)
+              if (cat !== 'picks') setCat('picks')
             }}
           >
-            {c.label}
+            精选好片
           </button>
-        ))}
+        ) : null}
+        <div className={`cat-drop${catMenuOpen ? ' open' : ''}`} ref={menuWrapRef}>
+          <button
+            type="button"
+            className={`chip cat-drop-btn${cat !== 'picks' ? ' active' : ''}`}
+            aria-haspopup="listbox"
+            aria-expanded={catMenuOpen}
+            onClick={() => setCatMenuOpen((v) => !v)}
+          >
+            <span>{cat === 'picks' ? '分类' : CHIPS.find((c) => c.key === cat)?.label ?? '分类'}</span>
+            <Icon name="chevron-down" size={12} />
+          </button>
+          {catMenuOpen ? (
+            <div className="cat-drop-menu" role="listbox" aria-label="选择分类">
+              {visibleChips
+                .filter((c) => c.key !== 'picks')
+                .map((c) => (
+                  <button
+                    key={c.key}
+                    type="button"
+                    role="option"
+                    aria-selected={cat === c.key}
+                    className={`cat-drop-item${cat === c.key ? ' active' : ''}`}
+                    onClick={() => {
+                      setCatMenuOpen(false)
+                      if (c.key !== cat) setCat(c.key)
+                    }}
+                  >
+                    {c.label}
+                  </button>
+                ))}
+            </div>
+          ) : null}
+        </div>
         {cat === 'picks' ? (
           <span className="chip-extra" role="group" aria-label="精选好片操作">
             {mix.length ? <span className="cat-count">{mix.length} 部</span> : null}
             <button
               type="button"
               className="btn btn-sm cat-shuffle"
-              title="换一批：重新抽一屏名作"
+              title="换一部：重新抽一屏名作"
               disabled={mixLoading}
               onClick={() => setMixSalt((n) => n + 1)}
             >
               {mixLoading ? <span className="spin" /> : <Icon name="refresh" size={12} />}{' '}
-              {mixLoading ? '正在加载…' : '换一批'}
+              {mixLoading ? '正在加载…' : '换一部'}
             </button>
           </span>
         ) : null}
@@ -602,6 +660,7 @@ export function Categories(): JSX.Element {
       {cat === 'picks' ? (
         <section className="picks-page" aria-label="精选好片">
           {showHero && mix.length ? <TodayHero list={mix} cat="picks" eyebrow={HERO_EYEBROW.picks} /> : null}
+          {showHero ? <HomeShowcase /> : null}
           {mix.length ? (
             <div className={`home-grid cat-grid${homeCols ? ` cols-${homeCols}` : ''}`}>
               {mix.map((vod, i) => (
@@ -622,9 +681,9 @@ export function Categories(): JSX.Element {
           ) : (
             <div className="cat-empty">
               <Icon name="star" size={24} />
-              <p>{mixErr || '没抽到能播的名作，点右上角「换一批」'}</p>
+              <p>{mixErr || '没抽到能播的名作，点右上角「换一部」'}</p>
               <button type="button" className="btn btn-sm" onClick={() => setMixSalt((n) => n + 1)}>
-                <Icon name="refresh" size={13} /> 换一批
+                <Icon name="refresh" size={13} /> 换一部
               </button>
             </div>
           )}

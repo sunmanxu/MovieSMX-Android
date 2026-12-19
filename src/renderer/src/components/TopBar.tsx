@@ -12,6 +12,7 @@ export function TopBar({ onMenu }: { onMenu: () => void }): JSX.Element {
   const info = useStore((s) => s.info)
   const [wd, setWd] = useState('')
   const [updOpen, setUpdOpen] = useState(false)
+  const [updToast, setUpdToast] = useState(false)
   const [lookOpen, setLookOpen] = useState(false)
   /** idle 还没查 / checking 查着 / new 有新版本 / latest 已经最新 / fail 查不到 */
   const [upd, setUpd] = useState<'idle' | 'checking' | 'new' | 'latest' | 'fail'>('idle')
@@ -26,6 +27,7 @@ export function TopBar({ onMenu }: { onMenu: () => void }): JSX.Element {
         if (r.hasUpdate) {
           setLatest(r.latest ?? '')
           setUpd('new')
+          setUpdToast(true)
         } else {
           setUpd(r.ok ? 'latest' : 'fail')
         }
@@ -116,6 +118,7 @@ export function TopBar({ onMenu }: { onMenu: () => void }): JSX.Element {
    */
   function onUpdClick(): void {
     if (upd === 'checking') return
+    setUpdToast(false)
     setUpdOpen(true)
   }
 
@@ -183,6 +186,38 @@ export function TopBar({ onMenu }: { onMenu: () => void }): JSX.Element {
         />
       ) : null}
     </header>
+    {updToast && upd === 'new' && !updOpen
+      ? createPortal(
+          <div
+            className="upd-toast"
+            role="status"
+            onClick={() => {
+              setUpdToast(false)
+              setUpdOpen(true)
+            }}
+          >
+            <span className="upd-toast-icon">
+              <Icon name="download" size={16} />
+            </span>
+            <div className="upd-toast-text">
+              <strong>发现新版本{latest ? ` v${latest}` : ''}</strong>
+              <span>点击查看更新内容</span>
+            </div>
+            <button
+              type="button"
+              className="upd-toast-x"
+              aria-label="关闭更新提醒"
+              onClick={(e) => {
+                e.stopPropagation()
+                setUpdToast(false)
+              }}
+            >
+              <Icon name="close" size={13} />
+            </button>
+          </div>,
+          document.body
+        )
+      : null}
     {lookOpen
       ? createPortal(
           <div
