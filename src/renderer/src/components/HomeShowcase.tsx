@@ -3,7 +3,6 @@ import { createPortal } from 'react-dom'
 import { useNavigate } from 'react-router-dom'
 import type { CatKey, Vod } from '@shared/types'
 import { Icon } from '@/components/Icon'
-import type { IconName } from '@/components/Icon'
 import { Poster } from '@/components/Poster'
 import { imgCss } from '@/lib/img'
 import { useLayout } from '@/lib/layout'
@@ -43,11 +42,11 @@ function readCache(): ShowcaseCache | null {
   }
 }
 
-function cacheFresh(c: ShowcaseCache | null): boolean {
+function cacheFresh(c: ShowcaseCache | null, keys: CatKey[] = FEED_KEYS): boolean {
   return Boolean(
     c &&
       Date.now() - c.at < CACHE_TTL &&
-      FEED_KEYS.every((k) => Array.isArray(c.feeds[k]) && (c.feeds[k] as Vod[]).length > 0)
+      keys.every((k) => Array.isArray(c.feeds[k]) && (c.feeds[k] as Vod[]).length > 0)
   )
 }
 
@@ -106,18 +105,17 @@ interface CardDef {
   title: string
   sub: string
   tone: string
-  icon: IconName
   feed: CatKey
   mode: 'latest' | 'rated'
 }
 
 const CARDS: CardDef[] = [
-  { id: 'new-movie', title: '近期新片', sub: '院线 / 新上电影', tone: 'blue', icon: 'clock', feed: 'movie', mode: 'latest' },
-  { id: 'new-tv', title: '近期新剧', sub: '热播剧集更新', tone: 'violet', icon: 'tv', feed: 'tv', mode: 'latest' },
-  { id: 'new-show', title: '近期新综艺', sub: '每周下饭综艺', tone: 'amber', icon: 'sparkle', feed: 'show', mode: 'latest' },
-  { id: 'top-movie', title: '豆瓣高分电影', sub: '口碑电影榜', tone: 'rose', icon: 'douban', feed: 'movie', mode: 'rated' },
-  { id: 'top-tv', title: '豆瓣高分剧集', sub: '高分好剧榜', tone: 'teal', icon: 'douban', feed: 'tv', mode: 'rated' },
-  { id: 'doc-pick', title: '纪录片精选', sub: '高分纪录片', tone: 'green', icon: 'star', feed: 'doc', mode: 'rated' }
+  { id: 'new-movie', title: '近期新片', sub: '院线 / 新上电影', tone: 'blue', feed: 'movie', mode: 'latest' },
+  { id: 'new-tv', title: '近期新剧', sub: '热播剧集更新', tone: 'violet', feed: 'tv', mode: 'latest' },
+  { id: 'new-show', title: '近期新综艺', sub: '每周下饭综艺', tone: 'amber', feed: 'show', mode: 'latest' },
+  { id: 'top-movie', title: '豆瓣高分电影', sub: '口碑电影榜', tone: 'rose', feed: 'movie', mode: 'rated' },
+  { id: 'top-tv', title: '豆瓣高分剧集', sub: '高分好剧榜', tone: 'teal', feed: 'tv', mode: 'rated' },
+  { id: 'doc-pick', title: '纪录片精选', sub: '高分纪录片', tone: 'green', feed: 'doc', mode: 'rated' }
 ]
 
 interface CardView {
@@ -138,14 +136,21 @@ interface CardView {
 export function HomeShowcase(): JSX.Element | null {
   const navigate = useNavigate()
   const ratings = useStore((s) => s.ratings)
+  const lite = useStore((s) => Boolean(s.settings.liteMode || s.settings.ultraLite))
   const layout = useLayout()
-  /** 平板和横屏控制每卡海报数量，避免挤在一起或最后一张被裁掉 */
-  const miniCount = layout.effective === 'tablet' || layout.width > layout.height ? 6 : 8
+  /** 精简模式：卡片 6→2（只留近期新片/新剧），迷你海报 8→3，只请求用到的分类 */
+  const visibleCards = useMemo(() => (lite ? CARDS.slice(0, 2) : CARDS), [lite])
+  const activeFeeds = useMemo(
+    () => Array.from(new Set(visibleCards.map((c) => c.feed))),
+    [visibleCards]
+  )
+  const miniCount = lite ? 3 : layout.effective === 'tablet' || layout.width > layout.height ? 6 : 8
+  const previewCount = lite ? 2 : 3
   const initialCache = useMemo(() => readCache(), [])
   const [feeds, setFeeds] = useState<Partial<Record<CatKey, Vod[]>>>(() => initialCache?.feeds ?? {})
   const feedsRef = useRef(feeds)
   feedsRef.current = feeds
-  const [loading, setLoading] = useState<boolean>(() => !cacheFresh(initialCache))
+  const [loading, setLoading] = useState<boolean>(() => !cacheFresh(initialCache, activeFeeds))
   const [stale, setStale] = useState(false)
   const [refreshTick, setRefreshTick] = useState(0)
   const [openId, setOpenId] = useState<string>('')
@@ -163,13 +168,13 @@ export function HomeShowcase(): JSX.Element | null {
 
   useEffect(() => {
     const cached = readCache()
-    if (refreshTick === 0 && cacheFresh(cached)) {
+    if (refreshTick === 0 && cacheFresh(cached, activeFeeds)) {
       setLoading(false)
       setStale(false)
       return
     }
     let alive = true
-    let pending = FEED_KEYS.length
+    let pending = activeFeeds.length
     let failed = false
     setLoading(true)
     setStale(false)
@@ -179,7 +184,7 @@ export function HomeShowcase(): JSX.Element | null {
       pending -= 1
       if (pending > 0) return
       const latest = feedsRef.current
-      const hasAny = FEED_KEYS.some((k) => (latest[k]?.length ?? 0) > 0)
+      const hasAny = activeFeeds.some((k) => (latest[k]?.length ?? 0) > 0)
       loadedAt.current = failed ? cached?.at ?? loadedAt.current : Date.now()
       setLoading(false)
       setStale(failed && hasAny)
@@ -210,11 +215,11 @@ export function HomeShowcase(): JSX.Element | null {
           }
         })
     }
-    for (const key of FEED_KEYS) load(key, 0)
+    for (const key of activeFeeds) load(key, 0)
     return () => {
       alive = false
     }
-  }, [refreshTick])
+  }, [refreshTick, activeFeeds])
 
   /* 只把非空片单合并进缓存；整批成功才刷新时间戳，失败时保留旧 at，下次启动仍会重试 */
   useEffect(() => {
@@ -230,7 +235,7 @@ export function HomeShowcase(): JSX.Element | null {
       }
     }
     if (!changed) return
-    const allReady = FEED_KEYS.every((k) => (merged[k]?.length ?? 0) > 0)
+    const allReady = activeFeeds.every((k) => (merged[k]?.length ?? 0) > 0)
     const at = allReady && loadedAt.current ? loadedAt.current : prev?.at ?? loadedAt.current ?? Date.now()
     try {
       const payload: ShowcaseCache = { at, feeds: merged }
@@ -238,7 +243,7 @@ export function HomeShowcase(): JSX.Element | null {
     } catch {
       /* 缓存写失败不影响展示 */
     }
-  }, [feeds, loading])
+  }, [feeds, loading, activeFeeds])
 
   const day = Math.floor(Date.now() / 86400000)
 
@@ -248,7 +253,8 @@ export function HomeShowcase(): JSX.Element | null {
     const latestByFeed: Partial<Record<CatKey, Vod[]>> = {}
     for (const key of FEED_KEYS) latestByFeed[key] = sortLatest(normalized[key] ?? [])
 
-    return CARDS.map((def, idx) => {
+    const cardDefs = visibleCards
+    return cardDefs.map((def, idx) => {
       const raw = normalized[def.feed] ?? []
       let all: Vod[]
       if (def.mode === 'latest') {
@@ -262,7 +268,7 @@ export function HomeShowcase(): JSX.Element | null {
           })
         all = rated.length ? rated : latestByFeed[def.feed] ?? []
       }
-      const preview = pickDeterministic(all, 3, day * 31 + idx * 97 + 7)
+      const preview = pickDeterministic(all, previewCount, day * 31 + idx * 97 + 7)
       const mini = pickDeterministic(all, miniCount, day * 53 + idx * 71 + 11)
       const scores: Record<string, number> = {}
       for (const v of preview) {
@@ -271,10 +277,11 @@ export function HomeShowcase(): JSX.Element | null {
       }
       return { def, all, preview, mini, previewScores: scores }
     })
-  }, [feeds, ratings, day, miniCount])
+  }, [feeds, ratings, day, miniCount, previewCount, visibleCards])
 
   /* 手机端大卡用 Hero 式横图背景：每张卡取预览首部去抓一张横图 */
   useEffect(() => {
+    if (lite) return
     const api = (window.api.meta as unknown as { backdrop?: BackdropApi }).backdrop
     if (!api) return
     for (const view of views) {
@@ -312,16 +319,16 @@ export function HomeShowcase(): JSX.Element | null {
           backdropTried.current.delete(key)
         })
     }
-  }, [views])
+  }, [views, lite])
 
   /* 让可见的预览行和后端预热评分：有缓存角标立刻亮，没有的交给后台 */
   const primeList = useMemo(
     () =>
       views
         .flatMap((v) => v.preview)
-        .slice(0, 18)
+        .slice(0, lite ? 10 : 18)
         .map((v) => ({ name: v.name, year: v.year ?? '' })),
-    [views]
+    [views, lite]
   )
   useEffect(() => {
     if (primeList.length) void primeRatings(primeList)
@@ -393,9 +400,6 @@ export function HomeShowcase(): JSX.Element | null {
                 <div className="disc-card-shade" />
                 <header className="disc-card-head">
                   <div className="disc-card-titlewrap">
-                    <span className="disc-card-icon">
-                      <Icon name={def.icon} size={14} />
-                    </span>
                     <div className="disc-card-titles">
                       <h3 className="disc-card-title">{def.title}</h3>
                       <span className="disc-card-sub">
@@ -431,7 +435,7 @@ export function HomeShowcase(): JSX.Element | null {
                           siteId={v.siteId}
                           vodId={v.vodId}
                           noBadge
-                          eager={i < 4}
+                          eager={i < (lite ? 2 : 4)}
                         />
                         <span className="disc-mini-name">{v.name}</span>
                       </button>

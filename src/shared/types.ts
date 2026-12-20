@@ -265,6 +265,8 @@ export interface DanmakuItem {  /** 视频里的出现时间（秒） */
   color: string
   /** 1 滚动 4 底部 5 顶部 */
   mode: number
+  /** 这条弹幕的来源标识（bilibili / dandan / local…），融合时去重也保留来源 */
+  src?: string
 }
 
 export interface DanmakuResult {
@@ -289,8 +291,10 @@ export interface DanmakuHit {
   /** 电影 / 电视剧 / 动漫… */
   typeDescription?: string
   episodeCount?: number
-  /** tencent / youku / bilibili… */
+  /** tencent / youku / bilibili / dandan… */
   source?: string
+  /** 候选来自哪套接口：本地多平台聚合 or 弹弹 play（两者 ID 体系不同，不能混用） */
+  provider?: 'local' | 'dandan'
 }
 
 /** 豆瓣「看过 / 想看」里的一条 */
@@ -372,7 +376,7 @@ export interface BackupPayload {
   localVideos?: LocalVideoItem[]
   downloads?: DownloadTask[]
   privacy?: unknown
-  danmakuPicks?: Record<string, { animeId: number; animeTitle: string; at: number }>
+  danmakuPicks?: Record<string, { animeId: number; animeTitle: string; at: number; provider?: 'local' | 'dandan' }>
 }
 
 export interface SiteHealth {
@@ -449,6 +453,10 @@ export interface AppSettings {
   textBrightness?: number
   /** 纯黑模式 */
   pureBlack?: boolean
+  /** 精简模式：关闭毛玻璃/渐变/阴影/动效并减少首页卡片，降低性能占用 */
+  liteMode?: boolean
+  /** 超级精简模式：首页只保留搜索栏和继续播放卡片，不显示任何推荐/片单卡片 */
+  ultraLite?: boolean
   /* ---------------- 首页可配置 ---------------- */
   homeHero?: boolean
   homeCols?: number
@@ -470,6 +478,8 @@ export interface AppSettings {
   homeLimit: number
   /** 播放完自动下一集 */
   autoNext: boolean
+  /** 仅使用弹弹 play：打开后不请求本地多平台聚合，只走弹弹 play；关闭时两者融合 */
+  danmakuOnlyDandan?: boolean
   /** 显示弹幕 */
   danmaku: boolean
   /** 弹幕不透明度 0~1 */

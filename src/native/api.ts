@@ -17,14 +17,14 @@ import {
 } from './follows'
 import { resolvePlayUrl } from './resolve'
 import { checkMedia } from './mediaCheck'
-import { pickPlayable } from './pickSource'
+import { pickPlayable, probeSource } from './pickSource'
 import { checkUpdate } from './update'
 import { openInBrowser } from './appUpdate'
 import { doubanWebLogin } from './shell'
 import { doubanInterests } from './douban'
 import { metaActor, metaComments, metaCredits, metaDetail } from './meta'
 import { ipFeed } from './ipfeed'
-import { danmakuBase, danmakuBases, fetchDanmaku, fetchDanmakuFrom, forgetPick, probeDanmakuBase, searchDanmaku, setDanmakuBase, setDanmakuBases } from './danmaku'
+import { danmakuBase, danmakuBases, fetchDanmaku, fetchDanmakuFrom, forgetPick, probeDanmakuBase, searchDanmaku, setDanmakuBase, setDanmakuBases, setDanmakuOnlyDandan } from './danmaku'
 import { APP_VERSION } from './version'
 import * as cloud from './cloudSync'
 import * as backup from './backup'
@@ -56,8 +56,9 @@ function buildApi(): Window['api'] {
       get: async () => getSettings(),
       set: async (patch: Partial<AppSettings>) => {
         const next = setSettings(patch)
-        await settingsStore.flush()
         if (patch.danmakuBases !== undefined) setDanmakuBases(next.danmakuBases || [])
+        if (patch.danmakuOnlyDandan !== undefined) setDanmakuOnlyDandan(next.danmakuOnlyDandan === true)
+        await settingsStore.flush()
         return next
       }
     },
@@ -111,8 +112,9 @@ function buildApi(): Window['api'] {
       name: string,
       animeTitle: string,
       epLabel: string,
-      epIndex: number
-    ) => fetchDanmakuFrom(animeId, epLabel, epIndex, { name, animeTitle }),
+      epIndex: number,
+      provider?: 'local' | 'dandan'
+    ) => fetchDanmakuFrom(animeId, epLabel, epIndex, { name, animeTitle }, provider),
     danmakuForget: async (name: string) => forgetPick(name),
     danmakuBase: () => danmakuBase(),
     danmakuSetBase: (v: string) => setDanmakuBase(v),
@@ -128,6 +130,8 @@ function buildApi(): Window['api'] {
     check: async (url: string, referer?: string) => checkMedia(url, referer),
     pick: async (cands: Vod[], lineIndex: number, epIndex: number) =>
       pickPlayable(cands, lineIndex, epIndex),
+    probeSource: async (vod: Vod, lineIndex: number, epIndex: number) =>
+      probeSource(vod, lineIndex, epIndex),
 
     meta: {
       detail: async (name: string, year: string) => metaDetail(name, year),

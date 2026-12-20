@@ -3,6 +3,7 @@ import type { CSSProperties } from 'react'
 import { useLocation, useNavigate, useParams } from 'react-router-dom'
 import Artplayer from 'artplayer'
 import Hls from 'hls.js'
+import { ScreenOrientation } from '@capacitor/screen-orientation'
 import type { DanmakuHit, DanmakuResult, PlayPayload, Vod } from '@shared/types'
 import { Icon } from '@/components/Icon'
 import { Danmaku } from '@/components/Danmaku'
@@ -33,6 +34,11 @@ interface ExtraApi {
     lineIndex: number
     epIndex: number
   } | null>
+  probeSource?: (
+    vod: Vod,
+    lineIndex: number,
+    epIndex: number
+  ) => Promise<{ ok: boolean; ms?: number; error?: string; blocked?: boolean }>
 }
 
 function extraApi(): ExtraApi {
@@ -46,6 +52,18 @@ type GestureHud =
   | { kind: 'speed'; value: number }
 
 type SwitchCarry = { position: number; at: number }
+
+type SourceProbeInfo = { status: 'loading' | 'ok' | 'fail'; ms?: number; error?: string }
+
+function sourceProbeKey(
+  siteId: string,
+  vodId: string,
+  lineIndex: number,
+  epIndex: number,
+  o: Vod
+): string {
+  return `${siteId}|${vodId}|${lineIndex}|${epIndex}|${o.siteId}|${o.vodId}`
+}
 
 /** 换线路 / 换片源后组件可能重建，用模块级变量把播放位置带过去 */
 let pendingSwitchCarry: SwitchCarry | null = null
@@ -158,7 +176,9 @@ const ICON_PATH = {
   windowMini: 'window-mini',
   /** 下载 */
   download: 'download',
-  layers: 'layers'
+  layers: 'layers',
+  /** 横竖屏切换 */
+  rotate: 'rotate'
 } as const
 
 /** 字符串场景下的统一图标：sprite 里取 <symbol id="i-xxx"> */
@@ -229,6 +249,7 @@ const DM_SOURCE_CN: Record<string, string> = {
   sohu: '搜狐视频',
   leshi: '乐视',
   xigua: '西瓜视频',
+  local: '内置聚合',
   dandan: '弹弹play',
   animeko: 'Animeko',
   renren: '人人视频',
@@ -243,6 +264,12 @@ function escHtml(s: string): string {
   return s.replace(/[&<>"']/g, (c) =>
     c === '&' ? '&amp;' : c === '<' ? '&lt;' : c === '>' ? '&gt;' : c === '"' ? '&quot;' : '&#39;'
   )
+}
+
+function hitSourceLabel(h: DanmakuHit): string {
+  if (h.provider === 'dandan') return '弹弹play'
+  if (h.source) return DM_SOURCE_CN[h.source] ?? h.source
+  return '内置聚合'
 }
 
 /**
@@ -312,9 +339,14 @@ export function Player(): JSX.Element {
   settingsRef.current = settings
   const autoNext = settings.autoNext
   const dmOn = settings.danmaku
+  const dmOnlyDandan = settings.danmakuOnlyDandan === true
 
   const [payload, setPayload] = useState<PlayPayload | null>(null)
   const [others, setOthers] = useState<Vod[]>([])
+  /** 换片源面板：各站点对当前集的实测结果，key 含当前站点/集数/候选站点 */
+  const [sourceProbes, setSourceProbes] = useState<Record<string, SourceProbeInfo>>({})
+  const sourceProbeCacheRef = useRef<Map<string, { at: number; info: SourceProbeInfo }>>(new Map())
+  const [sourceProbeTick, setSourceProbeTick] = useState(0)
   const [art, setArt] = useState<Artplayer | null>(null)
   const [dm, setDm] = useState<DanmakuResult | null>(null)
   const [error, setError] = useState('')
@@ -324,10 +356,12 @@ export function Player(): JSX.Element {
   const [swapNote, setSwapNote] = useState('')
   const [drawer, setDrawer] = useState(false)
   const [tab, setTab] = useState<'ep' | 'src'>('ep')
+  const [epAsc, setEpAsc] = useState(true)
   const [dmPanel, setDmPanel] = useState(false)
   /** 选集 / 弹幕设置两个底部浮层的下滑关闭：只认顶部标题条那一条，不抢内容区的滚动 */
   const sheetRef = useRef<HTMLElement | null>(null)
   const sheetGrabRef = useRef<HTMLDivElement | null>(null)
+  const drawerBodyRef = useRef<HTMLDivElement | null>(null)
   const dmPanelRef = useRef<HTMLDivElement | null>(null)
   const dmGrabRef = useRef<HTMLDivElement | null>(null)
   useSwipeDismiss(sheetRef, () => setDrawer(false), { axis: 'y', handle: sheetGrabRef })
@@ -386,6 +420,29 @@ export function Player(): JSX.Element {
   rateRef.current = rate
   /** 手势 HUD：横滑进度 / 左半屏亮度 / 右半屏音量 */
   const [gestureHud, setGestureHud] = useState<GestureHud | null>(null)
+  /** 当前是否横屏：横屏和竖屏的手势灵敏度、横屏按钮文案分开处理 */
+  const [landscape, setLandscape] = useState<boolean>(() => window.innerWidth > window.innerHeight)
+  const landscapeRef = useRef(landscape)
+  landscapeRef.current = landscape
+  const rotateLockedRef = useRef(false)
+  const rotateBusyRef = useRef(false)
+  const toggleLandscape = useCallback((): void => {
+    if (rotateBusyRef.current) return
+    rotateBusyRef.current = true
+    const next = window.innerWidth > window.innerHeight ? 'portrait' : 'landscape'
+    ScreenOrientation.lock({ orientation: next })
+      .then(() => {
+        rotateLockedRef.current = true
+      })
+      .catch(() => {
+        setHint('当前设备不支持旋转屏幕')
+      })
+      .finally(() => {
+        window.setTimeout(() => {
+          rotateBusyRef.current = false
+        }, 350)
+      })
+  }, [])
   const brightnessRef = useRef<number>(readStoredBrightness())
   /** 刷新片源：让播放器重新解析地址、重新连一次，不动选集和详情 */
   const [reloadTick, setReloadTick] = useState(0)
@@ -399,6 +456,49 @@ export function Player(): JSX.Element {
 
   /** 起播看门狗：12 秒没画面就换源 */
   const watchdogRef = useRef(0)
+
+  /* 监听屏幕方向：横屏/竖屏手势比例、横屏按钮文案跟着切；离开播放页时解除方向锁定 */
+  useEffect(() => {
+    const read = (): void => setLandscape(window.innerWidth > window.innerHeight)
+    read()
+    window.addEventListener('resize', read)
+    window.addEventListener('orientationchange', read)
+    let disposed = false
+    let remove: (() => void) | undefined
+    ScreenOrientation.addListener('screenOrientationChange', (res) => {
+      setLandscape(res.type.startsWith('landscape'))
+    })
+      .then((h) => {
+        if (disposed) h.remove()
+        else remove = () => h.remove()
+      })
+      .catch(() => {})
+    return () => {
+      disposed = true
+      window.removeEventListener('resize', read)
+      window.removeEventListener('orientationchange', read)
+      remove?.()
+    }
+  }, [])
+
+  useEffect(() => {
+    return () => {
+      if (rotateLockedRef.current) {
+        rotateLockedRef.current = false
+        void ScreenOrientation.unlock().catch(() => {})
+      }
+    }
+  }, [])
+
+  /* 横竖屏切换后更新右下角按钮文案 */
+  useEffect(() => {
+    const wrap = ctlEl('mxRotate')
+    if (!wrap) return
+    const txt = wrap.querySelector<HTMLElement>('.mx-ctl-txt')
+    if (txt) txt.textContent = landscape ? '竖屏' : '横屏'
+    wrap.setAttribute('title', landscape ? '竖屏播放' : '横屏播放')
+    wrap.setAttribute('aria-label', landscape ? '竖屏播放' : '横屏播放')
+  }, [landscape, art])
 
   // 安卓返回键先关掉这一页的浮层，都关干净了才让 App 去退页面
   useEffect(() => {
@@ -464,6 +564,38 @@ export function Player(): JSX.Element {
   const episode = currentLine?.episodes[epIndex]
   const prev = epIndex > 0 ? epIndex - 1 : -1
   const next = currentLine && epIndex < currentLine.episodes.length - 1 ? epIndex + 1 : -1
+  const episodeGroups = useMemo(() => {
+    const eps = currentLine?.episodes ?? []
+    const ordered = eps.map((e, i) => ({ e, i }))
+    if (!epAsc) ordered.reverse()
+    const groups: { key: string; label: string; items: { e: (typeof eps)[number]; i: number }[] }[] = []
+    for (let start = 0; start < ordered.length; start += 20) {
+      const items = ordered.slice(start, start + 20)
+      const first = Math.min(...items.map((x) => x.i)) + 1
+      const last = Math.max(...items.map((x) => x.i)) + 1
+      groups.push({
+        key: `${first}-${last}`,
+        label: first === last ? `第 ${first} 集` : `第 ${first}–${last} 集`,
+        items
+      })
+    }
+    return groups
+  }, [currentLine, epAsc])
+
+  useEffect(() => {
+    if (!drawer || tab !== 'ep') return
+    const timer = window.setTimeout(() => {
+      const body = drawerBodyRef.current
+      const active = body?.querySelector<HTMLElement>('.episode.active')
+      if (!body || !active) return
+      const bodyRect = body.getBoundingClientRect()
+      const activeRect = active.getBoundingClientRect()
+      if (activeRect.top >= bodyRect.top + 4 && activeRect.bottom <= bodyRect.bottom - 4) return
+      const target = body.scrollTop + (activeRect.top - bodyRect.top) - 44
+      body.scrollTo({ top: Math.max(0, target), behavior: 'smooth' })
+    }, 80)
+    return () => window.clearTimeout(timer)
+  }, [drawer, tab, lineIndex, epIndex, epAsc])
 
   /** 按钮的回调要读最新状态，闭包存不住 */
   const live = useRef({ prev: -1, next: -1, dmOn, dm, drawer })
@@ -779,6 +911,47 @@ export function Player(): JSX.Element {
       { replace: true }
     )
   }
+  const resetSourceProbes = (): void => {
+    const keys = others.map((o) => sourceProbeKey(siteId, vodId, lineIndex, epIndex, o))
+    keys.forEach((key) => sourceProbeCacheRef.current.delete(key))
+    setSourceProbes((prev) => {
+      const next = { ...prev }
+      keys.forEach((key) => delete next[key])
+      return next
+    })
+    setSourceProbeTick((n) => n + 1)
+  }
+  const renderSourceProbe = (o: Vod): JSX.Element | null => {
+    const info = sourceProbes[sourceProbeKey(siteId, vodId, lineIndex, epIndex, o)]
+    if (!info) return null
+    if (info.status === 'loading') {
+      return (
+        <span className="source-probe is-loading">
+          <i className="sp-dot" />
+          检测中…
+        </span>
+      )
+    }
+    if (info.status === 'fail') {
+      return (
+        <span className="source-probe is-bad" title={info.error || '当前线路无法播放'}>
+          <i className="sp-dot" />
+          不可播
+        </span>
+      )
+    }
+    const ms = Math.max(0, Math.round(info.ms ?? 0))
+    const slow = ms > 2000
+    return (
+      <span
+        className={`source-probe ${slow ? 'is-slow' : 'is-good'}`}
+        title={slow ? '可以播放，但响应偏慢' : '可以播放'}
+      >
+        <i className="sp-dot" />
+        {slow ? '较慢' : '可播'} · {ms}ms
+      </span>
+    )
+  }
   const swapMeta = useRef({
     others: [] as Vod[],
     siteId,
@@ -904,6 +1077,49 @@ export function Player(): JSX.Element {
     }
   }, [siteId, vodId, retryTick])
 
+  /* 换片源面板：在后台并发实测每个候选站点当前集能否播放，以及整条链路耗时 */
+  useEffect(() => {
+    if (!drawer || tab !== 'src' || !others.length) return
+    const probe = extraApi().probeSource
+    if (!probe) return
+    let alive = true
+    if (sourceProbeCacheRef.current.size > 200) sourceProbeCacheRef.current.clear()
+    const queue = others.map((o) => ({
+      vod: o,
+      key: sourceProbeKey(siteId, vodId, lineIndex, epIndex, o)
+    }))
+    const worker = async (): Promise<void> => {
+      for (;;) {
+        if (!alive) return
+        const item = queue.shift()
+        if (!item) return
+        const cached = sourceProbeCacheRef.current.get(item.key)
+        if (cached && Date.now() - cached.at < 90_000) {
+          setSourceProbes((prev) => ({ ...prev, [item.key]: cached.info }))
+          continue
+        }
+        setSourceProbes((prev) => ({ ...prev, [item.key]: { status: 'loading' } }))
+        let res: { ok: boolean; ms?: number; error?: string; blocked?: boolean }
+        try {
+          res = await probe(item.vod, lineIndex, epIndex)
+        } catch (e) {
+          res = { ok: false, error: String((e as Error)?.message ?? e) }
+        }
+        if (!alive) return
+        const info: SourceProbeInfo = res.ok
+          ? { status: 'ok', ms: res.ms }
+          : { status: 'fail', ms: res.ms, error: res.error || '不能播放' }
+        sourceProbeCacheRef.current.set(item.key, { at: Date.now(), info })
+        setSourceProbes((prev) => ({ ...prev, [item.key]: info }))
+      }
+    }
+    const lanes = Math.min(4, queue.length)
+    void Promise.all(Array.from({ length: lanes }, () => worker()))
+    return () => {
+      alive = false
+    }
+  }, [drawer, tab, others, siteId, vodId, lineIndex, epIndex, sourceProbeTick])
+
   /* 换片源过来时集数可能对不上（对面只有 12 集），越界就落到最后一集 */
   useEffect(() => {
     if (!detail) return
@@ -975,8 +1191,9 @@ export function Player(): JSX.Element {
       window.clearTimeout(timer)
     }
     // dmOn 只是给提示用的，不参与请求，别因为开关弹幕就重新拉一次
+    // 弹幕来源模式切换后要按新模式重新取一次（本地聚合 / 仅弹弹 play 缓存也相互隔离）
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [detail?.name, episode?.name, epIndex])
+  }, [detail?.name, episode?.name, epIndex, dmOnlyDandan])
 
   /* 切集之后把滚动位置拉回顶部并收起抽屉 */
   useEffect(() => {
@@ -1211,8 +1428,12 @@ export function Player(): JSX.Element {
         const d = v?.duration
         const duration = Number.isFinite(d) && Number(d) > 0 ? Number(d) : 0
         const w = Math.max(240, stage.clientWidth || window.innerWidth)
-        // 整屏宽度约对应 18% 的屏宽秒数：平板约 180 秒、手机约 65 秒
-        const span = Math.max(45, Math.min(180, w * 0.18))
+        const h = Math.max(240, stage.clientHeight || window.innerHeight)
+        const isLandscape =
+          w > h || (typeof window.matchMedia === 'function' && window.matchMedia('(orientation: landscape)').matches)
+        // 横滑灵敏度按横竖屏分开：竖屏整屏约 40%（>1/3）进度，横屏整屏约 50% 进度
+        const ratio = isLandscape ? 0.5 : 0.4
+        const span = duration > 0 ? duration * ratio : isLandscape ? 420 : 240
         const raw = startTime + (dx / w) * span
         pendingSeek = duration > 0 ? clampNum(raw, 0, Math.max(0, duration - 0.2)) : Math.max(0, raw)
         setGestureHud({
@@ -1653,6 +1874,7 @@ export function Player(): JSX.Element {
     const stage = stageRef.current
     let alive = true
     let art: Artplayer | null = null
+    let unbindProgressHud: (() => void) | null = null
     /** 慢源宽限只给一次，别一直等下去 */
     let watchdogGrace = false
     setError('')
@@ -1793,6 +2015,15 @@ export function Player(): JSX.Element {
         setDmPanel(false)
         setDrawer((v) => !v)
       })
+      // 横屏按钮放最最右下角：index 50 比选集(40) 更靠右；横屏时切回竖屏
+      mountCtl(
+        'mxRotate',
+        50,
+        'right',
+        ctlHtml('rotate', landscapeRef.current ? '竖屏' : '横屏'),
+        landscapeRef.current ? '竖屏播放' : '横屏播放',
+        () => toggleLandscape()
+      )
       // 弹幕信息只做展示，不能接触摸，否则拖进度条会误触弹幕设置
       mountCtl('mxDmInfo', 9, 'right', dmInfoHtml(dmRef.current, live.current.dmOn), '', () => {
         /* pointer-events: none，不会触发 */
@@ -1828,6 +2059,63 @@ export function Player(): JSX.Element {
       }
       bindCtx('mxDmSet', () => setDmPanel((v) => !v))
       bindCtx('mxDm', () => setDmPanel(true))
+
+      /* 拖动进度条时显示目标时间/快进秒数：Artplayer 本身只有细小 tooltip，触摸时看不到 */
+      const bindProgressHud = (): (() => void) => {
+        const progress = stage.querySelector<HTMLElement>('.art-progress')
+        if (!progress) return () => {}
+        let dragId = -1
+        let dragStart = 0
+        let hideTimer = 0
+        const show = (clientX: number): void => {
+          const a = artRef.current
+          const video = a?.video
+          const duration = Number(video?.duration)
+          if (!a || !Number.isFinite(duration) || duration <= 0) return
+          const rail = progress.querySelector<HTMLElement>('.art-control-progress') ?? progress
+          const rect = rail.getBoundingClientRect()
+          if (rect.width <= 0) return
+          const ratio = clampNum((clientX - rect.left) / rect.width, 0, 1)
+          const target = clampNum(ratio * duration, 0, Math.max(0, duration - 0.2))
+          setGestureHud({ kind: 'seek', target, delta: target - dragStart, total: duration })
+        }
+        const down = (e: PointerEvent): void => {
+          if (e.pointerType === 'mouse' && e.button !== 0) return
+          if (hideTimer) {
+            window.clearTimeout(hideTimer)
+            hideTimer = 0
+          }
+          dragId = e.pointerId
+          const cur = Number(artRef.current?.video?.currentTime ?? artRef.current?.currentTime ?? 0)
+          dragStart = Number.isFinite(cur) ? cur : 0
+          show(e.clientX)
+        }
+        const move = (e: PointerEvent): void => {
+          if (e.pointerId !== dragId) return
+          show(e.clientX)
+        }
+        const up = (e: PointerEvent): void => {
+          if (e.pointerId !== dragId) return
+          dragId = -1
+          if (hideTimer) window.clearTimeout(hideTimer)
+          hideTimer = window.setTimeout(() => {
+            hideTimer = 0
+            setGestureHud((prev) => (prev?.kind === 'seek' ? null : prev))
+          }, 650)
+        }
+        progress.addEventListener('pointerdown', down)
+        window.addEventListener('pointermove', move, true)
+        window.addEventListener('pointerup', up, true)
+        window.addEventListener('pointercancel', up, true)
+        return () => {
+          if (hideTimer) window.clearTimeout(hideTimer)
+          progress.removeEventListener('pointerdown', down)
+          window.removeEventListener('pointermove', move, true)
+          window.removeEventListener('pointerup', up, true)
+          window.removeEventListener('pointercancel', up, true)
+        }
+      }
+      unbindProgressHud = bindProgressHud()
 
       // 快进 80 秒按钮：长按（或鼠标右键）打开片头/片尾跳过点设置
       const fwdEl = ctlRef.current.mxFwd80 ?? ctlEl('mxFwd80')?.querySelector<HTMLElement>('.mx-ctl')
@@ -2024,6 +2312,8 @@ export function Player(): JSX.Element {
         window.clearTimeout(watchdogRef.current)
         watchdogRef.current = 0
       }
+      unbindProgressHud?.()
+      unbindProgressHud = null
       save(true)
       artRef.current = null
       setArt(null)
@@ -2085,7 +2375,8 @@ export function Player(): JSX.Element {
           detail?.name ?? '',
           hit.animeTitle,
           episode?.name ?? '正片',
-          epIndex
+          epIndex,
+          hit.provider
         )
         if (r.ok) {
           setDm(r)
@@ -2328,7 +2619,7 @@ export function Player(): JSX.Element {
                       >
                         <span className="dms-item-name">{h.animeTitle}</span>
                         <span className="dms-item-sub">
-                          {[h.typeDescription, h.episodeCount ? `${h.episodeCount} 集` : '', h.source]
+                          {[h.typeDescription, h.episodeCount ? `${h.episodeCount} 集` : '', hitSourceLabel(h)]
                             .filter(Boolean)
                             .join(' · ')}
                         </span>
@@ -2450,6 +2741,24 @@ export function Player(): JSX.Element {
                     updateSettings({ danmakuNoOverlap: !(settings.danmakuNoOverlap ?? true) })
                   }
                   aria-pressed={settings.danmakuNoOverlap ?? true}
+                >
+                  <span />
+                </button>
+              </div>
+              <div className="dmx-card dmx-row">
+                <span>
+                  仅使用弹弹 play
+                  <i className="dmx-hint">
+                    {dmOnlyDandan
+                      ? '只请求弹弹 play，不请求本地多平台聚合'
+                      : '关闭时融合本地多平台聚合与弹弹 play，开启后只走弹弹 play'}
+                  </i>
+                </span>
+                <button
+                  type="button"
+                  className={`toggle${dmOnlyDandan ? ' on' : ''}`}
+                  onClick={() => updateSettings({ danmakuOnlyDandan: !dmOnlyDandan })}
+                  aria-pressed={dmOnlyDandan}
                 >
                   <span />
                 </button>
@@ -2603,49 +2912,27 @@ export function Player(): JSX.Element {
         </div>
       ) : null}
 
-      {gestureHud?.kind === 'speed' ? (
-        <div className="player-speed-hud" aria-live="polite">
-          <b>{gestureHud.value.toFixed(2).replace(/\.?0+$/, '')}x</b>
-          <span>长按倍速 · 左右滑动调速</span>
-        </div>
-      ) : null}
-      {gestureHud && gestureHud.kind !== 'speed' ? (
+      {gestureHud ? (
         <div className={`player-gesture-hud pgh-${gestureHud.kind}`} aria-live="polite">
           {gestureHud.kind === 'seek' ? (
             <>
-              <div className="pgh-row">
-                <span className="pgh-label">{gestureHud.delta >= 0 ? '快进' : '快退'}</span>
-                <b className="pgh-main">{fmtTime(gestureHud.target)}</b>
-              </div>
-              <div className="pgh-sub">
+              <span className="pgh-label">{gestureHud.delta >= 0 ? '快进' : '快退'}</span>
+              <b className="pgh-main">{fmtTime(gestureHud.target)}</b>
+              <span className="pgh-sub">
+                {gestureHud.delta >= 0 ? '+' : '-'}
                 {fmtTime(Math.abs(gestureHud.delta))}
                 {gestureHud.total > 0 ? ` / ${fmtTime(gestureHud.total)}` : ''}
-              </div>
-              <div className="pgh-bar">
-                <i
-                  style={{
-                    width: `${
-                      gestureHud.total > 0
-                        ? clampNum((gestureHud.target / gestureHud.total) * 100, 0, 100)
-                        : 0
-                    }%`
-                  }}
-                />
-              </div>
+              </span>
+            </>
+          ) : gestureHud.kind === 'speed' ? (
+            <>
+              <b className="pgh-main">{gestureHud.value.toFixed(2).replace(/\.?0+$/, '')}x</b>
+              <span className="pgh-label">长按倍速</span>
             </>
           ) : (
             <>
-              <div className="pgh-row">
-                <span className="pgh-label">{gestureHud.kind === 'brightness' ? '亮度' : '音量'}</span>
-                <b className="pgh-main">{Math.round(gestureHud.value * 100)}%</b>
-              </div>
-              <div className="pgh-bar">
-                <i
-                  style={{
-                    width: `${clampNum(gestureHud.value * 100, 0, 100)}%`
-                  }}
-                />
-              </div>
+              <span className="pgh-label">{gestureHud.kind === 'brightness' ? '亮度' : '音量'}</span>
+              <b className="pgh-main">{Math.round(gestureHud.value * 100)}%</b>
             </>
           )}
         </div>
@@ -2689,6 +2976,16 @@ export function Player(): JSX.Element {
         <div className="sheet-grab" ref={sheetGrabRef} aria-hidden>
           <span />
         </div>
+        <div className="drawer-head">
+          <div className="drawer-title">
+            {tab === 'ep'
+              ? `选集 · 共 ${currentLine?.episodes.length ?? 0} 集`
+              : `换片源 · ${1 + others.length} 个站点`}
+          </div>
+          <button type="button" className="drawer-x" aria-label="关闭" onClick={() => setDrawer(false)}>
+            <Icon name="close" size={16} />
+          </button>
+        </div>
         <div className="drawer-tabs">
           <button
             type="button"
@@ -2707,40 +3004,76 @@ export function Player(): JSX.Element {
         </div>
 
         {tab === 'ep' ? (
-          <div className="drawer-body">
-            <div className="drawer-label">线路</div>
-            <div className="chip-row">
-              {lines.map((l, i) => (
+          <>
+            <div className="drawer-lines">
+              <div className="drawer-label">线路</div>
+              <div className="chip-row drawer-line-row">
+                {lines.map((l, i) => (
+                  <button
+                    type="button"
+                    key={`${l.name}-${i}`}
+                    className={`chip${i === lineIndex ? ' active' : ''}`}
+                    onClick={() => switchLine(i)}
+                  >
+                    {lineLabel(l.name, i)}
+                  </button>
+                ))}
+              </div>
+            </div>
+            <div className="drawer-ep-head">
+              <div className="drawer-label">分集</div>
+              <div className="drawer-sort" role="group" aria-label="选集排序">
                 <button
                   type="button"
-                  key={`${l.name}-${i}`}
-                  className={`chip${i === lineIndex ? ' active' : ''}`}
-                  onClick={() => switchLine(i)}
+                  className={epAsc ? 'on' : ''}
+                  aria-pressed={epAsc}
+                  onClick={() => setEpAsc(true)}
                 >
-                  {lineLabel(l.name, i)}
+                  正序
                 </button>
-              ))}
-            </div>
-            <div className="drawer-label">共 {currentLine?.episodes.length ?? 0} 集</div>
-            <div className="episode-grid">
-              {currentLine?.episodes.map((e, i) => (
                 <button
                   type="button"
-                  key={`${e.url}-${i}`}
-                  className={`episode${i === epIndex ? ' active' : ''}`}
-                  onClick={() => goTo(lineIndex, i)}
+                  className={!epAsc ? 'on' : ''}
+                  aria-pressed={!epAsc}
+                  onClick={() => setEpAsc(false)}
                 >
-                  {e.name}
+                  倒序
                 </button>
+              </div>
+            </div>
+            <div className="drawer-body" ref={drawerBodyRef}>
+              {episodeGroups.map((group) => (
+                <section className="ep-group" key={group.key}>
+                  {episodeGroups.length > 1 ? <div className="ep-group-label">{group.label}</div> : null}
+                  <div className="episode-grid">
+                    {group.items.map(({ e, i }) => (
+                      <button
+                        type="button"
+                        key={`${e.url}-${i}`}
+                        className={`episode${i === epIndex ? ' active' : ''}${i < epIndex ? ' watched' : ''}`}
+                        onClick={() => goTo(lineIndex, i)}
+                      >
+                        {e.name}
+                      </button>
+                    ))}
+                  </div>
+                </section>
               ))}
             </div>
-          </div>
+          </>
         ) : (
-          <div className="drawer-body">
-            <div className="drawer-label">同一部片 · {1 + others.length} 个站点</div>
+          <div className="drawer-body" ref={drawerBodyRef}>
+            <div className="drawer-label source-probe-head">
+              <span>同一部片 · {1 + others.length} 个站点</span>
+              {others.length > 0 && typeof extraApi().probeSource === 'function' ? (
+                <button type="button" className="source-probe-reset" onClick={resetSourceProbes}>
+                  重新检测
+                </button>
+              ) : null}
+            </div>
             <div className="source-list">
               <div className="source-item active">
-                <div>
+                <div className="source-main">
                   <div className="source-name">{detail?.siteName}</div>
                   <div className="source-sub">当前正在播</div>
                 </div>
@@ -2753,11 +3086,14 @@ export function Player(): JSX.Element {
                   key={`${o.siteId}-${o.vodId}`}
                   onClick={() => switchOtherSite(o)}
                 >
-                  <div>
+                  <div className="source-main">
                     <div className="source-name">{o.siteName}</div>
                     <div className="source-sub">{o.remarks || '换这个站点播'}</div>
                   </div>
-                  <Icon name="right" size={15} />
+                  <div className="source-tail">
+                    {renderSourceProbe(o)}
+                    <Icon name="right" size={15} />
+                  </div>
                 </button>
               ))}
             </div>

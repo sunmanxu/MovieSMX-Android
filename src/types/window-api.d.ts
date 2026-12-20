@@ -92,7 +92,8 @@ declare global {
         name: string,
         animeTitle: string,
         epLabel: string,
-        epIndex: number
+        epIndex: number,
+        provider?: 'local' | 'dandan'
       ) => Promise<DanmakuResult>
       danmakuForget: (name: string) => Promise<boolean>
       /** 平板端：弹幕服务地址（PC 的局域网 9322） */

@@ -10,7 +10,7 @@ import { bootPrivacy } from './privacy'
 import { bootLocal } from './localMedia'
 import { bootDownloads } from './downloads'
 import { bootNas } from './nas'
-import { setDanmakuBases } from './danmaku'
+import { setDanmakuBases, setDanmakuOnlyDandan } from './danmaku'
 import { installCrashLogging } from './diagnostics'
 
 let booted = false
@@ -85,6 +85,7 @@ export async function bootstrap(): Promise<void> {
   ])
   seedPreset()
   setDanmakuBases(getSettings().danmakuBases || [])
+  setDanmakuOnlyDandan(getSettings().danmakuOnlyDandan === true)
   ;(window as unknown as { api: Window['api'] }).api = buildApi()
   if (Capacitor.isNativePlatform()) {
     await setupNative()

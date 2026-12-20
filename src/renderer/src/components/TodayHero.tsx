@@ -38,6 +38,8 @@ interface TodayHeroProps {
   cat?: string
   /** 标签文案，如「电影 · 今日精选」 */
   eyebrow?: string
+  /** 超级精简模式：只渲染「继续播放」卡片，不渲染 Hero */
+  resumeOnly?: boolean
 }
 
 /**
@@ -46,10 +48,11 @@ interface TodayHeroProps {
  * - Hero 下方是单栏「继续播放」横滑队列，单卡约占 2/3 宽，右侧露下一张并渐隐；
  * - 每部片的横图多线路抓取，失败再回退竖版封面模糊垫底。
  */
-export function TodayHero({ list, cat = 'picks', eyebrow }: TodayHeroProps): JSX.Element | null {
+export function TodayHero({ list, cat = 'picks', eyebrow, resumeOnly = false }: TodayHeroProps): JSX.Element | null {
   const navigate = useNavigate()
   const ratings = useStore((s) => s.ratings)
   const history = useStore((s) => s.history)
+  const lite = useStore((s) => Boolean(s.settings.liteMode || s.settings.ultraLite))
   const resumeItems = useMemo(
     () => history.map((group) => ({ group, item: group.items[0] })).filter((x) => Boolean(x.item)),
     [history]
@@ -96,6 +99,8 @@ export function TodayHero({ list, cat = 'picks', eyebrow }: TodayHeroProps): JSX
   const synopsis = inlineIntro || (vodKey ? intros[vodKey] ?? '' : '')
 
   const loadOne = useCallback((item: Vod): Promise<boolean> => {
+    // 精简模式不抓横图，直接用影片自带封面，省掉后台切图请求
+    if (lite) return Promise.resolve(false)
     const key = `${item.siteId}-${item.vodId}`
     const api = (window.api.meta as unknown as { backdrop?: BackdropApi }).backdrop
     if (!api || !item.name || loadedKeys.current.has(key) || inflight.current.has(key)) {
@@ -122,7 +127,7 @@ export function TodayHero({ list, cat = 'picks', eyebrow }: TodayHeroProps): JSX
       .finally(() => {
         inflight.current.delete(key)
       })
-  }, [])
+  }, [lite])
 
   useEffect(() => {
     mounted.current = true
@@ -153,7 +158,7 @@ export function TodayHero({ list, cat = 'picks', eyebrow }: TodayHeroProps): JSX
   }, [vodKey])
 
   useEffect(() => {
-    if (!vod || backdrop) return
+    if (lite || !vod || backdrop) return
     let cancelled = false
     let timer = 0
     void loadOne(vod).then((ok) => {
@@ -166,21 +171,21 @@ export function TodayHero({ list, cat = 'picks', eyebrow }: TodayHeroProps): JSX
       cancelled = true
       window.clearTimeout(timer)
     }
-  }, [vodKey, stillAttempt, backdrop, loadOne])
+  }, [vodKey, stillAttempt, backdrop, loadOne, lite])
 
   useEffect(() => {
-    if (picks.length < 2) return
+    if (lite || picks.length < 2) return
     const timers = picks.slice(1).map((item, i) =>
       window.setTimeout(() => {
         if (mounted.current) void loadOne(item)
       }, 500 + i * 450)
     )
     return () => timers.forEach((t) => window.clearTimeout(t))
-  }, [picksKey, loadOne])
+  }, [picksKey, loadOne, lite])
 
   /* 采集站列表没给简介或只写「暂无简介」时，补一份豆瓣简介；只在当前候选上懒加载 */
   useEffect(() => {
-    if (!vod || inlineIntro) return
+    if (lite || !vod || inlineIntro) return
     const key = `${vod.siteId}-${vod.vodId}`
     if (intros[key] || introInflight.current.has(key)) return
     introInflight.current.add(key)
@@ -198,16 +203,16 @@ export function TodayHero({ list, cat = 'picks', eyebrow }: TodayHeroProps): JSX
     return () => {
       alive = false
     }
-  }, [vodKey, inlineIntro, intros])
+  }, [vodKey, inlineIntro, intros, lite])
 
-  /* 自动轮换 */
+  /* 自动轮换：精简模式保持静态，不再定时换图 */
   useEffect(() => {
-    if (paused || dragging || picks.length < 2) return
+    if (lite || paused || dragging || picks.length < 2) return
     const timer = window.setTimeout(() => {
       setActive((i) => (i + 1) % picks.length)
     }, INTERVAL)
     return () => window.clearTimeout(timer)
-  }, [safeActive, paused, dragging, picks.length])
+  }, [safeActive, paused, dragging, picks.length, lite])
 
   useEffect(
     () => () => {
@@ -215,8 +220,6 @@ export function TodayHero({ list, cat = 'picks', eyebrow }: TodayHeroProps): JSX
     },
     []
   )
-
-  if (!vod) return null
 
   const shiftHero = (step: number): void => {
     if (picks.length < 2) return
@@ -277,12 +280,85 @@ export function TodayHero({ list, cat = 'picks', eyebrow }: TodayHeroProps): JSX
   }
 
   const open = (): void => {
+    if (!vod) return
     navigate(`/detail/${encodeURIComponent(vod.siteId)}/${encodeURIComponent(vod.vodId)}`, { state: vod })
   }
 
+  const label = eyebrow || '今日精选'
+  const shownResume = resumeOnly ? resumeItems.slice(0, 2) : lite ? resumeItems.slice(0, 1) : resumeItems
+
+  const dock = (
+    <div className="today-dock">
+      <section className="today-resume" aria-label="继续播放">
+        <div className="today-resume-head">
+          <span>继续播放</span>
+          <span className="today-resume-tools">
+            {resumeItems.length ? <em>{resumeItems.length} 部</em> : null}
+            {lite && resumeItems.length ? (
+              <button type="button" className="today-resume-all" onClick={() => navigate('/continue')}>
+                全部
+              </button>
+            ) : null}
+          </span>
+        </div>
+        <div className="today-resume-scroll">
+          {shownResume.length ? (
+            shownResume.map(({ group, item }) => {
+              if (!item) return null
+              const p = watchPercent(item)
+              const epName = item.epName || `第 ${item.epIndex + 1} 集`
+              const timeText =
+                item.duration > 0
+                  ? `${fmtTime(item.position)} / ${fmtTime(item.duration)}`
+                  : fmtTime(item.position)
+              return (
+                <button
+                  key={group.key}
+                  type="button"
+                  className="today-resume-card"
+                  title={`${group.name} · ${epName} · ${timeText}`}
+                  onClick={() =>
+                    navigate(
+                      `/play/${encodeURIComponent(item.siteId)}/${encodeURIComponent(item.vodId)}/${item.lineIndex}/${item.epIndex}?n=${encodeURIComponent(group.name)}`
+                    )
+                  }
+                >
+                  <Poster
+                    className="today-resume-thumb"
+                    src={item.pic || group.pic}
+                    name={group.name}
+                    siteId={item.siteId}
+                    vodId={item.vodId}
+                    noBadge
+                    eager
+                  />
+                  <span className="today-resume-body">
+                    <span className="today-resume-name">{group.name}</span>
+                    <span className="today-resume-meta">
+                      {epName} · {timeText}
+                    </span>
+                    {p !== null ? (
+                      <span className="today-resume-bar" aria-hidden="true">
+                        <i style={{ width: `${Math.max(2, p)}%` }} />
+                      </span>
+                    ) : null}
+                  </span>
+                </button>
+              )
+            })
+          ) : (
+            <div className="today-resume-empty">还没有播放记录</div>
+          )}
+        </div>
+      </section>
+    </div>
+  )
+
+  if (resumeOnly) return dock
+  if (!vod) return null
+
   const meta = [vod.year, vod.typeName, vod.remarks].filter(Boolean).join(' · ')
   const currentRating = ratings[metaKeyOf(vod.name, vod.year)]?.douban ?? 0
-  const label = eyebrow || '今日精选'
 
   return (
     <>
@@ -368,63 +444,7 @@ export function TodayHero({ list, cat = 'picks', eyebrow }: TodayHeroProps): JSX
         </div>
       </section>
 
-      <div className="today-dock">
-        <section className="today-resume" aria-label="继续播放">
-          <div className="today-resume-head">
-            <span>继续播放</span>
-            {resumeItems.length ? <em>{resumeItems.length} 部</em> : null}
-          </div>
-          <div className="today-resume-scroll">
-            {resumeItems.length ? (
-              resumeItems.map(({ group, item }) => {
-                if (!item) return null
-                const p = watchPercent(item)
-                const epName = item.epName || `第 ${item.epIndex + 1} 集`
-                const timeText =
-                  item.duration > 0
-                    ? `${fmtTime(item.position)} / ${fmtTime(item.duration)}`
-                    : fmtTime(item.position)
-                return (
-                  <button
-                    key={group.key}
-                    type="button"
-                    className="today-resume-card"
-                    title={`${group.name} · ${epName} · ${timeText}`}
-                    onClick={() =>
-                      navigate(
-                        `/play/${encodeURIComponent(item.siteId)}/${encodeURIComponent(item.vodId)}/${item.lineIndex}/${item.epIndex}?n=${encodeURIComponent(group.name)}`
-                      )
-                    }
-                  >
-                    <Poster
-                      className="today-resume-thumb"
-                      src={item.pic || group.pic}
-                      name={group.name}
-                      siteId={item.siteId}
-                      vodId={item.vodId}
-                      noBadge
-                      eager
-                    />
-                    <span className="today-resume-body">
-                      <span className="today-resume-name">{group.name}</span>
-                      <span className="today-resume-meta">
-                        {epName} · {timeText}
-                      </span>
-                      {p !== null ? (
-                        <span className="today-resume-bar" aria-hidden="true">
-                          <i style={{ width: `${Math.max(2, p)}%` }} />
-                        </span>
-                      ) : null}
-                    </span>
-                  </button>
-                )
-              })
-            ) : (
-              <div className="today-resume-empty">还没有播放记录</div>
-            )}
-          </div>
-        </section>
-      </div>
+      {dock}
     </>
   )
 }

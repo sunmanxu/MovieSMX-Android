@@ -115,11 +115,11 @@ function readMixCache(): Vod[] {
 let warmStarted = false
 
 /** 启动预热：首页（精选好片）自己在挂载时拉，这里只把其他五个分类悄悄摸进内存 */
-export function warmCategoryFeeds(): void {
-  if (warmStarted) return
+export function warmCategoryFeeds(keys: SiteCatKey[] = WARM_KEYS): void {
+  if (warmStarted || !keys.length) return
   warmStarted = true
   hydrateFeeds()
-  WARM_KEYS.forEach((key, i) => {
+  keys.forEach((key, i) => {
     window.setTimeout(() => {
       const hit = FEED_CACHE.get(key)
       if (hit && Date.now() - hit.at < FEED_TTL) return
@@ -177,12 +177,15 @@ export function Categories(): JSX.Element {
   const showSort = settings.homeShowSort !== false
   const showPicks = settings.homeShowPicks !== false
   const showHero = settings.homeHero !== false
+  /** 超级精简模式：首页只保留顶栏搜索和继续播放卡片 */
+  const ultraLite = Boolean(settings.ultraLite)
   const visibleChips = useMemo(
     () => CHIPS.filter((c) => (c.key === 'picks' ? showPicks : isIp(c.key) ? showIp : true)),
     [showPicks, showIp]
   )
   const [catMenuOpen, setCatMenuOpen] = useState(false)
   const menuWrapRef = useRef<HTMLDivElement>(null)
+  const menuPanelRef = useRef<HTMLDivElement>(null)
 
   // 设置里把当前分类关掉时自动退回一个可见分类
   useEffect(() => {
@@ -194,8 +197,9 @@ export function Categories(): JSX.Element {
   useEffect(() => {
     if (!catMenuOpen) return
     const onDown = (e: PointerEvent): void => {
-      const el = menuWrapRef.current
-      if (el && !el.contains(e.target as Node)) setCatMenuOpen(false)
+      const target = e.target as Node
+      if (menuWrapRef.current?.contains(target) || menuPanelRef.current?.contains(target)) return
+      setCatMenuOpen(false)
     }
     const onKey = (e: KeyboardEvent): void => {
       if (e.key === 'Escape') setCatMenuOpen(false)
@@ -343,6 +347,7 @@ export function Categories(): JSX.Element {
     // 换分类回到顶部：新片单从第一排开始看，别停在上一类滚到的位置看着像空白
     const scroller = document.querySelector('.app-content')
     if (scroller) scroller.scrollTop = 0
+    if (ultraLite) return
     if (cat === 'picks' || isIp(cat)) {
       setItems([])
       setErr('')
@@ -354,7 +359,7 @@ export function Categories(): JSX.Element {
     setHasMore(fresh ? hit.hasMore : true)
     setErr('')
     void load(cat, 0, true)
-  }, [cat, load])
+  }, [cat, load, ultraLite])
 
   /* ---------------- 精选好片：分批搜名作，先出来的先铺 ---------------- */
 
@@ -383,7 +388,7 @@ export function Categories(): JSX.Element {
       }, 350)
     }
     void window.api
-      .curatedMix(MIX_N, mixSalt, apply)
+      .curatedMix(ultraLite ? 6 : MIX_N, mixSalt, apply)
       .then((list) => {
         if (!live) return
         if (list.length) apply(list)
@@ -406,7 +411,7 @@ export function Categories(): JSX.Element {
       window.clearTimeout(bail)
       window.clearTimeout(primeTimer)
     }
-  }, [cat, mixSalt])
+  }, [cat, mixSalt, ultraLite])
 
   // 片单到手先把已缓存的豆瓣/番茄角标一次点亮（只读内存，秒回）
   useEffect(() => {
@@ -531,6 +536,46 @@ export function Categories(): JSX.Element {
     []
   )
 
+  /* 超级精简模式：从首页推荐池随机抽 6 部填满底部，不翻页、不换批 */
+  const ultraPicks = useMemo(() => {
+    if (!ultraLite) return []
+    const pool = mix.filter((v) => v && v.pic && v.siteId && v.vodId)
+    if (pool.length <= 6) return pool
+    const arr = pool.slice()
+    for (let i = arr.length - 1; i > 0; i--) {
+      const j = Math.floor(Math.random() * (i + 1))
+      ;[arr[i], arr[j]] = [arr[j], arr[i]]
+    }
+    return arr.slice(0, 6)
+  }, [mix, ultraLite])
+
+  /* 超级精简模式：不渲染分类栏、Hero、榜单和任何片单卡片，只留继续播放 + 6 个随机推荐 */
+  if (ultraLite) {
+    return (
+      <div className="page page-ultra-lite" aria-label="继续播放">
+        <TodayHero list={[]} resumeOnly />
+        {ultraPicks.length ? (
+          <div className="home-grid cat-grid ultra-recs">
+            {ultraPicks.map((vod, i) => (
+              <VodCard key={`ultra-${vod.siteId}-${vod.vodId}`} vod={vod} eager={i < 6} />
+            ))}
+          </div>
+        ) : mixLoading ? (
+          <div className="home-grid cat-grid ultra-recs">
+            {Array.from({ length: 6 }, (_, i) => (
+              <div className="vod-card" key={`ultra-sk-${i}`}>
+                <span className="skeleton sk-poster" />
+                <div className="vod-card-body">
+                  <span className="skeleton sk-line" />
+                </div>
+              </div>
+            ))}
+          </div>
+        ) : null}
+      </div>
+    )
+  }
+
   const catBar = (
     <div className="cat-bar" ref={barRef}>
       <div className="chip-row cat-chip-row" role="tablist" aria-label="片源分类">
@@ -559,27 +604,6 @@ export function Categories(): JSX.Element {
             <span>{cat === 'picks' ? '分类' : CHIPS.find((c) => c.key === cat)?.label ?? '分类'}</span>
             <Icon name="chevron-down" size={12} />
           </button>
-          {catMenuOpen ? (
-            <div className="cat-drop-menu" role="listbox" aria-label="选择分类">
-              {visibleChips
-                .filter((c) => c.key !== 'picks')
-                .map((c) => (
-                  <button
-                    key={c.key}
-                    type="button"
-                    role="option"
-                    aria-selected={cat === c.key}
-                    className={`cat-drop-item${cat === c.key ? ' active' : ''}`}
-                    onClick={() => {
-                      setCatMenuOpen(false)
-                      if (c.key !== cat) setCat(c.key)
-                    }}
-                  >
-                    {c.label}
-                  </button>
-                ))}
-            </div>
-          ) : null}
         </div>
         <div className="cat-full-chips" role="presentation">
           {visibleChips
@@ -616,6 +640,27 @@ export function Categories(): JSX.Element {
           </span>
         ) : null}
       </div>
+      {catMenuOpen ? (
+        <div className="cat-drop-menu" role="listbox" aria-label="选择分类" ref={menuPanelRef}>
+          {visibleChips
+            .filter((c) => c.key !== 'picks')
+            .map((c) => (
+              <button
+                key={c.key}
+                type="button"
+                role="option"
+                aria-selected={cat === c.key}
+                className={`cat-drop-item${cat === c.key ? ' active' : ''}`}
+                onClick={() => {
+                  setCatMenuOpen(false)
+                  if (c.key !== cat) setCat(c.key)
+                }}
+              >
+                <span>{c.label}</span>
+              </button>
+            ))}
+        </div>
+      ) : null}
       <div className={`cat-tools${isIp(cat) || cat === 'picks' || !showSort ? ' is-empty' : ''}`}>
         {isIp(cat) ? null : (
           <>

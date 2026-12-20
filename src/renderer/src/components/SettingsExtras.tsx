@@ -143,6 +143,7 @@ function PlaySection({ sectionClass }: { sectionClass: SettingsSectionClass }): 
 function DanmakuSourcesSection({ sectionClass }: { sectionClass: SettingsSectionClass }): JSX.Element {
   const settings = useStore((s) => s.settings)
   const bases = settings.danmakuBases ?? []
+  const onlyDandan = settings.danmakuOnlyDandan === true
   const [draft, setDraft] = useState('')
   const [probe, setProbe] = useState<Record<string, string>>({})
 
@@ -190,6 +191,27 @@ function DanmakuSourcesSection({ sectionClass }: { sectionClass: SettingsSection
         <span className="section-more muted">按优先级从上到下尝试，留空使用内置服务</span>
       </div>
       <div className="panel">
+        <div className="kv">
+          <div className="kv-key">仅使用弹弹 play</div>
+          <div className="kv-value">
+            <button
+              type="button"
+              role="switch"
+              aria-checked={onlyDandan}
+              aria-label="仅使用弹弹 play"
+              title={onlyDandan ? '仅使用弹弹 play：开' : '仅使用弹弹 play：关'}
+              className={`switch${onlyDandan ? ' on' : ''}`}
+              onClick={() => updateSettings({ danmakuOnlyDandan: !onlyDandan })}
+            >
+              <span />
+            </button>
+            <span className="muted kv-inline-hint">
+              {onlyDandan
+                ? '开启后只请求弹弹 play，不请求本地多平台聚合'
+                : '关闭时默认并行融合本地聚合与弹弹 play'}
+            </span>
+          </div>
+        </div>
         {bases.length === 0 ? (
           <div className="muted dm-multi-empty">当前使用内置弹幕服务。可以添加其他弹弹play 兼容地址做备用，最多 8 个。</div>
         ) : (

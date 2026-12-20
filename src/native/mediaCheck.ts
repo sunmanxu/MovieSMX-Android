@@ -89,15 +89,18 @@ export interface CheckResult {
   error?: string
   /** 是被 CDN 按区域拒了，而不是片源本身有问题 */
   blocked?: boolean
+  /** 拉播放列表 + 首分片的网络耗时（毫秒） */
+  ms?: number
 }
 
 export async function checkMedia(url: string, referer?: string): Promise<CheckResult> {
-  if (!/^https?:\/\//i.test(url)) return { ok: true }
-  if (isBadCdn(url)) return { ok: false, error: '这个域名在本机被封了', blocked: true }
+  if (!/^https?:\/\//i.test(url)) return { ok: true, ms: 0 }
+  if (isBadCdn(url)) return { ok: false, error: '这个域名在本机被封了', blocked: true, ms: 0 }
+  const t0 = Date.now()
   try {
     let base = url
     let txt = await httpText(base, { timeout: 7000, referer, retries: 0 })
-    if (!/#EXTM3U/i.test(txt)) return { ok: false, error: '返回的不是播放列表' }
+    if (!/#EXTM3U/i.test(txt)) return { ok: false, error: '返回的不是播放列表', ms: Date.now() - t0 }
 
     // master 列表：先把第一个子列表也拉下来
     if (txt.includes('#EXT-X-STREAM-INF')) {
@@ -110,17 +113,17 @@ export async function checkMedia(url: string, referer?: string): Promise<CheckRe
 
     // 真正的分片能不能下：这一层过了，播放器就基本不会卡在黑屏
     const seg = firstUri(txt)
-    if (!seg) return { ok: true }
+    if (!seg) return { ok: true, ms: Date.now() - t0 }
     await httpBuffer(absUrl(base, seg), {
       timeout: 9000,
       referer,
       headers: { Range: 'bytes=0-16383' }
     })
-    return { ok: true }
+    return { ok: true, ms: Date.now() - t0 }
   } catch (e) {
     const msg = String((e as Error)?.message ?? e)
     const blocked = looksBlocked(msg)
     if (blocked) markBad(url)
-    return { ok: false, error: msg, blocked }
+    return { ok: false, error: msg, blocked, ms: Date.now() - t0 }
   }
 }

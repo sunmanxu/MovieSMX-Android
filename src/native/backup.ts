@@ -1,7 +1,7 @@
 import type { BackupPayload, FavoriteItem, FollowItem, HistoryItem, Subscription } from '@shared/types'
 import { APP_VERSION } from './version'
 import { followsStore, getSettings, libStore, setSettings, settingsStore, subsStore } from './stores'
-import { exportDanmakuPicks, mergeDanmakuPicks } from './danmaku'
+import { exportDanmakuPicks, mergeDanmakuPicks, setDanmakuOnlyDandan } from './danmaku'
 import { exportPrivacyData, importPrivacyData } from './privacy'
 import { exportLocalVideos, importLocalVideos } from './localMedia'
 import { exportDownloads, importDownloads } from './downloads'
@@ -62,6 +62,7 @@ export async function importBackup(): Promise<{ ok: boolean; message: string }> 
     if (p.settings && typeof p.settings === 'object') {
       setSettings(p.settings)
       await settingsStore.flush()
+      setDanmakuOnlyDandan(p.settings.danmakuOnlyDandan === true)
     }
     if (Array.isArray(p.subs)) {
       subsStore.set(p.subs as Subscription[])

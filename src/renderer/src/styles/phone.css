@@ -1139,6 +1139,112 @@ textarea {
   background: rgba(255, 255, 255, 0.22);
 }
 
+.drawer-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex: none;
+}
+
+.drawer-title {
+  min-width: 0;
+  font-size: 13.5px;
+  font-weight: 700;
+  color: var(--text);
+  letter-spacing: 0.01em;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.drawer-x {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 30px;
+  height: 30px;
+  padding: 0;
+  border: 0;
+  border-radius: 50%;
+  background: rgba(255, 255, 255, 0.07);
+  color: var(--text-2);
+  -webkit-tap-highlight-color: transparent;
+}
+
+.drawer-x:active {
+  background: rgba(255, 255, 255, 0.14);
+  color: var(--text);
+}
+
+.drawer-lines {
+  flex: none;
+}
+
+.drawer-line-row {
+  flex-wrap: nowrap;
+  overflow-x: auto;
+  overflow-y: hidden;
+  scrollbar-width: none;
+  margin-bottom: 2px;
+  padding-bottom: 3px;
+  overscroll-behavior-x: contain;
+}
+
+.drawer-line-row::-webkit-scrollbar {
+  display: none;
+}
+
+.drawer-ep-head {
+  flex: none;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  margin: 4px 0 8px;
+}
+
+.drawer-ep-head .drawer-label {
+  margin: 0;
+}
+
+.drawer-sort {
+  display: inline-flex;
+  gap: 2px;
+  padding: 2px;
+  border-radius: 8px;
+  background: rgba(255, 255, 255, 0.06);
+}
+
+.drawer-sort button {
+  height: 24px;
+  padding: 0 9px;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--text-3);
+  font-size: 11.5px;
+  -webkit-tap-highlight-color: transparent;
+}
+
+.drawer-sort button.on {
+  background: rgba(59, 130, 246, 0.26);
+  color: #cfe2ff;
+  font-weight: 600;
+}
+
+.ep-group + .ep-group {
+  margin-top: 12px;
+}
+
+.ep-group-label {
+  margin: 0 0 8px 2px;
+  color: var(--text-4);
+  font-size: 11px;
+  letter-spacing: 0.04em;
+}
+
 /* ------------------------------------------------------------ 播放页动效 */
 
 /* 收起时只走位移 + 淡出，不带 scale，否则收的瞬间会「放大一下」 */
@@ -1540,11 +1646,12 @@ body.mx-idle .player-top {
     font-size: 10.5px;
   }
 
-  /* 选集 / 换片源：全宽 821 的底部抽屉太夸张，收成居中的 520 宽卡片 */
+  /* 选集 / 换片源：横屏收成居中的 520 宽卡片，高度随内容 */
   .drawer {
     left: calc(50% - 260px);
     right: auto;
     width: 520px;
+    height: auto;
     max-height: 78vh;
     padding: 4px 16px calc(12px + var(--inset-bottom));
   }
@@ -3172,52 +3279,231 @@ body.mx-idle .player-top {
   .art-video-player .art-controls .art-control-mxPrev {
     display: none !important;
   }
+
+  /* 竖屏把播放时间/总时长挪到进度条上方，底栏只留按钮，空间更宽裕 */
+  .art-video-player .art-controls .art-control-time {
+    position: absolute !important;
+    left: 0;
+    bottom: calc(100% + 28px);
+    height: auto !important;
+    min-height: 0 !important;
+    min-width: 0 !important;
+    padding: 0 !important;
+    font-size: 11.5px !important;
+    line-height: 1.2;
+    color: rgba(255, 255, 255, 0.86);
+    text-shadow: 0 1px 2px rgba(0, 0, 0, 0.65);
+    white-space: nowrap;
+    pointer-events: none;
+  }
 }
 
-.player-speed-hud {
-  position: fixed;
-  left: 50%;
-  top: 17%;
-  z-index: 130;
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  gap: 2px;
-  padding: 10px 18px 9px;
-  border-radius: 14px;
-  border: 1px solid rgba(255, 255, 255, 0.14);
-  background: rgba(12, 14, 18, 0.78);
-  box-shadow: 0 10px 32px rgba(0, 0, 0, 0.45);
-  backdrop-filter: blur(10px);
-  -webkit-backdrop-filter: blur(10px);
-  color: #fff;
-  transform: translateX(-50%);
-  pointer-events: none;
-  user-select: none;
-}
-
-.player-speed-hud b {
-  font-size: 28px;
-  font-weight: 800;
-  line-height: 1;
-  font-variant-numeric: tabular-nums;
-  color: var(--accent);
-}
-
-.player-speed-hud span {
-  font-size: 11px;
-  color: rgba(255, 255, 255, 0.72);
-  white-space: nowrap;
-}
-
-@media (orientation: landscape) and (max-height: 560px) {
-  .player-speed-hud {
-    top: 13%;
-    padding: 7px 15px 6px;
+@media (orientation: portrait) and (max-width: 520px) {
+  /* 手机竖屏只留旋转图标，避免底栏再挤出一个文字标签 */
+  .art-video-player .art-control-mxRotate .mx-ctl-txt {
+    display: none;
   }
 
-  .player-speed-hud b {
-    font-size: 22px;
+  /* 手机竖屏底栏：左右两组按钮打散成同一行，按等宽槽位均匀铺满整条底栏 */
+  .art-video-player .art-controls {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 0;
+  }
+
+  .art-video-player .art-controls > .art-controls-left,
+  .art-video-player .art-controls > .art-controls-right {
+    display: contents !important;
+  }
+
+  .art-video-player .art-controls .art-control:not(.art-control-mxDmInfo) {
+    flex: 1 1 0;
+    width: auto !important;
+    min-width: 0 !important;
+    max-width: none !important;
+    padding: 0 !important;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+  }
+
+  .art-video-player .art-controls .art-control:not(.art-control-mxDmInfo) > .mx-ctl {
+    flex: 1 1 auto;
+    justify-content: center;
+    padding: 0 !important;
+    gap: 0;
+  }
+
+  /* 手机竖屏选集抽屉：大圆角、标题/关闭、横滑线路胶囊、每 20 集分组 */
+  .drawer {
+    top: auto;
+    left: 0;
+    right: 0;
+    bottom: 0;
+    width: auto;
+    height: auto;
+    min-height: 46vh;
+    max-height: 68vh;
+    padding: 6px 16px calc(16px + var(--inset-bottom));
+    gap: 10px;
+    border-top: 1px solid rgba(255, 255, 255, 0.12);
+    border-radius: 22px 22px 0 0;
+    background: rgba(14, 17, 23, 0.97);
+    box-shadow: 0 -20px 60px rgba(0, 0, 0, 0.58);
+  }
+
+  .drawer .sheet-grab {
+    height: 20px;
+    margin-bottom: 0;
+  }
+
+  .drawer .sheet-grab span {
+    width: 40px;
+    height: 4px;
+    background: rgba(255, 255, 255, 0.28);
+  }
+
+  .drawer-head {
+    padding: 0 2px;
+  }
+
+  .drawer-title {
+    font-size: 15px;
+    font-weight: 700;
+  }
+
+  .drawer-x {
+    width: 32px;
+    height: 32px;
+    background: rgba(255, 255, 255, 0.08);
+    color: var(--text);
+  }
+
+  .drawer-tabs {
+    flex: none;
+    margin-bottom: 2px;
+    padding: 3px;
+    border-radius: 12px;
+  }
+
+  .drawer-tabs button {
+    height: 34px;
+    border-radius: 9px;
+    font-size: 13px;
+  }
+
+  .drawer-body {
+    padding-right: 0;
+    padding-bottom: 4px;
+    overscroll-behavior: contain;
+    -webkit-overflow-scrolling: touch;
+  }
+
+  .drawer-label {
+    margin: 2px 0 8px;
+    font-size: 12px;
+  }
+
+  .drawer-line-row .chip {
+    height: 32px;
+    padding: 0 13px;
+    border-radius: 999px;
+    background: rgba(255, 255, 255, 0.06);
+    font-size: 12.5px;
+  }
+
+  .drawer-line-row .chip.active {
+    border-color: rgba(96, 165, 250, 0.55);
+    background: rgba(59, 130, 246, 0.24);
+    color: #dbeafe;
+  }
+
+  .drawer-ep-head {
+    margin: 8px 0 10px;
+  }
+
+  .drawer-sort {
+    padding: 3px;
+    border-radius: 9px;
+  }
+
+  .drawer-sort button {
+    height: 26px;
+    padding: 0 10px;
+    font-size: 12px;
+  }
+
+  .ep-group + .ep-group {
+    margin-top: 16px;
+  }
+
+  .ep-group-label {
+    margin: 0 0 8px 2px;
+    font-size: 11.5px;
+  }
+
+  .ep-group .episode-grid {
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+    gap: 9px 8px;
+  }
+
+  .ep-group .episode {
+    height: 44px;
+    min-height: 44px;
+    padding: 0 6px;
+    border-radius: 11px;
+    border: 1px solid rgba(255, 255, 255, 0.08);
+    background: rgba(255, 255, 255, 0.055);
+    color: var(--text-2);
+    font-size: 13px;
+    font-weight: 600;
+    gap: 5px;
+  }
+
+  .ep-group .episode.watched {
+    opacity: 0.6;
+  }
+
+  .ep-group .episode.active {
+    opacity: 1;
+    border-color: rgba(96, 165, 250, 0.75);
+    background: rgba(59, 130, 246, 0.24);
+    color: #fff;
+    box-shadow: inset 0 0 0 1px rgba(59, 130, 246, 0.18);
+  }
+
+  .ep-group .episode.active::before {
+    content: '';
+    flex: none;
+    width: 0;
+    height: 0;
+    border-left: 5px solid currentColor;
+    border-top: 4px solid transparent;
+    border-bottom: 4px solid transparent;
+    opacity: 0.95;
+  }
+
+  .drawer .source-item {
+    border-radius: 12px;
+  }
+}
+
+/* 手势提示条（横屏适配）：贴在画面下方，轻量小条 */
+@media (orientation: landscape) and (max-height: 560px) {
+  .player-gesture-hud {
+    bottom: calc(52px + var(--nav-inset-bottom, 0px));
+    padding: 4px 9px;
+    gap: 6px;
+  }
+
+  .player-gesture-hud .pgh-main {
+    font-size: 13px;
+  }
+
+  .player-gesture-hud .pgh-label,
+  .player-gesture-hud .pgh-sub {
+    font-size: 11px;
   }
 }
 

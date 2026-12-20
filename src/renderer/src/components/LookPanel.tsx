@@ -1,6 +1,6 @@
 import { useRef, useState } from 'react'
 import { useStore, updateSettings, toast } from '@/store'
-import { ACCENT_PRESETS, BG_ARTS, BG_PRESETS, readImageAsDataUrl, resolveBgColor } from '@/lib/theme'
+import { ACCENT_PRESETS, BG_ARTS, BG_PRESETS, readImageAsDataUrl, resolveBgColor, resolveBgPresetId } from '@/lib/theme'
 
 function Slider({
   label,
@@ -56,6 +56,7 @@ export function LookPanel(): JSX.Element {
   const fileRef = useRef<HTMLInputElement | null>(null)
   const [busy, setBusy] = useState(false)
   const bgColor = resolveBgColor(settings)
+  const bgPresetId = resolveBgPresetId(settings)
 
   const patch = (p: Parameters<typeof updateSettings>[0]): void => updateSettings(p)
 
@@ -80,43 +81,39 @@ export function LookPanel(): JSX.Element {
         <div className="look-label">背景色</div>
         <div className="look-values">
           <div className="look-swatches">
-            {BG_PRESETS.map((p) => (
-              <button
-                key={p.id}
-                type="button"
-                className={`look-swatch${p.id === 'custom' ? ' is-custom' : ''}${
-                  (settings.bgPreset || 'midnight') === p.id && !settings.pureBlack ? ' on' : ''
-                }`}
-                title={p.label}
-                aria-label={p.label}
-                style={p.id === 'custom' ? { background: bgColor } : { background: p.color }}
-                onClick={() => {
-                  if (p.id === 'custom') patch({ bgPreset: 'custom', bgColor: bgColor, pureBlack: false })
-                  else patch({ bgPreset: p.id, pureBlack: p.id === 'black' })
-                }}
-              >
-                {p.id === 'custom' ? <span className="look-custom-plus">＋</span> : null}
-              </button>
-            ))}
-            {(settings.bgPreset || '') === 'custom' ? (
-              <input
-                type="color"
-                className="look-color"
-                aria-label="自定义背景色"
-                value={settings.bgColor || '#0b0d10'}
-                onChange={(e) => patch({ bgColor: e.target.value, bgPreset: 'custom', pureBlack: false })}
-              />
-            ) : null}
-          </div>
-          <div className="look-toggles">
-            <label className="look-check">
-              <input
-                type="checkbox"
-                checked={Boolean(settings.pureBlack)}
-                onChange={(e) => patch({ pureBlack: e.target.checked })}
-              />
-              <span>纯黑模式</span>
-            </label>
+            {BG_PRESETS.map((p) =>
+              p.id === 'custom' ? (
+                <label
+                  key={p.id}
+                  className={`look-swatch is-mosaic${bgPresetId === 'custom' ? ' on' : ''}`}
+                  title={p.label}
+                  aria-label={p.label}
+                >
+                  <span className="look-mosaic" aria-hidden="true">
+                    {Array.from({ length: 16 }, (_, i) => (
+                      <i key={i} />
+                    ))}
+                  </span>
+                  <input
+                    type="color"
+                    className="look-color-native"
+                    aria-label="自定义背景色"
+                    value={/^#[0-9a-f]{6}$/i.test(settings.bgColor || '') ? settings.bgColor : '#0b0d10'}
+                    onChange={(e) => patch({ bgColor: e.target.value, bgPreset: 'custom', pureBlack: false })}
+                  />
+                </label>
+              ) : (
+                <button
+                  key={p.id}
+                  type="button"
+                  className={`look-swatch${bgPresetId === p.id ? ' on' : ''}`}
+                  title={p.label}
+                  aria-label={p.label}
+                  style={{ background: p.color }}
+                  onClick={() => patch({ bgPreset: p.id, pureBlack: false })}
+                />
+              )
+            )}
           </div>
         </div>
       </div>
@@ -166,7 +163,7 @@ export function LookPanel(): JSX.Element {
                   art.id ? '' : ' is-none'
                 }`}
                 onClick={() =>
-                  patch({ bgImage: art.id, customBgOn: false })
+                  patch({ bgImage: art.id, customBgOn: false, pureBlack: false })
                 }
               >
                 <span className="look-art-thumb" style={{ backgroundImage: art.css }} />
@@ -257,7 +254,7 @@ export function LookPanel(): JSX.Element {
           />
           <Slider
             label="文字亮度"
-            hint="0 = 最暗，50 = 默认，100 = 最亮"
+            hint="0 = 最暗，50 = 默认，100 = 最亮；浅色背景自动反转"
             value={settings.textBrightness ?? 50}
             min={0}
             max={100}
@@ -273,7 +270,7 @@ export function LookPanel(): JSX.Element {
           className="btn btn-sm"
           onClick={() =>
             patch({
-              bgPreset: 'midnight',
+              bgPreset: 'black',
               bgColor: '#0b0d10',
               bgImage: '',
               customBgOn: false,
@@ -294,3 +291,4 @@ export function LookPanel(): JSX.Element {
     </div>
   )
 }
+

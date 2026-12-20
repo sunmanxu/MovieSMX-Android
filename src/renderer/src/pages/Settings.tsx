@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useState } from 'react'
 import { Icon, type IconName } from '@/components/Icon'
+import { LookPanel } from '@/components/LookPanel'
 import { SettingsExtras, type SettingsExtraSectionId } from '@/components/SettingsExtras'
 import {
   addSub,
@@ -20,6 +21,8 @@ import qrcode from 'qrcode-generator'
 type SettingsGroupId = 'source' | 'play' | 'sync' | 'extend' | 'data'
 type SettingsSectionId =
   | 'layout'
+  | 'look'
+  | 'lite'
   | 'add-sub'
   | 'subs'
   | 'play'
@@ -61,14 +64,21 @@ const SETTINGS_SECTIONS: SettingsSectionMeta[] = [
     group: 'play',
     title: '界面布局',
     desc: '自动按屏幕短边判断，切换后立即生效',
-    keywords: ['界面', '布局', '手机', '平板', '模式', '自动', '视口', '短边', '屏幕']
+    keywords: ['界面', '布局', '手机', '平板', '模式', '自动', '视口', '短边', '屏幕', '精简', '超级精简', '性能', '省电', '特效', '卡片', 'lite', '极简']
+  },
+  {
+    id: 'look',
+    group: 'play',
+    title: '个性化',
+    desc: '背景色、主题色、底图、亮度与对比度',
+    keywords: ['个性化', '外观', '主题', '背景', '底图', '亮度', '对比度', '文字', '壁纸', '纯黑']
   },
   {
     id: 'add-sub',
     group: 'source',
     title: '添加订阅',
-    desc: '支持 TVBox 标准 JSON，或本机上的 .json 路径',
-    keywords: ['tvbox', '订阅', '片源', '添加', '地址', '本地', '路径', 'json', '接口']
+    desc: '支持 TVBox 整包 JSON、苹果 CMS 单接口地址或本地 .json 文件。',
+    keywords: ['tvbox', '订阅', '片源', '添加', '地址', '本地', '路径', 'json', '接口', '苹果cms', 'cms']
   },
   {
     id: 'subs',
@@ -102,8 +112,21 @@ const SETTINGS_SECTIONS: SettingsSectionMeta[] = [
     id: 'danmaku-service',
     group: 'source',
     title: '弹幕服务',
-    desc: '默认用 App 内置弹幕服务，可指定 PC 地址',
-    keywords: ['弹幕', '服务', '地址', '内置', 'pc', '局域网', '测试']
+    desc: '默认融合内置弹幕聚合与弹弹 play，可切换仅使用弹弹 play',
+    keywords: [
+      '弹幕',
+      '服务',
+      '地址',
+      '内置',
+      'pc',
+      '局域网',
+      '测试',
+      '弹弹play',
+      'dandanplay',
+      '仅使用',
+      '融合',
+      'danmaku'
+    ]
   },
   {
     id: 'others',
@@ -421,7 +444,6 @@ export function Settings(): JSX.Element {
     )
   }, [normalizedQuery])
   const matchedIds = useMemo(() => new Set(matchedSections.map((s) => s.id)), [matchedSections])
-  const lookHint = Boolean(normalizedQuery) && /个性化|外观|主题|背景|底图|亮度|对比度|文字/.test(normalizedQuery)
   const chooseGroup = (id: SettingsGroupId): void => {
     setSettingsGroup(id)
     try {
@@ -429,6 +451,9 @@ export function Settings(): JSX.Element {
     } catch {
       /* ignore */
     }
+    window.requestAnimationFrame(() => {
+      document.querySelector('.app-content')?.scrollTo({ top: 0, behavior: 'smooth' })
+    })
   }
   const secClass = (id: SettingsSectionId): string => {
     const visible = normalizedQuery
@@ -440,6 +465,7 @@ export function Settings(): JSX.Element {
     normalizedQuery
       ? matchedSections.filter((s) => s.group === id).length
       : SETTINGS_SECTIONS.filter((s) => s.group === id).length
+  const activeGroup = SETTINGS_GROUPS.find((g) => g.id === settingsGroup) ?? SETTINGS_GROUPS[0]
 
   useEffect(() => {
     let alive = true
@@ -562,32 +588,34 @@ export function Settings(): JSX.Element {
             {siteCount} 个站点 · {liveCount} 个直播源 · {SETTINGS_SECTIONS.length} 项设置
           </p>
         </div>
-        <div className="settings-search-box">
-          <span className="settings-search-icon">
-            <Icon name="search" size={15} />
-          </span>
-          <input
-            type="text"
-            inputMode="search"
-            value={settingsQuery}
-            placeholder="搜索设置项，如：缓存 / 弹幕 / TMDB / 同步"
-            aria-label="搜索设置项"
-            onChange={(e) => setSettingsQuery(e.target.value)}
-            onKeyDown={(e) => {
-              if (e.key === 'Escape') setSettingsQuery('')
-            }}
-          />
-          {settingsQuery ? (
-            <button
-              type="button"
-              className="settings-search-clear"
-              aria-label="清空设置搜索"
-              title="清空"
-              onClick={() => setSettingsQuery('')}
-            >
-              <Icon name="close" size={14} />
-            </button>
-          ) : null}
+        <div className="settings-search-wrap">
+          <div className="settings-search-box">
+            <span className="settings-search-icon">
+              <Icon name="search" size={15} />
+            </span>
+            <input
+              type="text"
+              inputMode="search"
+              value={settingsQuery}
+              placeholder="搜索设置项，如：缓存 / 弹幕 / TMDB / 同步"
+              aria-label="搜索设置项"
+              onChange={(e) => setSettingsQuery(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === 'Escape') setSettingsQuery('')
+              }}
+            />
+            {settingsQuery ? (
+              <button
+                type="button"
+                className="settings-search-clear"
+                aria-label="清空设置搜索"
+                title="清空"
+                onClick={() => setSettingsQuery('')}
+              >
+                <Icon name="close" size={14} />
+              </button>
+            ) : null}
+          </div>
         </div>
       </div>
 
@@ -623,33 +651,22 @@ export function Settings(): JSX.Element {
         </nav>
 
         <div className="settings-main">
+          {!normalizedQuery ? (
+            <div className="settings-group-summary">
+              <span className="settings-group-name">{activeGroup.label}</span>
+              <span className="settings-group-count">{groupCount(activeGroup.id)} 项设置</span>
+            </div>
+          ) : null}
+
           {normalizedQuery ? (
             <div className="settings-result-head">
               {matchedSections.length
                 ? `找到 ${matchedSections.length} 项与「${settingsQuery.trim()}」相关的设置`
-                : lookHint
-                  ? `「${settingsQuery.trim()}」相关的外观与主题设置已移至右上角「个性化」`
-                  : `没有找到与「${settingsQuery.trim()}」相关的设置`}
+                : `没有找到与「${settingsQuery.trim()}」相关的设置`}
             </div>
           ) : null}
 
-          {lookHint ? (
-            <div className="settings-look-hint">
-              <span className="settings-look-hint-text">
-                <Icon name="shirt" size={15} />
-                外观与主题已独立到主界面右上角的「个性化」按钮
-              </span>
-              <button
-                type="button"
-                className="btn btn-sm"
-                onClick={() => window.dispatchEvent(new Event('moviesmx:open-look'))}
-              >
-                打开个性化
-              </button>
-            </div>
-          ) : null}
-
-          {normalizedQuery && !matchedSections.length && !lookHint ? (
+          {normalizedQuery && !matchedSections.length ? (
             <div className="settings-empty">
               <Icon name="search" size={24} />
               <p>没有找到相关设置，换个关键词试试；也可以点左侧分类逐项查看。</p>
@@ -659,7 +676,7 @@ export function Settings(): JSX.Element {
           <section className={secClass('layout')}>
         <div className="section-head">
           <h3 className="section-title">界面布局</h3>
-          <span className="section-more muted">自动按屏幕短边判断，切换后立即生效</span>
+          <span className="section-more muted">自动判断屏幕，切换即时生效</span>
         </div>
         <div className="panel">
           <div className="kv kv-layout-row">
@@ -695,13 +712,67 @@ export function Settings(): JSX.Element {
                 : `已手动指定为${layout.effective === 'tablet' ? '平板布局' : '手机布局'}（当前视口 ${layout.width}×${layout.height}）`}
             </div>
           </div>
+          <div className="kv">
+            <div className="kv-key">精简模式</div>
+            <div className="kv-value">
+              <button
+                type="button"
+                role="switch"
+                aria-checked={Boolean(settings.liteMode)}
+                aria-label="精简模式"
+                title={settings.liteMode ? '精简模式：开' : '精简模式：关'}
+                className={`switch${settings.liteMode || settings.ultraLite ? ' on' : ''}`}
+                onClick={() => {
+                  if (settings.ultraLite) updateSettings({ ultraLite: false, liteMode: false })
+                  else updateSettings({ liteMode: !settings.liteMode })
+                }}
+              >
+                <span />
+              </button>
+            </div>
+          </div>
+          <div className="kv">
+            <div className="kv-key">超级精简模式</div>
+            <div className="kv-value">
+              <button
+                type="button"
+                role="switch"
+                aria-checked={Boolean(settings.ultraLite)}
+                aria-label="超级精简模式"
+                title={settings.ultraLite ? '超级精简模式：开' : '超级精简模式：关'}
+                className={`switch${settings.ultraLite ? ' on' : ''}`}
+                onClick={() => {
+                  if (settings.ultraLite) updateSettings({ ultraLite: false })
+                  else updateSettings({ ultraLite: true, liteMode: true })
+                }}
+              >
+                <span />
+              </button>
+            </div>
+          </div>
+          <div className="kv">
+            <div className="kv-key">说明</div>
+            <div className="kv-value muted">
+              精简模式关闭背景底图、毛玻璃、渐变、阴影和动效，首页只留 Hero 和 2 张近期卡片（近期新片 / 近期新剧），继续播放只展示 1 部并可点「全部」；超级精简模式只保留顶栏搜索、两行继续播放和 6 个随机推荐，不显示 Hero、分类栏和榜单卡片，适合只想接着看剧时使用。
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <section className={secClass('look')}>
+        <div className="section-head">
+          <h3 className="section-title">个性化</h3>
+          <span className="section-more muted">背景色、主题色、底图、亮度与对比度</span>
+        </div>
+        <div className="panel">
+          <LookPanel />
         </div>
       </section>
 
       <section className={secClass('add-sub')}>
         <div className="section-head">
           <h3 className="section-title">添加订阅</h3>
-          <span className="section-more muted">支持 TVBox 标准 JSON，或本机上的 .json 路径</span>
+          <span className="section-more muted">TVBox / 苹果 CMS / 本地 JSON</span>
         </div>
         <div className="panel">
           <div className="form-row">
@@ -709,15 +780,15 @@ export function Settings(): JSX.Element {
               <span className="field-label">名称（可选）</span>
               <input
                 value={name}
-                placeholder="留空用文件名"
+                placeholder="留空用域名或文件名"
                 onChange={(e) => setName(e.target.value)}
               />
             </label>
             <label className="field grow">
-              <span className="field-label">订阅地址 / 本地路径</span>
+              <span className="field-label">订阅地址 / 苹果 CMS 单接口 / 本地路径</span>
               <input
                 value={url}
-                placeholder="https://…/tvbox.json 或 E:\config\api.json"
+                placeholder="TVBox 整包 JSON、苹果 CMS 单接口地址或本地 .json 文件"
                 onChange={(e) => setUrl(e.target.value)}
                 onKeyDown={(e) => {
                   if (e.key === 'Enter') void submit()
@@ -806,7 +877,7 @@ export function Settings(): JSX.Element {
         ) : (
           <div className="empty">
             <Icon name="folder" size={24} />
-            <p>还没有订阅。粘贴一个 TVBox 配置地址就能开始。</p>
+            <p>还没有订阅。粘贴 TVBox 整包 JSON、苹果 CMS 单接口地址就能开始。</p>
           </div>
         )}
       </section>
@@ -844,7 +915,7 @@ export function Settings(): JSX.Element {
       <section className={secClass('follow')}>
         <div className="section-head">
           <h3 className="section-title">追剧提醒</h3>
-          <span className="section-more muted">后台定时检查正在追的剧，集数变多时发通知</span>
+          <span className="section-more muted">后台定时检查，集数变多时通知</span>
         </div>
         <div className="panel">
           <div className="kv">
@@ -918,7 +989,7 @@ export function Settings(): JSX.Element {
       <section className={secClass('rating')}>
         <div className="section-head">
           <h3 className="section-title">评分</h3>
-          <span className="section-more muted">豆瓣对未登录访问一律 403，登录一次就能抓到分</span>
+          <span className="section-more muted">豆瓣登录一次，自动抓评分</span>
         </div>
 
         <div className="panel">
@@ -984,9 +1055,30 @@ export function Settings(): JSX.Element {
       <section className={secClass('danmaku-service')}>
         <div className="section-head">
           <h3 className="section-title">弹幕服务</h3>
-          <span className="section-more muted">默认用 App 内置的弹幕服务，不用开电脑</span>
+          <span className="section-more muted">内置聚合 + 弹弹 play，无需开电脑</span>
         </div>
         <div className="panel">
+          <div className="kv">
+            <div className="kv-key">仅使用弹弹 play</div>
+            <div className="kv-value">
+              <button
+                type="button"
+                role="switch"
+                aria-checked={settings.danmakuOnlyDandan === true}
+                aria-label="仅使用弹弹 play"
+                title={settings.danmakuOnlyDandan === true ? '仅使用弹弹 play：开' : '仅使用弹弹 play：关'}
+                className={`switch${settings.danmakuOnlyDandan === true ? ' on' : ''}`}
+                onClick={() => updateSettings({ danmakuOnlyDandan: settings.danmakuOnlyDandan !== true })}
+              >
+                <span />
+              </button>
+              <span className="muted kv-inline-hint">
+                {settings.danmakuOnlyDandan === true
+                  ? '当前只请求弹弹 play，不请求本地多平台聚合'
+                  : '当前同时使用本地多平台聚合与弹弹 play（本地 ≥1500 条直接用本地，否则合并）'}
+              </span>
+            </div>
+          </div>
           <div className="form-row">
             <label className="field grow">
               <span className="field-label">服务地址（留空＝自动）</span>
@@ -1017,7 +1109,7 @@ export function Settings(): JSX.Element {
       <section className={secClass('others')}>
         <div className="section-head">
           <h3 className="section-title">其他端</h3>
-          <span className="section-more muted">电脑装 PC 版，安卓装融合版；版本和包大小都是现查的</span>
+          <span className="section-more muted">PC 版与安卓融合版下载</span>
         </div>
         <div className="panel">
           <OtherRow label="PC 电脑端" note="Windows 安装包" repo="sunmanxu/MovieSMX" ext="exe" />

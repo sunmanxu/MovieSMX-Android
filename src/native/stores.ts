@@ -11,7 +11,7 @@ export interface Library {
 
 export const DEFAULT_SETTINGS: AppSettings = {
   accent: '#3b82f6',
-  bgPreset: 'midnight',
+  bgPreset: 'black',
   bgColor: '#0b0d10',
   bgImage: '',
   customBg: '',
@@ -22,6 +22,8 @@ export const DEFAULT_SETTINGS: AppSettings = {
   contrast: 0,
   textBrightness: 50,
   pureBlack: false,
+  liteMode: false,
+  ultraLite: false,
   homeHero: true,
   homeCols: 0,
   homeShowIp: true,
@@ -34,6 +36,7 @@ export const DEFAULT_SETTINGS: AppSettings = {
   aiKey: '',
   aiModel: 'deepseek-chat',
   danmakuBases: [],
+  danmakuOnlyDandan: false,
   homeLimit: 18,
   autoNext: true,
   danmaku: true,
@@ -87,3 +90,4 @@ export async function appInfo(): Promise<{ version: string; userData: string; pl
 export function newId(prefix: string): string {
   return `${prefix}${Date.now().toString(36)}${Math.random().toString(36).slice(2, 6)}`
 }
+

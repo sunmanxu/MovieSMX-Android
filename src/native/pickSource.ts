@@ -20,6 +20,13 @@ export interface Picked {
   referer?: string
 }
 
+export interface SourceProbeResult {
+  ok: boolean
+  ms: number
+  error?: string
+  blocked?: boolean
+}
+
 function origin(url: string): string | undefined {
   try {
     return `${new URL(url).origin}/`
@@ -54,6 +61,52 @@ async function probeOne(vod: Vod, lineIndex: number, epIndex: number): Promise<P
   } catch {
     return null
   }
+}
+
+/**
+ * 单个候选片源的实测：解析当前集 → 拉播放列表 → 试拉首个分片。
+ * 返回能否播放以及整条链路的耗时，供换片源面板展示延迟与状态。
+ */
+export async function probeSource(
+  vod: Vod,
+  lineIndex = 0,
+  epIndex = 0,
+  timeoutMs = 12_000
+): Promise<SourceProbeResult> {
+  const t0 = Date.now()
+  const work = (async (): Promise<SourceProbeResult> => {
+    try {
+      const p = await playPayload(vod.siteId, vod.vodId)
+      const lines = p.detail?.lines ?? []
+      if (!lines.length) return { ok: false, ms: Date.now() - t0, error: '没拿到播放线路' }
+      const line = lines[lineIndex] ?? lines[0]
+      const ep = line?.episodes?.[epIndex] ?? line?.episodes?.[0]
+      if (!ep) return { ok: false, ms: Date.now() - t0, error: '这一集没有资源' }
+      const referer = p.siteApi ? origin(p.siteApi) : undefined
+      const r = await resolvePlayUrl(ep.url, referer)
+      if (!r.ok || !r.url) {
+        return { ok: false, ms: Date.now() - t0, error: r.error || '解析播放地址失败' }
+      }
+      const c = await checkMedia(r.url, referer)
+      const ms = c.ms ?? Date.now() - t0
+      if (!c.ok) return { ok: false, ms, error: c.error || '不能播放', blocked: c.blocked }
+      return { ok: true, ms }
+    } catch (e) {
+      const msg = String((e as Error)?.message ?? e)
+      return { ok: false, ms: Date.now() - t0, error: msg }
+    }
+  })()
+
+  let timer: ReturnType<typeof setTimeout> | undefined
+  const timeout = new Promise<SourceProbeResult>((resolve) => {
+    timer = setTimeout(
+      () => resolve({ ok: false, ms: Date.now() - t0, error: '检测超时' }),
+      timeoutMs
+    )
+  })
+  const result = await Promise.race([work, timeout])
+  if (timer) clearTimeout(timer)
+  return result
 }
 
 /** 并发 probing 候选，返回第一个通过实测的；全挂返回 null */

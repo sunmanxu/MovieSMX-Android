@@ -4,6 +4,7 @@ import android.content.ClipData;
 import android.content.ClipboardManager;
 import android.content.Context;
 import android.content.Intent;
+import android.os.Build;
 
 import com.getcapacitor.JSObject;
 import com.getcapacitor.Plugin;
@@ -69,6 +70,33 @@ public class ShellPlugin extends Plugin {
             ((MainActivity) getActivity()).setImmersive(on);
         }
         call.resolve();
+    }
+
+    /** 意见反馈附带的基础系统信息：只给系统版本、机型和 CPU 架构，不碰设备标识或账号数据 */
+    @PluginMethod
+    public void deviceInfo(PluginCall call) {
+        JSObject r = new JSObject();
+        try {
+            String arch = "";
+            if (Build.SUPPORTED_ABIS != null && Build.SUPPORTED_ABIS.length > 0) {
+                arch = Build.SUPPORTED_ABIS[0];
+            }
+            if (arch == null || arch.length() == 0) {
+                arch = System.getProperty("os.arch", "");
+            }
+            r.put("osVersion", Build.VERSION.RELEASE == null ? "" : Build.VERSION.RELEASE);
+            r.put("sdk", String.valueOf(Build.VERSION.SDK_INT));
+            r.put("model", Build.MODEL == null ? "" : Build.MODEL);
+            r.put("manufacturer", Build.MANUFACTURER == null ? "" : Build.MANUFACTURER);
+            r.put("arch", arch == null ? "" : arch);
+        } catch (Throwable t) {
+            r.put("osVersion", "");
+            r.put("sdk", "");
+            r.put("model", "");
+            r.put("manufacturer", "");
+            r.put("arch", "");
+        }
+        call.resolve(r);
     }
 
     /** 写剪贴板。WebView 里 navigator.clipboard 常常没权限，直接走系统剪贴板最稳 */

@@ -3,7 +3,7 @@ import { createPortal } from 'react-dom'
 import { useLocation, useNavigate } from 'react-router-dom'
 import { useStore } from '@/store'
 import { Icon } from './Icon'
-import { LookPanel } from './LookPanel'
+import { FeedbackDialog } from './FeedbackDialog'
 import { UpdateDialog } from './UpdateDialog'
 
 export function TopBar({ onMenu }: { onMenu: () => void }): JSX.Element {
@@ -12,8 +12,8 @@ export function TopBar({ onMenu }: { onMenu: () => void }): JSX.Element {
   const info = useStore((s) => s.info)
   const [wd, setWd] = useState('')
   const [updOpen, setUpdOpen] = useState(false)
+  const [fbOpen, setFbOpen] = useState(false)
   const [updToast, setUpdToast] = useState(false)
-  const [lookOpen, setLookOpen] = useState(false)
   /** idle 还没查 / checking 查着 / new 有新版本 / latest 已经最新 / fail 查不到 */
   const [upd, setUpd] = useState<'idle' | 'checking' | 'new' | 'latest' | 'fail'>('idle')
   const [latest, setLatest] = useState('')
@@ -42,7 +42,6 @@ export function TopBar({ onMenu }: { onMenu: () => void }): JSX.Element {
   }, [check])
 
   useEffect(() => {
-    setLookOpen(false)
     if (location.pathname === '/search') {
       setWd(new URLSearchParams(location.search).get('wd') ?? '')
     } else {
@@ -51,30 +50,6 @@ export function TopBar({ onMenu }: { onMenu: () => void }): JSX.Element {
       inputRef.current?.blur()
     }
   }, [location.pathname, location.search])
-
-  // 个性化面板：Esc 或安卓返回键先关面板
-  useEffect(() => {
-    const open = (): void => setLookOpen(true)
-    window.addEventListener('moviesmx:open-look', open)
-    return () => window.removeEventListener('moviesmx:open-look', open)
-  }, [])
-
-  useEffect(() => {
-    if (!lookOpen) return
-    const onKey = (e: KeyboardEvent): void => {
-      if (e.key === 'Escape') setLookOpen(false)
-    }
-    const onBack = (e: Event): void => {
-      e.preventDefault()
-      setLookOpen(false)
-    }
-    window.addEventListener('keydown', onKey)
-    window.addEventListener('mx:back', onBack)
-    return () => {
-      window.removeEventListener('keydown', onKey)
-      window.removeEventListener('mx:back', onBack)
-    }
-  }, [lookOpen])
 
   // / 直接进搜索框
   useEffect(() => {
@@ -122,6 +97,8 @@ export function TopBar({ onMenu }: { onMenu: () => void }): JSX.Element {
     setUpdOpen(true)
   }
 
+  const closeFeedback = useCallback(() => setFbOpen(false), [])
+
   return (
     <>
     <header className="topbar">
@@ -151,14 +128,14 @@ export function TopBar({ onMenu }: { onMenu: () => void }): JSX.Element {
 
       <button
         type="button"
-        className={`look-btn${lookOpen ? ' is-open' : ''}`}
-        title="个性化：背景色、底图、亮度与对比度"
-        aria-label="个性化"
+        className={`fb-chip${fbOpen ? ' is-open' : ''}`}
+        title="意见反馈"
+        aria-label="意见反馈"
         aria-haspopup="dialog"
-        aria-expanded={lookOpen}
-        onClick={() => setLookOpen(true)}
+        aria-expanded={fbOpen}
+        onClick={() => setFbOpen(true)}
       >
-        <Icon name="shirt" size={17} />
+        <span className="upd-text">意见反馈</span>
       </button>
 
       <button
@@ -186,6 +163,7 @@ export function TopBar({ onMenu }: { onMenu: () => void }): JSX.Element {
         />
       ) : null}
     </header>
+    {fbOpen ? <FeedbackDialog version={info?.version ?? ''} onClose={closeFeedback} /> : null}
     {updToast && upd === 'new' && !updOpen
       ? createPortal(
           <div
@@ -214,42 +192,6 @@ export function TopBar({ onMenu }: { onMenu: () => void }): JSX.Element {
             >
               <Icon name="close" size={13} />
             </button>
-          </div>,
-          document.body
-        )
-      : null}
-    {lookOpen
-      ? createPortal(
-          <div
-            className="look-sheet-scrim"
-            onClick={() => setLookOpen(false)}
-          >
-            <aside
-              className="look-sheet"
-              role="dialog"
-              aria-modal="true"
-              aria-label="个性化"
-              onClick={(e) => e.stopPropagation()}
-            >
-              <div className="look-sheet-head">
-                <div className="look-sheet-title">
-                  <Icon name="shirt" size={16} />
-                  <span>个性化</span>
-                </div>
-                <button
-                  type="button"
-                  className="look-sheet-close"
-                  aria-label="关闭个性化"
-                  title="关闭"
-                  onClick={() => setLookOpen(false)}
-                >
-                  <Icon name="close" size={16} />
-                </button>
-              </div>
-              <div className="look-sheet-body">
-                <LookPanel />
-              </div>
-            </aside>
           </div>,
           document.body
         )

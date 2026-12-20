@@ -88,10 +88,11 @@ function Layout(): JSX.Element {
     }
   }, [])
 
-  // 开机就把五个分类的首屏摸进内存，切过去不用等
+  // 开机就把分类首屏摸进内存，切过去不用等；精简模式只预热首页用到的电影/剧集，超级精简模式完全不预热
   useEffect(() => {
-    warmCategoryFeeds()
-  }, [])
+    if (settings.ultraLite) return
+    warmCategoryFeeds(settings.liteMode ? ['movie', 'tv'] : undefined)
+  }, [settings.ultraLite, settings.liteMode])
 
   // 上次下好的安装包还在的话，把底部那条「安装」挂回来
   useEffect(() => {

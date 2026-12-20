@@ -1260,6 +1260,100 @@ body.mx-idle .art-video-player .art-bottom .art-progress {
   background: var(--accent-dim);
 }
 
+.source-main {
+  min-width: 0;
+  flex: 1;
+}
+
+.source-item .source-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.source-tail {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex: 0 0 auto;
+}
+
+.source-probe-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.source-probe-reset {
+  padding: 2px 7px;
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.04);
+  color: var(--text-3);
+  font-size: 10.5px;
+  line-height: 1.5;
+  white-space: nowrap;
+}
+
+.source-probe {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 7px;
+  border: 1px solid transparent;
+  border-radius: 999px;
+  font-size: 10.5px;
+  font-weight: 600;
+  line-height: 1.4;
+  white-space: nowrap;
+}
+
+.source-probe .sp-dot {
+  width: 5px;
+  height: 5px;
+  border-radius: 50%;
+  background: currentColor;
+  flex: 0 0 auto;
+}
+
+.source-probe.is-loading {
+  background: rgba(255, 255, 255, 0.05);
+  color: var(--text-3);
+}
+
+.source-probe.is-loading .sp-dot {
+  animation: sp-pulse 1s ease-in-out infinite;
+}
+
+.source-probe.is-good {
+  background: rgba(74, 222, 128, 0.1);
+  border-color: rgba(74, 222, 128, 0.18);
+  color: #4ade80;
+}
+
+.source-probe.is-slow {
+  background: rgba(251, 191, 36, 0.1);
+  border-color: rgba(251, 191, 36, 0.18);
+  color: #fbbf24;
+}
+
+.source-probe.is-bad {
+  background: rgba(248, 113, 113, 0.1);
+  border-color: rgba(248, 113, 113, 0.18);
+  color: #f87171;
+}
+
+@keyframes sp-pulse {
+  0%,
+  100% {
+    opacity: 0.35;
+  }
+  50% {
+    opacity: 1;
+  }
+}
+
 .chip-row {
   display: flex;
   flex-wrap: wrap;
@@ -1944,69 +2038,50 @@ body.mx-idle .art-video-player .art-bottom .art-progress {
   display: flex !important;
 }
 
-/* 播放区手势 HUD：横滑进度 / 左半屏亮度 / 右半屏音量 */
+/* 播放区手势 HUD：放到画面下方的小条，只显示文字 + 半透明黑底，不占画面 */
 .player-gesture-hud {
   position: absolute;
   left: 50%;
-  top: 50%;
-  transform: translate(-50%, -50%);
+  bottom: calc(78px + max(var(--inset-bottom), var(--nav-inset-bottom, 0px)));
+  transform: translateX(-50%);
   z-index: 62;
   pointer-events: none;
-  min-width: 172px;
-  max-width: min(300px, 74vw);
-  padding: 14px 20px 15px;
-  border-radius: 16px;
-  background: rgba(12, 14, 18, 0.8);
-  border: 1px solid rgba(255, 255, 255, 0.14);
-  box-shadow: 0 8px 30px rgba(0, 0, 0, 0.42);
-  -webkit-backdrop-filter: blur(14px);
-  backdrop-filter: blur(14px);
+  display: inline-flex;
+  align-items: baseline;
+  gap: 7px;
+  min-width: 0;
+  max-width: calc(100vw - 24px);
+  padding: 5px 10px;
+  border-radius: 8px;
+  background: rgba(0, 0, 0, 0.62);
+  border: 0;
+  box-shadow: none;
   color: #fff;
   text-align: center;
-  animation: fade-in 140ms ease;
-}
-
-.player-gesture-hud .pgh-row {
-  display: flex;
-  align-items: baseline;
-  justify-content: center;
-  gap: 10px;
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+  animation: fade-in 120ms ease;
 }
 
 .player-gesture-hud .pgh-label {
-  font-size: 12.5px;
-  color: rgba(255, 255, 255, 0.68);
+  font-size: 12px;
+  color: rgba(255, 255, 255, 0.78);
 }
 
 .player-gesture-hud .pgh-main {
-  font-size: 26px;
+  font-size: 14px;
   line-height: 1.1;
   font-weight: 700;
-  letter-spacing: 0.5px;
-  font-variant-numeric: tabular-nums;
+  letter-spacing: 0.2px;
 }
 
 .player-gesture-hud .pgh-sub {
-  margin-top: 5px;
-  font-size: 11.5px;
-  color: rgba(255, 255, 255, 0.62);
-  font-variant-numeric: tabular-nums;
+  font-size: 11px;
+  color: rgba(255, 255, 255, 0.65);
 }
 
-.player-gesture-hud .pgh-bar {
-  margin-top: 10px;
-  height: 4px;
-  border-radius: 999px;
-  background: rgba(255, 255, 255, 0.16);
-  overflow: hidden;
-}
-
-.player-gesture-hud .pgh-bar > i {
-  display: block;
-  height: 100%;
-  border-radius: 999px;
-  background: #fff;
-  transition: width 60ms linear;
+.player-gesture-hud.pgh-speed .pgh-main {
+  color: var(--accent);
 }
 
 /* 播放页顶部「后台播放」小按钮：单击开关，双击退后台 */

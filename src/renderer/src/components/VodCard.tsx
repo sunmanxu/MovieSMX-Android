@@ -10,7 +10,7 @@ function CardBody({ vod }: { vod: Vod }): JSX.Element {
   return (
     <div className="vod-card-body">
       <div className="vod-card-name">{vod.name}</div>
-      <div className="vod-card-sub">{vod.remarks || vod.year || vod.siteName}</div>
+      <div className="vod-card-sub">{[vod.remarks, vod.year].filter(Boolean).join(' · ') || vod.siteName}</div>
     </div>
   )
 }

@@ -167,7 +167,7 @@ export function Search(): JSX.Element {
                 {bundle.name}
               </div>
               <div className="result-sub">
-                {bundle.remarks || bundle.year || first.typeName || first.siteName}
+                {[bundle.remarks, bundle.year].filter(Boolean).join(' · ') || first.typeName || first.siteName}
               </div>
             </Link>
           )

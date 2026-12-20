@@ -47,6 +47,77 @@ function toSites(raw: TvBoxSite[] | undefined, stamp: number): Site[] {
     }))
 }
 
+function stableHash(text: string): string {
+  let h = 2166136261
+  for (let i = 0; i < text.length; i++) {
+    h ^= text.charCodeAt(i)
+    h = Math.imul(h, 16777619)
+  }
+  return (h >>> 0).toString(36)
+}
+
+function hostOf(url: string): string {
+  try {
+    return new URL(url).hostname.replace(/^www\./i, '')
+  } catch {
+    return 'api'
+  }
+}
+
+/** 苹果 CMS 单接口地址的稳定站点 ID：同一地址同步/刷新始终复用同一个 ID */
+function singleApiSiteId(url: string): string {
+  const host = hostOf(url).replace(/[^a-z0-9.-]/gi, '_') || 'api'
+  return `api_${host}_${stableHash(url)}`
+}
+
+function singleApiSite(url: string, name: string | undefined, stamp: number): Site {
+  return {
+    id: singleApiSiteId(url),
+    name: name?.trim() || hostOf(url) || '苹果CMS站点',
+    api: url,
+    enabled: true,
+    syncedAt: stamp
+  }
+}
+
+interface ParsedSubscription {
+  sites: Site[]
+  live: { name: string; url: string }[]
+  singleApi: boolean
+}
+
+function parseSubscriptionText(text: string, url: string, name: string | undefined, stamp: number): ParsedSubscription {
+  let raw: unknown
+  try {
+    raw = JSON.parse(text)
+  } catch {
+    throw new Error('无法识别订阅内容：单接口需要返回苹果CMS JSON，或 TVBox 整包 JSON')
+  }
+  if (!raw || typeof raw !== 'object') {
+    throw new Error('无法识别订阅内容：单接口需要返回苹果CMS JSON，或 TVBox 整包 JSON')
+  }
+  const obj = raw as Partial<TvBoxConfig> & { code?: unknown; list?: unknown; page?: unknown; total?: unknown; msg?: unknown }
+  // TVBox 整包 JSON：仍走原有 sites 处理
+  if (Array.isArray(obj.sites)) {
+    const sites = toSites(obj.sites, stamp)
+    if (!sites.length) throw new Error('这个配置里没有可用的站点（需要 sites 数组）')
+    return {
+      sites,
+      live: (obj.lives ?? [])
+        .filter((l) => typeof l.url === 'string')
+        .map((l) => ({ name: l.name ?? '直播源', url: l.url as string })),
+      singleApi: false
+    }
+  }
+  const codeOk = Number(obj.code) === 1
+  const hasList = Array.isArray(obj.list)
+  const hasPaging = 'page' in obj && 'total' in obj && 'msg' in obj
+  if (codeOk && (hasList || hasPaging)) {
+    return { sites: [singleApiSite(url, name, stamp)], live: [], singleApi: true }
+  }
+  throw new Error('无法识别订阅内容：单接口需要返回苹果CMS JSON（code=1，包含 list 或 page/total/msg）')
+}
+
 export function listSubs(): Subscription[] {
   return filterHiddenSubs(subsStore.get())
 }
@@ -57,21 +128,23 @@ export async function addSub(url: string, name?: string): Promise<Subscription> 
   if (!/^https?:\/\//i.test(clean)) {
     throw new Error('平板端只支持订阅链接（http/https），本地文件请先把内容传到网上')
   }
+  // 同一个地址只保留一份订阅，避免稳定站点 ID 重复出现
+  const existing = subsStore.get().find((s) => s.url === clean)
+  if (existing) return existing
   const text = await fetchText(clean)
-  const json = JSON.parse(text) as TvBoxConfig
-  if (!Array.isArray(json.sites) || json.sites.length === 0) {
-    throw new Error('这个配置里没有可用的站点（需要 sites 数组）')
-  }
   const stamp = Date.now()
+  const customName = name?.trim()
+  const parsed = parseSubscriptionText(text, clean, customName, stamp)
+  const fallbackName = parsed.singleApi
+    ? hostOf(clean)
+    : clean.split('/').pop()?.replace(/\.json$/i, '') || '订阅'
   const sub: Subscription = {
     id: newId('sub'),
-    name: name?.trim() || clean.split('/').pop()?.replace(/\.json$/i, '') || '订阅',
+    name: customName || fallbackName || '订阅',
     url: clean,
     enabled: true,
-    sites: toSites(json.sites, stamp),
-    live: (json.lives ?? [])
-      .filter((l) => typeof l.url === 'string')
-      .map((l) => ({ name: l.name ?? '直播源', url: l.url as string })),
+    sites: parsed.sites,
+    live: parsed.live,
     syncedAt: stamp
   }
   subsStore.update((list) => [...list, sub])
@@ -92,17 +165,15 @@ export async function syncSub(id: string): Promise<Subscription> {
   try {
     if (!/^https?:\/\//i.test(sub.url)) throw new Error('平板端不支持本地文件订阅')
     const text = await fetchText(sub.url)
-    const json = JSON.parse(text) as TvBoxConfig
     const stamp = Date.now()
-    // 站点 id 按 api 复用，历史记录才不会对不上
+    const parsed = parseSubscriptionText(text, sub.url, sub.name, stamp)
+    // 站点 id 按 api 复用，历史记录才不会对不上；单接口仍使用稳定 api_<host>_<hash>
     const old = new Map(sub.sites.map((s) => [s.api, s]))
-    const sites = toSites(json.sites, stamp).map((s) => ({ ...s, id: old.get(s.api)?.id ?? s.id }))
+    const sites = parsed.sites.map((s) => ({ ...s, id: old.get(s.api)?.id ?? s.id }))
     const next: Subscription = {
       ...sub,
       sites,
-      live: (json.lives ?? [])
-        .filter((l) => typeof l.url === 'string')
-        .map((l) => ({ name: l.name ?? '直播源', url: l.url as string })),
+      live: parsed.live,
       syncedAt: stamp,
       error: undefined
     }
