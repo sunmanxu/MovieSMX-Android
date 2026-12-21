@@ -4262,11 +4262,12 @@ body.mx-idle .player-gear-btn:not(.open) {
 .player-gear-btn {
   width: 46px;
   height: 46px;
-  opacity: 0.9;
-  border: 1.5px solid rgba(96, 165, 250, 0.62);
-  background: rgba(24, 32, 48, 0.78);
-  color: #f8fafc;
-  box-shadow: 0 6px 20px rgba(0, 0, 0, 0.45), 0 0 0 3px rgba(59, 130, 246, 0.14);
+  z-index: 80;
+  opacity: 1;
+  border: 1.5px solid rgba(147, 197, 253, 0.82);
+  background: rgba(24, 32, 48, 0.82);
+  color: #ffffff;
+  box-shadow: 0 6px 20px rgba(0, 0, 0, 0.45), 0 0 0 3px rgba(59, 130, 246, 0.16);
   backdrop-filter: blur(12px);
   -webkit-backdrop-filter: blur(12px);
   touch-action: manipulation;
@@ -4299,6 +4300,7 @@ body.mx-idle .player-gear-btn:not(.open):not(.dragging) {
 }
 .player-gear-panel {
   width: min(320px, calc(100vw - 24px));
+  z-index: 90;
   max-height: min(66vh, 460px);
   padding: 12px 12px 10px;
   background: rgba(14, 18, 27, 0.94);

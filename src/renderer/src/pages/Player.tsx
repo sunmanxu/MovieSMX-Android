@@ -3155,7 +3155,7 @@ export function Player(): JSX.Element {
           setDmPanel(false)
         }}
       >
-        <Icon name="settings" size={20} />
+        <Icon name="settings" size={21} strokeWidth={2.5} />
       </button>
       {gearOpen ? (
         <div
