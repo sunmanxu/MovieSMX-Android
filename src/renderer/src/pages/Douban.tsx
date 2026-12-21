@@ -4,7 +4,8 @@ import { Icon } from '@/components/Icon'
 import { httpBuffer } from '@native/http'
 import { acquireImageSlot } from '@/lib/imgQueue'
 import { toast } from '@/store'
-import type { DoubanInterest, Vod, VodBundle } from '@shared/types'
+import { useLongPress } from '@/components/DoubanMarkMenu'
+import type { DoubanInterest, DoubanStatus, Vod, VodBundle } from '@shared/types'
 
 /* ------------------------------------------------------------------ 豆瓣封面加载 */
 
@@ -144,6 +145,41 @@ interface State {
 }
 
 const EMPTY: State = { items: [], total: 0, loading: true }
+
+function DoubanInterestCard({
+  it,
+  busy,
+  onOpen,
+  onChanged
+}: {
+  it: DoubanInterest
+  busy: boolean
+  onOpen: () => void
+  onChanged: (status: DoubanStatus | 'none', id?: string) => void
+}): JSX.Element {
+  const press = useLongPress({ name: it.title, year: it.year, doubanId: it.id, onChanged })
+  return (
+    <button
+      type="button"
+      className="db-card"
+      title={`${it.title}${it.year ? ` (${it.year})` : ''}`}
+      {...press}
+      onClick={onOpen}
+    >
+      <DoubanCover pic={it.pic} title={it.title}>
+        {it.rating > 0 ? <span className="db-rate">{it.rating.toFixed(1)}</span> : null}
+        {it.myRating > 0 ? <span className="db-mine">★{it.myRating}</span> : null}
+        {busy ? (
+          <span className="db-busy">
+            <span className="db-spin" />
+          </span>
+        ) : null}
+      </DoubanCover>
+      <span className="db-title">{it.title}</span>
+      <span className="db-year">{it.year || '—'}</span>
+    </button>
+  )
+}
 
 export function Douban(): JSX.Element {
   const navigate = useNavigate()
@@ -338,25 +374,26 @@ export function Douban(): JSX.Element {
       {cur.items.length ? (
         <div className="db-grid" key={tab}>
           {cur.items.map((it) => (
-            <button
-              type="button"
-              className="db-card"
+            <DoubanInterestCard
               key={`${it.id}-${it.createTime ?? ''}`}
-              title={`${it.title}${it.year ? ` (${it.year})` : ''}`}
-              onClick={() => void open(it)}
-            >
-              <DoubanCover pic={it.pic} title={it.title}>
-                {it.rating > 0 ? <span className="db-rate">{it.rating.toFixed(1)}</span> : null}
-                {it.myRating > 0 ? <span className="db-mine">★{it.myRating}</span> : null}
-                {busy === it.id ? (
-                  <span className="db-busy">
-                    <span className="db-spin" />
-                  </span>
-                ) : null}
-              </DoubanCover>
-              <span className="db-title">{it.title}</span>
-              <span className="db-year">{it.year || '—'}</span>
-            </button>
+              it={it}
+              busy={busy === it.id}
+              onOpen={() => void open(it)}
+              onChanged={(status) => {
+                const keep: DoubanStatus | 'none' = tab === 'done' ? 'done' : 'mark'
+                if (status === keep) return
+                setData((d) => ({
+                  ...d,
+                  [tab]: {
+                    ...d[tab],
+                    items: d[tab].items.filter((x) => x.id !== it.id),
+                    total: Math.max(0, d[tab].total - 1)
+                  }
+                }))
+                // 另一栏的缓存已在写回时更新，顺手刷新，切过去就能看到
+                void load(tab === 'done' ? 'wish' : 'done')
+              }}
+            />
           ))}
         </div>
       ) : null}

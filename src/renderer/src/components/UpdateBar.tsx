@@ -1,4 +1,4 @@
-import { useEffect, useState, useSyncExternalStore } from 'react'
+import { useEffect, useRef, useState, useSyncExternalStore } from 'react'
 import {
   dismissDownload,
   dlState,
@@ -39,6 +39,21 @@ export function UpdateBar(): JSX.Element | null {
   const st = useSyncExternalStore(subscribeDl, dlState, dlState)
   /** 下完自动浮出居中安装确认层；用户选「稍后」就不再冒头，底部条还留着随时装 */
   const [sheet, setSheet] = useState(false)
+  const [busy, setBusy] = useState(false)
+  const busyRef = useRef(false)
+
+  /** 连点保护：底部条上的暂停/继续/换线/安装也只认第一次点击 */
+  async function runAction(fn: () => Promise<void>): Promise<void> {
+    if (busyRef.current) return
+    busyRef.current = true
+    setBusy(true)
+    try {
+      await fn()
+    } finally {
+      busyRef.current = false
+      setBusy(false)
+    }
+  }
 
   useEffect(() => {
     if (st.phase === 'done') {
@@ -61,8 +76,10 @@ export function UpdateBar(): JSX.Element | null {
   const got = fmtMb(st.received)
 
   async function onInstall(): Promise<void> {
-    const err = await installDownloaded()
-    if (err) toast(err)
+    await runAction(async () => {
+      const err = await installDownloaded()
+      if (err) toast(err)
+    })
   }
 
   return (
@@ -141,10 +158,20 @@ export function UpdateBar(): JSX.Element | null {
       <div className="upd-bar-actions">
         {st.phase === 'running' ? (
           <>
-            <button type="button" className="upd-bar-btn" onClick={() => void pauseUpdate()}>
+            <button
+              type="button"
+              className="upd-bar-btn"
+              disabled={busy}
+              onClick={() => void runAction(pauseUpdate)}
+            >
               暂停
             </button>
-            <button type="button" className="upd-bar-btn" onClick={() => void retryWithNextLine()}>
+            <button
+              type="button"
+              className="upd-bar-btn"
+              disabled={busy}
+              onClick={() => void runAction(retryWithNextLine)}
+            >
               换线路
             </button>
           </>
@@ -152,7 +179,12 @@ export function UpdateBar(): JSX.Element | null {
 
         {st.phase === 'paused' ? (
           <>
-            <button type="button" className="upd-bar-btn is-primary" onClick={() => void resumeUpdate()}>
+            <button
+              type="button"
+              className="upd-bar-btn is-primary"
+              disabled={busy}
+              onClick={() => void runAction(resumeUpdate)}
+            >
               继续更新
             </button>
           </>
@@ -164,7 +196,8 @@ export function UpdateBar(): JSX.Element | null {
               <button
                 type="button"
                 className="upd-bar-btn"
-                onClick={() => void openInstallPermission()}
+                disabled={busy}
+                onClick={() => void runAction(openInstallPermission)}
               >
                 允许安装
               </button>
@@ -172,7 +205,7 @@ export function UpdateBar(): JSX.Element | null {
             <button type="button" className="upd-bar-btn" onClick={() => dismissDownload()}>
               稍后
             </button>
-            <button type="button" className="upd-bar-btn is-primary" onClick={() => void onInstall()}>
+            <button type="button" className="upd-bar-btn is-primary" disabled={busy} onClick={() => void onInstall()}>
               安装
             </button>
           </>
@@ -186,7 +219,8 @@ export function UpdateBar(): JSX.Element | null {
             <button
               type="button"
               className="upd-bar-btn is-primary"
-              onClick={() => void retryWithNextLine()}
+              disabled={busy}
+              onClick={() => void runAction(retryWithNextLine)}
             >
               换线重试
             </button>

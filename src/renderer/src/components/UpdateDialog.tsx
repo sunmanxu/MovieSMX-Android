@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, useSyncExternalStore } from 'react'
+import { useEffect, useRef, useState, useSyncExternalStore, type ReactNode } from 'react'
 import { createPortal } from 'react-dom'
 import type { UpdateInfo } from '@shared/types'
 import {
@@ -21,6 +21,54 @@ import { fmtMb, fmtSpeed } from './UpdateBar'
 type LocalPhase = 'checking' | 'latest' | 'available' | 'error'
 type Phase = LocalPhase | 'running' | 'paused' | 'done'
 
+/** 把 Release 正文里的简单 Markdown（标题 / 列表 / 加粗）渲染成正常排版，避免直接露出 # 和 ** */
+function Notes({ text }: { text: string }): JSX.Element {
+  const renderInline = (line: string): ReactNode[] =>
+    line.split(/(\*\*[^*]+\*\*)/g).map((part, i) =>
+      part.startsWith('**') && part.endsWith('**') && part.length > 4 ? (
+        <strong key={i}>{part.slice(2, -2)}</strong>
+      ) : (
+        <span key={i}>{part}</span>
+      )
+    )
+  const blocks: JSX.Element[] = []
+  const lines = text.replace(/\r\n/g, '\n').split('\n')
+  let list: string[] = []
+  const flushList = (key: string): void => {
+    if (!list.length) return
+    blocks.push(
+      <ul key={key}>
+        {list.map((item, i) => (
+          <li key={i}>{renderInline(item)}</li>
+        ))}
+      </ul>
+    )
+    list = []
+  }
+  lines.forEach((raw, i) => {
+    const line = raw.trim()
+    if (!line) {
+      flushList(`ul-${i}`)
+      return
+    }
+    const heading = line.match(/^#{1,4}\s+(.+)$/)
+    if (heading) {
+      flushList(`ul-${i}`)
+      blocks.push(<h4 key={`h-${i}`}>{renderInline(heading[1])}</h4>)
+      return
+    }
+    const bullet = line.match(/^[-*]\s+(.+)$/)
+    if (bullet) {
+      list.push(bullet[1])
+      return
+    }
+    flushList(`ul-${i}`)
+    blocks.push(<p key={`p-${i}`}>{renderInline(line)}</p>)
+  })
+  flushList('ul-end')
+  return <div className="upd-notes">{blocks}</div>
+}
+
 /**
  * 更新弹窗。安卓上不跳站外：点「立即更新」直接在 App 里下、下完拉起系统安装器。
  * 关掉弹窗下载不停（暂停也会保留进度），底部进度条和再次打开弹窗都会接着上次状态。
@@ -29,10 +77,25 @@ export function UpdateDialog({ onClose }: { onClose: () => void }): JSX.Element 
   const [localPhase, setLocalPhase] = useState<LocalPhase>('checking')
   const [info, setInfo] = useState<UpdateInfo | null>(null)
   const [msg, setMsg] = useState('')
+  const [acting, setActing] = useState(false)
+  const actingRef = useRef(false)
   const dl = useSyncExternalStore(subscribeDl, dlState, dlState)
   const dlRef = useRef(dl)
   dlRef.current = dl
   const wasRunning = useRef(false)
+
+  /** 连点保护：一次只允许一个下载/暂停/换线动作在跑，处理完才放开按钮 */
+  async function runAction(fn: () => Promise<void>): Promise<void> {
+    if (actingRef.current) return
+    actingRef.current = true
+    setActing(true)
+    try {
+      await fn()
+    } finally {
+      actingRef.current = false
+      setActing(false)
+    }
+  }
 
   const globalActive = dl.phase === 'running' || dl.phase === 'paused' || dl.phase === 'done'
   const phase: Phase =
@@ -72,33 +135,49 @@ export function UpdateDialog({ onClose }: { onClose: () => void }): JSX.Element 
   }, [dl.phase, dl.error, onClose])
 
   async function download(): Promise<void> {
-    if (!info) return
+    if (!info || actingRef.current) return
     if (!info.assetUrl) {
       setMsg('这个版本没挂 APK，只能去 Release 页面拿')
       setLocalPhase('error')
       return
     }
     setMsg('')
-    await startUpdateDownload(info)
+    await runAction(async () => {
+      await startUpdateDownload(info)
+    })
   }
 
   async function install(): Promise<void> {
-    const err = await installDownloaded()
-    if (err) {
-      setMsg(err)
-      if (dl.needPermission) setLocalPhase('error')
-      return
-    }
-    setMsg('系统安装界面已经弹出，点安装覆盖即可；装完打开 MovieSMX 就是新版本。')
+    await runAction(async () => {
+      const err = await installDownloaded()
+      if (err) {
+        setMsg(err)
+        if (dl.needPermission) setLocalPhase('error')
+        return
+      }
+      setMsg('系统安装界面已经弹出，点安装覆盖即可；装完打开 MovieSMX 就是新版本。')
+    })
   }
 
   async function pause(): Promise<void> {
-    await pauseUpdate()
+    await runAction(async () => {
+      await pauseUpdate()
+    })
   }
 
   async function resume(): Promise<void> {
     setMsg('')
-    await resumeUpdate()
+    await runAction(async () => {
+      await resumeUpdate()
+    })
+  }
+
+  async function retry(): Promise<void> {
+    if (actingRef.current) return
+    setMsg('')
+    await runAction(async () => {
+      await retryWithNextLine()
+    })
   }
 
   const latestVer = (dl.version || info?.latest || '').replace(/^v/i, '')
@@ -153,7 +232,7 @@ export function UpdateDialog({ onClose }: { onClose: () => void }): JSX.Element 
                       : ''}
               </span>
             </div>
-            {info?.notes ? <pre className="upd-notes">{info.notes}</pre> : null}
+            {info?.notes ? <Notes text={info.notes} /> : null}
 
             {phase === 'running' || phase === 'paused' ? (
               <div className="upd-live">
@@ -209,7 +288,7 @@ export function UpdateDialog({ onClose }: { onClose: () => void }): JSX.Element 
               <p className="muted">{msg || '下载失败'}</p>
             </div>
             <p className="muted upd-tip">
-              下载走 App 内的五条线路（GitHub 直连 + 四个镜像），哪条慢就自动换下一条；
+              下载走 App 内的多条线路（优先国内镜像，GitHub 直连兜底），哪条慢会自动换下一条；
               也可以手动「换线路」。实在不行再点下面的「站外下载」。
             </p>
             {dl.needPermission ? (
@@ -233,18 +312,23 @@ export function UpdateDialog({ onClose }: { onClose: () => void }): JSX.Element 
               <button type="button" className="btn" onClick={onClose}>
                 以后再说
               </button>
-              <button type="button" className="btn btn-primary" onClick={() => void download()}>
-                {delta ? '立即更新（增量）' : '立即更新'}
+              <button
+                type="button"
+                className="btn btn-primary"
+                disabled={acting}
+                onClick={() => void download()}
+              >
+                {acting ? '正在开始…' : delta ? '立即更新（增量）' : '立即更新'}
               </button>
             </>
           ) : null}
 
           {phase === 'running' ? (
             <>
-              <button type="button" className="btn" onClick={() => void pause()}>
+              <button type="button" className="btn" disabled={acting} onClick={() => void pause()}>
                 暂停
               </button>
-              <button type="button" className="btn" onClick={() => void retryWithNextLine()}>
+              <button type="button" className="btn" disabled={acting} onClick={() => void retry()}>
                 换线路
               </button>
               <button type="button" className="btn btn-primary" onClick={onClose}>
@@ -258,7 +342,12 @@ export function UpdateDialog({ onClose }: { onClose: () => void }): JSX.Element 
               <button type="button" className="btn" onClick={onClose}>
                 关闭
               </button>
-              <button type="button" className="btn btn-primary" onClick={() => void resume()}>
+              <button
+                type="button"
+                className="btn btn-primary"
+                disabled={acting}
+                onClick={() => void resume()}
+              >
                 继续更新
               </button>
             </>
@@ -276,7 +365,12 @@ export function UpdateDialog({ onClose }: { onClose: () => void }): JSX.Element 
               >
                 稍后
               </button>
-              <button type="button" className="btn btn-primary" onClick={() => void install()}>
+              <button
+                type="button"
+                className="btn btn-primary"
+                disabled={acting}
+                onClick={() => void install()}
+              >
                 {dl.needPermission ? '去允许安装' : msg ? '再次安装' : '立即安装'}
               </button>
             </>
@@ -291,15 +385,16 @@ export function UpdateDialog({ onClose }: { onClose: () => void }): JSX.Element 
               >
                 站外下载
               </button>
-              <button type="button" className="btn" onClick={() => void check()}>
+              <button type="button" className="btn" disabled={acting} onClick={() => void check()}>
                 重新检查
               </button>
               <button
                 type="button"
                 className="btn btn-primary"
-                onClick={() => void retryWithNextLine()}
+                disabled={acting}
+                onClick={() => void retry()}
               >
-                换线重试
+                {acting ? '正在切换…' : '换线重试'}
               </button>
             </>
           ) : null}

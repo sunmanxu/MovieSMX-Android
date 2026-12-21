@@ -3164,6 +3164,131 @@ body.mx-idle .art-video-player .art-bottom .art-progress {
   }
 }
 
+/* ---------------------------------------------- 长按卡片：豆瓣标记小弹窗 */
+.dcm-mask {
+  position: fixed;
+  inset: 0;
+  z-index: 299;
+  background: transparent;
+  touch-action: none;
+}
+
+.ctx-menu.dcm-menu {
+  z-index: 300;
+  padding: 8px 6px 6px;
+  -webkit-touch-callout: none;
+  user-select: none;
+}
+
+.dcm-title {
+  padding: 2px 8px 7px;
+  font-size: 12.5px;
+  font-weight: 700;
+  color: var(--text);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.ctx-item.dcm-item {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 9px 8px;
+  font-size: 13.5px;
+}
+
+.ctx-item.dcm-item:active {
+  background: rgba(255, 255, 255, 0.1);
+}
+
+.ctx-item.dcm-item:disabled {
+  opacity: 0.6;
+}
+
+.ctx-item.dcm-item.active {
+  color: #dbeafe;
+  background: var(--accent-dim);
+}
+
+.dcm-dot {
+  width: 13px;
+  height: 13px;
+  flex: 0 0 13px;
+  border-radius: 50%;
+  border: 1.5px solid rgba(255, 255, 255, 0.28);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 9px;
+  line-height: 1;
+  color: #fff;
+}
+
+.dcm-item.active .dcm-dot {
+  border-color: var(--accent);
+  background: var(--accent);
+}
+
+.dcm-spin {
+  margin-left: auto;
+  width: 11px;
+  height: 11px;
+}
+
+.dcm-note {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 7px 8px 2px;
+  font-size: 11px;
+  line-height: 1.4;
+  color: var(--text-3);
+  white-space: normal;
+}
+
+.dcm-note.is-error {
+  color: #ff9d94;
+}
+
+.ctx-item.dcm-login {
+  padding: 10px 8px;
+  color: #bfdbfe;
+  font-size: 13px;
+  line-height: 1.45;
+  white-space: normal;
+}
+
+.dcm-extras {
+  margin-top: 5px;
+  padding-top: 5px;
+  border-top: 1px solid var(--line);
+}
+
+.dcm-extras .ctx-item {
+  padding: 8px;
+  font-size: 13px;
+}
+
+/* 长按弹菜单的卡片：关掉 WebView 自带的图片/链接长按菜单与文字选择 */
+.vod-card,
+.result-card,
+.disc-mini,
+.disc-row,
+.disc-rank-row,
+.continue-card,
+.cw-row,
+.follow-poster,
+.follow-name,
+.today-hero,
+.today-resume-card,
+.db-card,
+.privacy-row {
+  -webkit-touch-callout: none;
+  -webkit-user-select: none;
+  user-select: none;
+}
+
 .err-boundary {
   display: flex;
   flex-direction: column;
@@ -3325,9 +3450,43 @@ body.mx-idle .art-video-player .art-bottom .art-progress {
   border-radius: var(--radius);
   color: var(--text-2);
   font: 12.5px/1.7 var(--font);
-  white-space: pre-wrap;
+  white-space: normal;
   word-break: break-word;
   user-select: text;
+}
+
+.upd-notes h4 {
+  margin: 0 0 8px;
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--text-1);
+}
+
+.upd-notes h4:not(:first-child) {
+  margin-top: 12px;
+}
+
+.upd-notes p {
+  margin: 0 0 8px;
+}
+
+.upd-notes p:last-child,
+.upd-notes ul:last-child {
+  margin-bottom: 0;
+}
+
+.upd-notes ul {
+  margin: 0 0 8px;
+  padding-left: 18px;
+}
+
+.upd-notes li {
+  margin-bottom: 4px;
+}
+
+.upd-notes strong {
+  color: var(--text-1);
+  font-weight: 600;
 }
 
 .upd-progress {

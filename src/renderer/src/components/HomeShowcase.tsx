@@ -4,6 +4,7 @@ import { useNavigate } from 'react-router-dom'
 import type { CatKey, Vod } from '@shared/types'
 import { Icon } from '@/components/Icon'
 import { Poster } from '@/components/Poster'
+import { useLongPress } from '@/components/DoubanMarkMenu'
 import { imgCss } from '@/lib/img'
 import { useLayout } from '@/lib/layout'
 import { metaKeyOf } from '@/lib/rating'
@@ -117,6 +118,91 @@ const CARDS: CardDef[] = [
   { id: 'top-tv', title: '豆瓣高分剧集', sub: '高分好剧榜', tone: 'teal', feed: 'tv', mode: 'rated' },
   { id: 'doc-pick', title: '纪录片精选', sub: '高分纪录片', tone: 'green', feed: 'doc', mode: 'rated' }
 ]
+
+function MiniCard({ v, eager, onOpen }: { v: Vod; eager: boolean; onOpen: () => void }): JSX.Element {
+  const press = useLongPress({ name: v.name, year: v.year, doubanId: (v as Vod & { doubanId?: string }).doubanId })
+  return (
+    <button type="button" className="disc-mini" title={v.name} {...press} onClick={onOpen}>
+      <Poster
+        className="disc-mini-poster"
+        src={v.pic}
+        name={v.name}
+        year={v.year}
+        siteId={v.siteId}
+        vodId={v.vodId}
+        noBadge
+        eager={eager}
+      />
+      <span className="disc-mini-name">{v.name}</span>
+      {String(v.year ?? '').trim() ? <span className="disc-mini-year">{String(v.year).trim()}</span> : null}
+    </button>
+  )
+}
+
+function PreviewRow({ v, score, onOpen }: { v: Vod; score: number; onOpen: () => void }): JSX.Element {
+  const press = useLongPress({ name: v.name, year: v.year, doubanId: (v as Vod & { doubanId?: string }).doubanId })
+  return (
+    <button type="button" className="disc-row" {...press} onClick={onOpen}>
+      <Poster
+        className="disc-thumb"
+        src={v.pic}
+        name={v.name}
+        year={v.year}
+        siteId={v.siteId}
+        vodId={v.vodId}
+        noBadge
+        eager
+      />
+      <span className="disc-row-text">
+        <span className="disc-row-name">{v.name}</span>
+        <span className="disc-row-meta">{[v.year, v.typeName || v.remarks].filter(Boolean).join(' · ') || '影片'}</span>
+      </span>
+      {score > 0 ? (
+        <span className="disc-score">
+          <Icon name="star" size={10} /> {score.toFixed(1)}
+        </span>
+      ) : null}
+    </button>
+  )
+}
+
+function RankRow({
+  v,
+  index,
+  score,
+  onOpen
+}: {
+  v: Vod
+  index: number
+  score: number
+  onOpen: () => void
+}): JSX.Element {
+  const press = useLongPress({ name: v.name, year: v.year, doubanId: (v as Vod & { doubanId?: string }).doubanId })
+  return (
+    <button type="button" className="disc-rank-row" {...press} onClick={onOpen}>
+      <span className={`disc-rank-no${index < 3 ? ' top' : ''}`}>{index + 1}</span>
+      <Poster
+        className="disc-rank-thumb"
+        src={v.pic}
+        name={v.name}
+        year={v.year}
+        siteId={v.siteId}
+        vodId={v.vodId}
+        noBadge
+        eager={index < 10}
+      />
+      <span className="disc-row-text">
+        <span className="disc-row-name">{v.name}</span>
+        <span className="disc-row-meta">
+          {[v.year, v.typeName || v.remarks].filter(Boolean).join(' · ') || '暂无年份'}
+        </span>
+      </span>
+      <span className={`disc-rank-score${score > 0 ? '' : ' muted'}`}>
+        {score > 0 ? `豆瓣 ${score.toFixed(1)}` : '评分加载中'}
+      </span>
+    </button>
+  )
+}
 
 interface CardView {
   def: CardDef
@@ -420,25 +506,7 @@ export function HomeShowcase(): JSX.Element | null {
                 {mini.length ? (
                   <div className="disc-minis" aria-label={`${def.title}推荐`}>
                     {mini.map((v, i) => (
-                      <button
-                        key={`mini-${v.siteId}-${v.vodId}`}
-                        type="button"
-                        className="disc-mini"
-                        title={v.name}
-                        onClick={() => openDetail(v)}
-                      >
-                        <Poster
-                          className="disc-mini-poster"
-                          src={v.pic}
-                          name={v.name}
-                          year={v.year}
-                          siteId={v.siteId}
-                          vodId={v.vodId}
-                          noBadge
-                          eager={i < (lite ? 2 : 4)}
-                        />
-                        <span className="disc-mini-name">{v.name}</span>
-                      </button>
+                      <MiniCard key={`mini-${v.siteId}-${v.vodId}`} v={v} eager={i < (lite ? 2 : 4)} onOpen={() => openDetail(v)} />
                     ))}
                   </div>
                 ) : null}
@@ -447,34 +515,12 @@ export function HomeShowcase(): JSX.Element | null {
                     preview.map((v) => {
                       const score = previewScores[`${v.siteId}-${v.vodId}`] ?? 0
                       return (
-                        <button
+                        <PreviewRow
                           key={`${v.siteId}-${v.vodId}`}
-                          type="button"
-                          className="disc-row"
-                          onClick={() => openDetail(v)}
-                        >
-                          <Poster
-                            className="disc-thumb"
-                            src={v.pic}
-                            name={v.name}
-                            year={v.year}
-                            siteId={v.siteId}
-                            vodId={v.vodId}
-                            noBadge
-                            eager
-                          />
-                          <span className="disc-row-text">
-                            <span className="disc-row-name">{v.name}</span>
-                            <span className="disc-row-meta">
-                              {[v.year, v.typeName || v.remarks].filter(Boolean).join(' · ') || '影片'}
-                            </span>
-                          </span>
-                          {score > 0 ? (
-                            <span className="disc-score">
-                              <Icon name="star" size={10} /> {score.toFixed(1)}
-                            </span>
-                          ) : null}
-                        </button>
+                          v={v}
+                          score={score}
+                          onOpen={() => openDetail(v)}
+                        />
                       )
                     })
                   ) : (
@@ -513,36 +559,16 @@ export function HomeShowcase(): JSX.Element | null {
                   {openView.all.slice(0, 80).map((v, i) => {
                     const score = ratings[metaKeyOf(v.name, v.year)]?.douban ?? 0
                     return (
-                      <button
+                      <RankRow
                         key={`${v.siteId}-${v.vodId}`}
-                        type="button"
-                        className="disc-rank-row"
-                        onClick={() => {
+                        v={v}
+                        index={i}
+                        score={score}
+                        onOpen={() => {
                           setOpenId('')
                           openDetail(v)
                         }}
-                      >
-                        <span className={`disc-rank-no${i < 3 ? ' top' : ''}`}>{i + 1}</span>
-                        <Poster
-                          className="disc-rank-thumb"
-                          src={v.pic}
-                          name={v.name}
-                          year={v.year}
-                          siteId={v.siteId}
-                          vodId={v.vodId}
-                          noBadge
-                          eager={i < 10}
-                        />
-                        <span className="disc-row-text">
-                          <span className="disc-row-name">{v.name}</span>
-                          <span className="disc-row-meta">
-                            {[v.year, v.typeName || v.remarks].filter(Boolean).join(' · ') || '暂无年份'}
-                          </span>
-                        </span>
-                        <span className={`disc-rank-score${score > 0 ? '' : ' muted'}`}>
-                          {score > 0 ? `豆瓣 ${score.toFixed(1)}` : '评分加载中'}
-                        </span>
-                      </button>
+                      />
                     )
                   })}
                 </div>

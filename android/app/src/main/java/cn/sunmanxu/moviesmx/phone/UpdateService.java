@@ -65,6 +65,15 @@ public class UpdateService extends Service {
     /** 插件实例，用来把进度事件转给 WebView。同一进程，静态引用够了 */
     static volatile UpdatePlugin bridge;
 
+    /** 当前活着的服务实例：取消 / 暂停直接走实例，保证在返回前就停干净，避免 Intent 乱序 */
+    private static volatile UpdateService instance;
+
+    /**
+     * 每次下载任务一个递增令牌。同一 Service 收到新任务时先把旧任务作废，
+     * 旧线程即使还没退出也拿不到 activeSeq、不会再发事件或清掉新连接。
+     */
+    private final Object taskLock = new Object();
+    private volatile int activeSeq = 0;
     private volatile boolean cancelled = false;
     private volatile boolean paused = false;
     private volatile Thread worker;
@@ -99,6 +108,11 @@ public class UpdateService extends Service {
 
     /** 暂停：断开当前连接但保留已下载的半成品，续下时用 Range 接着写 */
     static void pause(Context ctx) {
+        UpdateService svc = instance;
+        if (svc != null) {
+            svc.pauseNow();
+            return;
+        }
         Intent i = new Intent(ctx, UpdateService.class);
         i.setAction(ACTION_PAUSE);
         try {
@@ -109,6 +123,11 @@ public class UpdateService extends Service {
     }
 
     static void cancel(Context ctx) {
+        UpdateService svc = instance;
+        if (svc != null) {
+            svc.cancelNow();
+            return;
+        }
         Intent i = new Intent(ctx, UpdateService.class);
         i.setAction(ACTION_CANCEL);
         try {
@@ -116,6 +135,94 @@ public class UpdateService extends Service {
         } catch (Throwable t) {
             Log.w(TAG, "cancel service failed", t);
         }
+    }
+
+    private void pauseNow() {
+        paused = true;
+        HttpURLConnection c = current;
+        if (c != null) {
+            try {
+                c.disconnect();
+            } catch (Throwable ignore) {}
+        }
+        if (worker == null) stopSelf();
+    }
+
+    private void cancelNow() {
+        Thread old = invalidateWorker();
+        joinQuiet(old, 1200);
+        HttpURLConnection c = current;
+        if (c != null) {
+            try {
+                c.disconnect();
+            } catch (Throwable ignore) {}
+        }
+        current = null;
+        NotificationManager nm = (NotificationManager) getSystemService(Context.NOTIFICATION_SERVICE);
+        if (nm != null) nm.cancel(NOTIFY_ID);
+        if (Build.VERSION.SDK_INT >= 24) stopForeground(STOP_FOREGROUND_REMOVE);
+        else stopForeground(true);
+        stopSelf();
+    }
+
+    /** 作废当前 worker（旧线程立即变成过期任务），返回旧线程给调用方按需等待 */
+    private Thread invalidateWorker() {
+        Thread old;
+        synchronized (taskLock) {
+            activeSeq++;
+            cancelled = true;
+            paused = false;
+            old = worker;
+            worker = null;
+        }
+        if (old != null && old != Thread.currentThread()) old.interrupt();
+        HttpURLConnection c = current;
+        if (c != null) {
+            try {
+                c.disconnect();
+            } catch (Throwable ignore) {}
+        }
+        return old;
+    }
+
+    /** 给新任务让路：作废旧线程、断开旧连接并等它收尾，然后发一个全新的任务令牌 */
+    private int beginNewTask() {
+        Thread old = invalidateWorker();
+        joinQuiet(old, 1200);
+        current = null;
+        synchronized (taskLock) {
+            activeSeq++;
+            cancelled = false;
+            paused = false;
+            return activeSeq;
+        }
+    }
+
+    private static void joinQuiet(Thread t, long ms) {
+        if (t == null || t == Thread.currentThread()) return;
+        try {
+            t.join(ms);
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+        }
+    }
+
+    private boolean isStale(int seq) {
+        return seq != activeSeq;
+    }
+
+    private boolean isPaused(int seq) {
+        return seq == activeSeq && paused;
+    }
+
+    private boolean isCancelled(int seq) {
+        return seq != activeSeq || cancelled;
+    }
+
+    @Override
+    public void onCreate() {
+        super.onCreate();
+        instance = this;
     }
 
     @Override
@@ -130,26 +237,11 @@ public class UpdateService extends Service {
             return START_NOT_STICKY;
         }
         if (ACTION_PAUSE.equals(intent.getAction())) {
-            paused = true;
-            HttpURLConnection c = current;
-            if (c != null) {
-                try {
-                    c.disconnect();
-                } catch (Throwable ignore) {}
-            }
-            if (worker == null) stopSelf();
+            pauseNow();
             return START_NOT_STICKY;
         }
         if (ACTION_CANCEL.equals(intent.getAction())) {
-            cancelled = true;
-            paused = false;
-            HttpURLConnection c = current;
-            if (c != null) {
-                try {
-                    c.disconnect();
-                } catch (Throwable ignore) {}
-            }
-            stopSelf();
+            cancelNow();
             return START_NOT_STICKY;
         }
 
@@ -175,6 +267,7 @@ public class UpdateService extends Service {
                 return START_NOT_STICKY;
             }
 
+            final int seq = beginNewTask();
             final File patchFile = new File(dir, fileName);
             final File targetFile = new File(dir, targetFileName);
             if (expected > 0 && patchFile.exists() && patchFile.length() >= expected) patchFile.delete();
@@ -188,15 +281,19 @@ public class UpdateService extends Service {
             final ArrayList<String> fullL = normalizeLabels(
                     intent.getStringArrayListExtra("fallbackNames"), fullU.size());
 
-            cancelled = false;
-            paused = false;
-            worker = new Thread(() -> runPatch(pu, pl, patchFile, expected, fullU, fullL, targetFile, fullExpected),
+            Thread t = new Thread(() -> runPatch(seq, pu, pl, patchFile, expected, fullU, fullL, targetFile, fullExpected),
                     "smx-update-patch");
-            worker.setDaemon(true);
-            worker.start();
+            t.setDaemon(true);
+            synchronized (taskLock) {
+                if (seq == activeSeq) {
+                    worker = t;
+                    t.start();
+                }
+            }
             return START_NOT_STICKY;
         }
 
+        final int seq = beginNewTask();
         final File out = new File(dir, fileName);
         if (expected > 0 && out.exists() && out.length() >= expected) out.delete();
 
@@ -207,11 +304,14 @@ public class UpdateService extends Service {
         final ArrayList<String> u = new ArrayList<>(urls);
         final ArrayList<String> l = normalizeLabels(names, u.size());
 
-        cancelled = false;
-        paused = false;
-        worker = new Thread(() -> run(u, l, out, expected), "smx-update-dl");
-        worker.setDaemon(true);
-        worker.start();
+        Thread t = new Thread(() -> run(seq, u, l, out, expected), "smx-update-dl");
+        t.setDaemon(true);
+        synchronized (taskLock) {
+            if (seq == activeSeq) {
+                worker = t;
+                t.start();
+            }
+        }
         return START_NOT_STICKY;
     }
 
@@ -231,70 +331,77 @@ public class UpdateService extends Service {
 
     @Override
     public void onDestroy() {
-        cancelled = true;
+        Thread old = invalidateWorker();
+        if (old != null && old != Thread.currentThread()) old.interrupt();
+        current = null;
+        if (instance == this) instance = null;
         super.onDestroy();
     }
 
     /* ------------------------------------------------------------------ 下载 */
 
-    private void run(ArrayList<String> urls, ArrayList<String> labels, File out, long expected) {
-        DlResult r = downloadWithLines(urls, labels, out, expected, false, "full");
+    private void run(int seq, ArrayList<String> urls, ArrayList<String> labels, File out, long expected) {
+        DlResult r = downloadWithLines(seq, urls, labels, out, expected, false, "full");
+        if (isStale(seq)) return;
         if (r.paused) {
-            emitPaused(out, r.line, "full", urls.size());
+            emitPaused(seq, out, r.line, "full", urls.size());
             return;
         }
         if (r.cancelled) {
             if (out.exists()) out.delete();
-            fail("已取消下载");
+            fail(seq, "已取消下载");
             return;
         }
         if (!r.ok) {
-            fail(r.error);
+            fail(seq, r.error);
             return;
         }
-        finishOk(out, r.line, false, urls.size());
+        finishOk(seq, out, r.line, false, urls.size());
     }
 
     /**
      * 增量更新主流程：差分包下载 → 本地合成 → 校验签名/版本 → 成功；否则自动回退完整包。
      */
-    private void runPatch(ArrayList<String> patchUrls, ArrayList<String> patchLabels,
+    private void runPatch(int seq, ArrayList<String> patchUrls, ArrayList<String> patchLabels,
                           File patchFile, long patchExpected,
                           ArrayList<String> fallbackUrls, ArrayList<String> fallbackLabels,
                           File targetFile, long fullExpected) {
         // 先只读补丁头 72 字节，核对补丁对应的旧 APK 大小；不匹配就别白下几 MB 差分包
         long patchOldSize = probePatchOldSize(patchUrls);
+        if (isStale(seq)) return;
         long installedSize = new File(getApplicationInfo().sourceDir).length();
         if (patchOldSize > 0 && installedSize != patchOldSize) {
             Log.w(TAG, "patch base mismatch: installed=" + installedSize + " patchOld=" + patchOldSize);
             if (patchFile.exists()) patchFile.delete();
-            emitFallback("当前安装包与增量包不匹配，已直接改用完整包", fallbackUrls.size(), fullExpected);
-            DlResult sr = downloadWithLines(fallbackUrls, fallbackLabels, targetFile, fullExpected, false, "full");
+            emitFallback(seq, "当前安装包与增量包不匹配，已直接改用完整包", fallbackUrls.size(), fullExpected);
+            DlResult sr = downloadWithLines(seq, fallbackUrls, fallbackLabels, targetFile, fullExpected, false, "full");
+            if (isStale(seq)) return;
             if (sr.paused) {
-                emitPaused(targetFile, sr.line, "full", fallbackUrls.size());
+                emitPaused(seq, targetFile, sr.line, "full", fallbackUrls.size());
                 return;
             }
             if (sr.cancelled) {
                 if (targetFile.exists()) targetFile.delete();
-                fail("已取消下载");
+                fail(seq, "已取消下载");
                 return;
             }
             if (!sr.ok) {
-                fail(sr.error);
+                fail(seq, sr.error);
                 return;
             }
-            finishOk(targetFile, sr.line, false, fallbackUrls.size());
+            finishOk(seq, targetFile, sr.line, false, fallbackUrls.size());
             return;
         }
 
-        DlResult pr = downloadWithLines(patchUrls, patchLabels, patchFile, patchExpected, true, "patch");
+        DlResult pr = downloadWithLines(seq, patchUrls, patchLabels, patchFile, patchExpected, true, "patch");
+        if (isStale(seq)) return;
         if (pr.paused) {
-            emitPaused(patchFile, pr.line, "patch", patchUrls.size());
+            emitPaused(seq, patchFile, pr.line, "patch", patchUrls.size());
             return;
         }
         if (pr.cancelled) {
             if (patchFile.exists()) patchFile.delete();
-            fail("已取消下载");
+            fail(seq, "已取消下载");
             return;
         }
 
@@ -303,66 +410,71 @@ public class UpdateService extends Service {
             try {
                 if (tmp.exists()) tmp.delete();
                 DeltaPatch.apply(new File(getApplicationInfo().sourceDir), patchFile, tmp);
-                if (cancelled) {
+                if (isCancelled(seq)) {
                     if (tmp.exists()) tmp.delete();
                     if (patchFile.exists()) patchFile.delete();
-                    fail("已取消下载");
+                    fail(seq, "已取消下载");
                     return;
                 }
                 verifyPatchedApk(tmp, fullExpected);
                 if (targetFile.exists()) targetFile.delete();
                 if (!tmp.renameTo(targetFile)) throw new Exception("安装包写入失败");
                 if (patchFile.exists()) patchFile.delete();
-                finishOk(targetFile, pr.line, true, patchUrls.size());
+                finishOk(seq, targetFile, pr.line, true, patchUrls.size());
                 return;
             } catch (Throwable t) {
                 Log.w(TAG, "patch apply failed", t);
                 if (tmp.exists()) tmp.delete();
                 if (patchFile.exists()) patchFile.delete();
-                if (cancelled) {
-                    fail("已取消下载");
+                if (isStale(seq)) return;
+                if (isCancelled(seq)) {
+                    fail(seq, "已取消下载");
                     return;
                 }
                 String why = t.getMessage() == null ? "" : t.getMessage();
-                emitFallback(why.isEmpty() ? "增量更新失败，已自动改用完整包"
+                emitFallback(seq, why.isEmpty() ? "增量更新失败，已自动改用完整包"
                         : "增量更新失败（" + why + "），已自动改用完整包", fallbackUrls.size(), fullExpected);
             }
         } else {
             if (patchFile.exists()) patchFile.delete();
-            if (cancelled) {
-                fail("已取消下载");
+            if (isStale(seq)) return;
+            if (isCancelled(seq)) {
+                fail(seq, "已取消下载");
                 return;
             }
-            emitFallback("增量更新线路不可用，已自动改用完整包", fallbackUrls.size(), fullExpected);
+            emitFallback(seq, "增量更新线路不可用，已自动改用完整包", fallbackUrls.size(), fullExpected);
         }
 
-        if (cancelled) {
-            fail("已取消下载");
+        if (isStale(seq)) return;
+        if (isCancelled(seq)) {
+            fail(seq, "已取消下载");
             return;
         }
         if (targetFile.exists()) targetFile.delete();
-        DlResult fr = downloadWithLines(fallbackUrls, fallbackLabels, targetFile, fullExpected, false, "full");
+        DlResult fr = downloadWithLines(seq, fallbackUrls, fallbackLabels, targetFile, fullExpected, false, "full");
+        if (isStale(seq)) return;
         if (fr.paused) {
-            emitPaused(targetFile, fr.line, "full", fallbackUrls.size());
+            emitPaused(seq, targetFile, fr.line, "full", fallbackUrls.size());
             return;
         }
         if (fr.cancelled) {
             if (targetFile.exists()) targetFile.delete();
-            fail("已取消下载");
+            fail(seq, "已取消下载");
             return;
         }
         if (!fr.ok) {
-            fail(fr.error);
+            fail(seq, fr.error);
             return;
         }
-        finishOk(targetFile, fr.line, false, fallbackUrls.size());
+        finishOk(seq, targetFile, fr.line, false, fallbackUrls.size());
     }
 
-    private DlResult downloadWithLines(ArrayList<String> urls, ArrayList<String> labels, File out,
+    private DlResult downloadWithLines(int seq, ArrayList<String> urls, ArrayList<String> labels, File out,
                                        long expected, boolean patchMode, String mode) {
         String lastError = patchMode ? "增量包下载失败" : "下载失败";
         long offset = out.exists() ? out.length() : 0;
-        if (expected > 0 && offset > expected) {
+        // 残留文件已经达到（或超过）目标大小：不能再带 Range 续传，否则所有线路都会回 416
+        if (expected > 0 && offset >= expected) {
             out.delete();
             offset = 0;
         }
@@ -370,16 +482,16 @@ public class UpdateService extends Service {
         long bestBytes = offset;
 
         for (int i = 0; i < urls.size(); i++) {
-            if (paused) return DlResult.paused(labels.get(i), out.exists() ? out.length() : offset);
-            if (cancelled) break;
+            if (isPaused(seq)) return DlResult.paused(labels.get(i), out.exists() ? out.length() : offset);
+            if (isCancelled(seq)) break;
             for (int tries = 0; tries < 2; tries++) {
-                if (paused) return DlResult.paused(labels.get(i), out.exists() ? out.length() : offset);
-                if (cancelled) break;
-                switchLine(i, labels.get(i), mode);
+                if (isPaused(seq)) return DlResult.paused(labels.get(i), out.exists() ? out.length() : offset);
+                if (isCancelled(seq)) break;
+                switchLine(seq, i, labels.get(i), mode);
                 try {
-                    offset = attempt(urls.get(i), labels.get(i), out, i, urls.size(), offset, patchMode, mode);
-                    if (paused) return DlResult.paused(labels.get(i), out.exists() ? out.length() : offset);
-                    if (cancelled) break;
+                    offset = attempt(seq, urls.get(i), labels.get(i), out, i, urls.size(), offset, patchMode, mode);
+                    if (isPaused(seq)) return DlResult.paused(labels.get(i), out.exists() ? out.length() : offset);
+                    if (isCancelled(seq)) break;
                     if (expected > 0 && out.length() != expected) {
                         lastError = patchMode ? "增量包大小不对，换条线路重下" : "安装包大小不对，换条线路重下";
                         out.delete();
@@ -390,7 +502,8 @@ public class UpdateService extends Service {
                 } catch (PausedException pe) {
                     return DlResult.paused(labels.get(i), out.exists() ? out.length() : offset);
                 } catch (SlowLineException slow) {
-                    if (paused) return DlResult.paused(labels.get(i), out.exists() ? out.length() : offset);
+                    if (isStale(seq)) return DlResult.cancelled();
+                    if (isPaused(seq)) return DlResult.paused(labels.get(i), out.exists() ? out.length() : offset);
                     lastError = "这条线路太慢，已自动换线";
                     offset = out.exists() ? out.length() : 0;
                     break;
@@ -405,8 +518,9 @@ public class UpdateService extends Service {
                     if (out.exists()) out.delete();
                     return DlResult.cancelled();
                 } catch (Throwable t) {
-                    if (paused) return DlResult.paused(labels.get(i), out.exists() ? out.length() : offset);
-                    if (cancelled) return DlResult.cancelled();
+                    if (isStale(seq)) return DlResult.cancelled();
+                    if (isPaused(seq)) return DlResult.paused(labels.get(i), out.exists() ? out.length() : offset);
+                    if (isCancelled(seq)) return DlResult.cancelled();
                     lastError = t.getMessage() == null ? t.getClass().getSimpleName() : t.getMessage();
                     Log.w(TAG, "line failed: " + labels.get(i) + " -> " + lastError);
                     offset = out.exists() ? out.length() : 0;
@@ -420,15 +534,15 @@ public class UpdateService extends Service {
         }
 
         // 兜底：挑下得最多的那条死磕三次，最后一次不再按速度换线
-        for (int k = 0; k < 3 && !cancelled; k++) {
-            if (paused) return DlResult.paused(labels.get(bestIdx), out.exists() ? out.length() : offset);
+        for (int k = 0; k < 3 && !isCancelled(seq); k++) {
+            if (isPaused(seq)) return DlResult.paused(labels.get(bestIdx), out.exists() ? out.length() : offset);
             int pick = bestIdx;
             try {
-                switchLine(pick, labels.get(pick), mode);
-                offset = attempt(urls.get(pick), labels.get(pick), out, urls.size() - 1,
+                switchLine(seq, pick, labels.get(pick), mode);
+                offset = attempt(seq, urls.get(pick), labels.get(pick), out, urls.size() - 1,
                         urls.size(), offset, patchMode, mode);
-                if (paused) return DlResult.paused(labels.get(pick), out.exists() ? out.length() : offset);
-                if (cancelled) break;
+                if (isPaused(seq)) return DlResult.paused(labels.get(pick), out.exists() ? out.length() : offset);
+                if (isCancelled(seq)) break;
                 if (expected > 0 && out.length() != expected) {
                     lastError = patchMode ? "增量包不完整，请重试" : "安装包不完整，请重试";
                     out.delete();
@@ -442,15 +556,16 @@ public class UpdateService extends Service {
                 if (out.exists()) out.delete();
                 return DlResult.cancelled();
             } catch (Throwable t) {
-                if (paused) return DlResult.paused(labels.get(pick), out.exists() ? out.length() : offset);
+                if (isStale(seq)) return DlResult.cancelled();
+                if (isPaused(seq)) return DlResult.paused(labels.get(pick), out.exists() ? out.length() : offset);
                 lastError = t.getMessage() == null ? t.getClass().getSimpleName() : t.getMessage();
                 offset = out.exists() ? out.length() : 0;
                 sleepQuiet(2000);
             }
         }
 
-        if (paused) return DlResult.paused(labels.get(bestIdx), out.exists() ? out.length() : offset);
-        if (cancelled) return DlResult.cancelled();
+        if (isPaused(seq)) return DlResult.paused(labels.get(bestIdx), out.exists() ? out.length() : offset);
+        if (isCancelled(seq)) return DlResult.cancelled();
         return DlResult.fail(lastError);
     }
 
@@ -458,23 +573,26 @@ public class UpdateService extends Service {
      * 从一条线路下（或续下）。resumeFrom > 0 带 Range：镜像回 206 就接着写，
      * 回 200 说明不支持续传，只能清空重来。返回「文件当前总字节数」。
      */
-    private long attempt(String urlStr, String label, File out, int index, int count, long resumeFrom,
+    private long attempt(int seq, String urlStr, String label, File out, int index, int count, long resumeFrom,
                          boolean patchMode, String mode) throws Exception {
         HttpURLConnection conn = null;
         FileOutputStream fos = null;
         InputStream in = null;
         try {
-            if (paused) throw new PausedException();
-        conn = (HttpURLConnection) new URL(urlStr).openConnection();
-            conn.setConnectTimeout(12000);
+            if (isPaused(seq)) throw new PausedException();
+            if (isCancelled(seq)) throw new CancelledException();
+            conn = (HttpURLConnection) new URL(urlStr).openConnection();
+            conn.setConnectTimeout(6000);
             conn.setReadTimeout(25000);
             conn.setInstanceFollowRedirects(true);
             conn.setRequestProperty("User-Agent", "MovieSMX-Android");
             conn.setRequestProperty("Accept", "*/*");
             if (resumeFrom > 0) conn.setRequestProperty("Range", "bytes=" + resumeFrom + "-");
+            if (isCancelled(seq)) throw new CancelledException();
             current = conn;
 
             int code = conn.getResponseCode();
+            if (isStale(seq)) throw new CancelledException();
             boolean append;
             long base;
             long total;
@@ -487,11 +605,16 @@ public class UpdateService extends Service {
                 append = false;
                 base = 0;
                 total = conn.getContentLengthLong();
+            } else if (code == 416 && resumeFrom > 0 && out.exists() && out.delete()) {
+                // 续传位置超出服务端文件范围：删掉残片，从 0 重下一次
+                conn.disconnect();
+                return attempt(seq, urlStr, label, out, index, count, 0, patchMode, mode);
             } else {
                 throw new Exception("HTTP " + code);
             }
 
             in = conn.getInputStream();
+            if (isCancelled(seq)) throw new CancelledException();
             fos = new FileOutputStream(out, append);
             byte[] buf = new byte[32 * 1024];
             long got = 0;
@@ -504,8 +627,8 @@ public class UpdateService extends Service {
             int headGot = base > 0 ? magic.length : 0;
             int n;
             while ((n = in.read(buf)) != -1) {
-                if (paused) throw new PausedException();
-                if (cancelled) throw new CancelledException();
+                if (isPaused(seq)) throw new PausedException();
+                if (isCancelled(seq)) throw new CancelledException();
                 if (headGot < magic.length) {
                     int copy = Math.min(n, magic.length - headGot);
                     System.arraycopy(buf, 0, head, headGot, copy);
@@ -526,25 +649,27 @@ public class UpdateService extends Service {
                         winStart = now;
                         winBytes = 0;
                     }
-                    emitProgress(overall, total, speed, label, index, mode);
+                    emitProgress(seq, overall, total, speed, label, index, mode);
                 }
                 if (index < count - 1 && now - start > SLOW_AFTER_MS) {
-                    double avg = (base + got) * 1000.0 / Math.max(1L, now - start);
+                    // 只算本次连接的下载速度；续传时把 base 算进去会让慢线被误判成高速
+                    double avg = got * 1000.0 / Math.max(1L, now - start);
                     if (total > 0 && avg < SLOW_BYTES_PER_SEC) throw new SlowLineException();
                 }
             }
             if (headGot < magic.length) {
                 throw new Exception("文件不完整");
             }
+            if (isCancelled(seq)) throw new CancelledException();
             fos.flush();
             long overall = base + got;
             if (total > 0 && overall < total) {
                 throw new Exception("下载不完整（" + overall + "/" + total + "）");
             }
-            emitProgress(overall, total > 0 ? total : overall, 0, label, index, mode);
+            emitProgress(seq, overall, total > 0 ? total : overall, 0, label, index, mode);
             return overall;
         } finally {
-            current = null;
+            if (current == conn) current = null;
             try {
                 if (fos != null) fos.close();
             } catch (Throwable ignore) {}
@@ -609,14 +734,15 @@ public class UpdateService extends Service {
     }
 
     /** 暂停完成：保留半成品文件，把路径与进度发给网页 */
-    private void emitPaused(File out, String label, String mode, int lineCount) {
+    private void emitPaused(int seq, File out, String label, String mode, int lineCount) {
+        if (isStale(seq)) return;
         JSObject d = new JSObject();
         d.put("path", out.getAbsolutePath());
         d.put("size", out.length());
         d.put("line", label == null ? "" : label);
         d.put("mode", mode);
         d.put("lineCount", lineCount);
-        emit("paused", d);
+        emit(seq, "paused", d);
         NotificationManager nm = (NotificationManager) getSystemService(Context.NOTIFICATION_SERVICE);
         if (nm != null) nm.cancel(NOTIFY_ID);
         if (Build.VERSION.SDK_INT >= 24) stopForeground(STOP_FOREGROUND_REMOVE);
@@ -660,14 +786,15 @@ public class UpdateService extends Service {
         return -1;
     }
 
-    private void finishOk(File out, String label, boolean viaPatch, int lineCount) {
+    private void finishOk(int seq, File out, String label, boolean viaPatch, int lineCount) {
+        if (isStale(seq)) return;
         final long size = out.length();
         JSObject d = new JSObject();
         d.put("path", out.getAbsolutePath());
         d.put("size", size);
         d.put("line", label);
         d.put("mode", viaPatch ? "patch" : "full");
-        emit("done", d);
+        emit(seq, "done", d);
 
         Notification n = buildDone(out, label, viaPatch);
         NotificationManager nm = (NotificationManager) getSystemService(Context.NOTIFICATION_SERVICE);
@@ -679,22 +806,25 @@ public class UpdateService extends Service {
         stopSelf();
     }
 
-    private void fail(String message) {
+    private void fail(int seq, String message) {
+        if (isStale(seq)) return;
         JSObject o = new JSObject();
         o.put("message", message);
-        emit("failed", o);
+        emit(seq, "failed", o);
         NotificationManager nm = (NotificationManager) getSystemService(Context.NOTIFICATION_SERVICE);
         if (nm != null) nm.cancel(NOTIFY_ID);
         if (Build.VERSION.SDK_INT >= 24) stopForeground(STOP_FOREGROUND_REMOVE);
         stopSelf();
     }
 
-    private void emit(String event, JSObject data) {
+    private void emit(int seq, String event, JSObject data) {
+        if (isStale(seq)) return;
         UpdatePlugin b = bridge;
         if (b != null) b.emitEvent(event, data);
     }
 
-    private void emitProgress(long got, long total, double speed, String line, int idx, String mode) {
+    private void emitProgress(int seq, long got, long total, double speed, String line, int idx, String mode) {
+        if (isStale(seq)) return;
         int pct = total > 0 ? (int) Math.min(100, Math.max(0, got * 100 / total)) : 0;
         JSObject o = new JSObject();
         o.put("received", got);
@@ -704,24 +834,26 @@ public class UpdateService extends Service {
         o.put("line", line);
         o.put("lineIndex", idx);
         o.put("mode", mode);
-        emit("progress", o);
+        emit(seq, "progress", o);
         updateNotify(pct, got, total, line, "patch".equals(mode));
     }
 
-    private void switchLine(int idx, String line, String mode) {
+    private void switchLine(int seq, int idx, String line, String mode) {
+        if (isStale(seq)) return;
         JSObject o = new JSObject();
         o.put("lineIndex", idx);
         o.put("line", line);
         o.put("mode", mode);
-        emit("switched", o);
+        emit(seq, "switched", o);
     }
 
-    private void emitFallback(String reason, int lineCount, long fullTotal) {
+    private void emitFallback(int seq, String reason, int lineCount, long fullTotal) {
+        if (isStale(seq)) return;
         JSObject o = new JSObject();
         o.put("reason", reason);
         o.put("lineCount", lineCount);
         o.put("total", fullTotal);
-        emit("fallback", o);
+        emit(seq, "fallback", o);
         updateNotify(0, 0, fullTotal, "正在下载完整包", false);
     }
 

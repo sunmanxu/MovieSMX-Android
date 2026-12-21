@@ -3,6 +3,7 @@ import { Link, useNavigate } from 'react-router-dom'
 import type { Vod, VodBundle } from '@shared/types'
 import { toast } from '@/store'
 import { Poster } from './Poster'
+import { useLongPress } from './DoubanMarkMenu'
 
 const norm = (s: string): string => s.replace(/[\s·・:：\-—()（）.]/g, '').toLowerCase()
 
@@ -22,6 +23,7 @@ function CardBody({ vod }: { vod: Vod }): JSX.Element {
 function StaticCard({ vod }: { vod: Vod }): JSX.Element {
   const navigate = useNavigate()
   const [busy, setBusy] = useState(false)
+  const press = useLongPress({ name: vod.name, year: vod.year, sub: vod.sub, doubanId: (vod as Vod & { doubanId?: string }).doubanId })
 
   async function open(): Promise<void> {
     if (busy) return
@@ -62,6 +64,7 @@ function StaticCard({ vod }: { vod: Vod }): JSX.Element {
       tabIndex={0}
       title={vod.name}
       aria-busy={busy}
+      {...press}
       onClick={() => void open()}
       onKeyDown={(e) => {
         if (e.key === 'Enter' || e.key === ' ') void open()
@@ -81,11 +84,12 @@ function StaticCard({ vod }: { vod: Vod }): JSX.Element {
 }
 
 export function VodCard({ vod, eager }: { vod: Vod; eager?: boolean }): JSX.Element {
+  const press = useLongPress({ name: vod.name, year: vod.year, sub: vod.sub, doubanId: (vod as Vod & { doubanId?: string }).doubanId })
   if (vod.siteId === 'ipstatic') return <StaticCard vod={vod} />
   const to = `/detail/${encodeURIComponent(vod.siteId)}/${encodeURIComponent(vod.vodId)}`
   // 顺带把这张卡的资料带到详情页，先铺版面再去补简介/选集
   return (
-    <Link className="vod-card" to={to} state={vod} title={vod.name}>
+    <Link className="vod-card" to={to} state={vod} title={vod.name} {...press}>
       <Poster
         src={vod.pic}
         name={vod.name}

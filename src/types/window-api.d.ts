@@ -15,7 +15,10 @@ import type {
   DanmakuHit,
   DanmakuResult,
   DoubanComment,
+  DoubanCardRef,
+  DoubanCardStatusResult,
   DoubanInterestPage,
+  DoubanStatus,
   FavoriteItem,
   FilmMeta,
   FollowItem,
@@ -46,8 +49,12 @@ declare global {
       }
       /** 开豆瓣登录窗口，登录完自动保存 cookie */
       doubanLogin: () => Promise<{ ok: boolean; cookie?: string; error?: string }>
-      /** 豆瓣「看过 / 想看」：status=done 看过，wish 想看；force 跳过缓存 */
-      doubanInterests: (status: 'done' | 'wish', force?: boolean) => Promise<DoubanInterestPage>
+      /** 豆瓣「看过 / 想看 / 在看」：status=done 看过，wish/mark 想看，doing 在看；force 跳过缓存 */
+      doubanInterests: (status: DoubanStatus | 'wish', force?: boolean) => Promise<DoubanInterestPage>
+      /** 卡片长按菜单：读取当前豆瓣标记状态 */
+      doubanCardStatus: (ref: DoubanCardRef) => Promise<DoubanCardStatusResult>
+      /** 卡片长按菜单：写回豆瓣标记（none 为取消标记） */
+      doubanCardMark: (ref: DoubanCardRef, status: DoubanStatus | 'none') => Promise<DoubanCardStatusResult>
       subs: {
         list: () => Promise<Subscription[]>
         all: () => Promise<Subscription[]>

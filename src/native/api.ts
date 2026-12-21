@@ -1,4 +1,4 @@
-import type { AppSettings, CatKey, FavoriteItem, HistoryItem, Vod, VodBundle } from '@shared/types'
+import type { AppSettings, CatKey, DoubanCardRef, DoubanStatus, FavoriteItem, HistoryItem, Vod, VodBundle } from '@shared/types'
 import * as svc from './service'
 import { appInfo, getSettings, setSettings, settingsStore, subsStore } from './stores'
 import {
@@ -21,7 +21,7 @@ import { pickPlayable, probeSource } from './pickSource'
 import { checkUpdate } from './update'
 import { openInBrowser } from './appUpdate'
 import { doubanWebLogin } from './shell'
-import { doubanInterests } from './douban'
+import { doubanCardMark, doubanCardStatus, doubanInterests } from './douban'
 import { metaActor, metaComments, metaCredits, metaDetail } from './meta'
 import { ipFeed } from './ipfeed'
 import { danmakuBase, danmakuBases, fetchDanmaku, fetchDanmakuFrom, forgetPick, probeDanmakuBase, searchDanmaku, setDanmakuBase, setDanmakuBases, setDanmakuOnlyDandan } from './danmaku'
@@ -65,8 +65,11 @@ function buildApi(): Window['api'] {
 
     // 豆瓣登录：App 内 WebView 登录窗口，登录成功后同进程直接读出 Cookie
     doubanLogin: async () => doubanWebLogin(),
-    // 豆瓣片单（看过 / 想看）：rexxar 接口拉全量后按 status 分栏，走本地缓存
-    doubanInterests: async (status: 'done' | 'wish', force?: boolean) => doubanInterests(status, force),
+    // 豆瓣片单（看过 / 想看 / 在看）：rexxar 接口拉全量后按 status 分栏，走本地缓存
+    doubanInterests: async (status: DoubanStatus | 'wish', force?: boolean) => doubanInterests(status, force),
+    // 卡片长按豆瓣标记：读取当前标记 / 单向写回豆瓣（支持取消标记）
+    doubanCardStatus: async (ref: DoubanCardRef) => doubanCardStatus(ref),
+    doubanCardMark: async (ref: DoubanCardRef, status: DoubanStatus | 'none') => doubanCardMark(ref, status),
 
     subs: {
       list: async () => svc.listSubs(),

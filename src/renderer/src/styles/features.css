@@ -5801,11 +5801,21 @@ html[data-layout='phone'] .disc-mini-name {
   white-space: normal;
   word-break: break-word;
   text-overflow: clip;
-  min-height: 29px;
+  min-height: 0;
   font-size: 11.5px;
   line-height: 1.26;
   color: rgba(255, 255, 255, 0.92);
   text-shadow: 0 1px 5px rgba(0, 0, 0, 0.9);
+}
+
+html[data-layout='phone'] .disc-mini-year {
+  display: block;
+  margin-top: -2px;
+  font-size: 10px;
+  line-height: 1.15;
+  color: rgba(255, 255, 255, 0.6);
+  font-variant-numeric: tabular-nums;
+  text-shadow: 0 1px 4px rgba(0, 0, 0, 0.85);
 }
 
 /* ===== Home refresh v4: 榜单背景覆盖标题并加深模糊 / 去右侧渐隐 / 继续播放卡加高 / 手机侧栏收窄 ===== */
@@ -6124,11 +6134,21 @@ html[data-layout='tablet'] .disc-mini-name {
   white-space: normal;
   word-break: break-word;
   text-overflow: clip;
-  min-height: 32px;
+  min-height: 0;
   font-size: 12.5px;
   line-height: 1.28;
   color: rgba(255, 255, 255, 0.92);
   text-shadow: 0 1px 5px rgba(0, 0, 0, 0.9);
+}
+
+html[data-layout='tablet'] .disc-mini-year {
+  display: block;
+  margin-top: -3px;
+  font-size: 11px;
+  line-height: 1.15;
+  color: rgba(255, 255, 255, 0.6);
+  font-variant-numeric: tabular-nums;
+  text-shadow: 0 1px 4px rgba(0, 0, 0, 0.85);
 }
 
 /* ===== Home refresh v6: 继续播放横滑条允许纵向滚动链回页面 ===== */

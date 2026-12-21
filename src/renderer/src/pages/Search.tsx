@@ -4,6 +4,7 @@ import type { VodBundle } from '@shared/types'
 import { Poster } from '@/components/Poster'
 import { Icon } from '@/components/Icon'
 import { primeRatings } from '@/store'
+import { useLongPress } from '@/components/DoubanMarkMenu'
 
 const RECENT_KEY = 'mx.recentSearch'
 const RECENT_MAX = 8
@@ -15,6 +16,42 @@ function readRecent(): string[] {
   } catch {
     return []
   }
+}
+
+function SearchResultCard({ bundle }: { bundle: VodBundle }): JSX.Element {
+  const first = bundle.items[0]
+  const press = useLongPress({
+    name: bundle.name,
+    year: bundle.year,
+    sub: (bundle as VodBundle & { sub?: string }).sub,
+    doubanId: (first as typeof first & { doubanId?: string }).doubanId
+  })
+  return (
+    <Link
+      className="result-card"
+      to={`/detail/${encodeURIComponent(first.siteId)}/${encodeURIComponent(first.vodId)}`}
+      state={first}
+      {...press}
+    >
+      <div className="result-poster">
+        <Poster
+          src={bundle.pic}
+          name={bundle.name}
+          year={bundle.year}
+          sub={(bundle as { sub?: string }).sub}
+          siteId={first.siteId}
+          vodId={first.vodId}
+        />
+        {bundle.items.length > 1 ? <span className="result-badge">{bundle.items.length} 个源</span> : null}
+      </div>
+      <div className="result-name" title={bundle.name}>
+        {bundle.name}
+      </div>
+      <div className="result-sub">
+        {[bundle.remarks, bundle.year].filter(Boolean).join(' · ') || first.typeName || first.siteName}
+      </div>
+    </Link>
+  )
 }
 
 export function Search(): JSX.Element {
@@ -141,37 +178,9 @@ export function Search(): JSX.Element {
       ) : null}
 
       <div className="poster-grid">
-        {items.map((bundle) => {
-          const first = bundle.items[0]
-          return (
-            <Link
-              className="result-card"
-              key={`${first.siteId}-${first.vodId}`}
-              to={`/detail/${encodeURIComponent(first.siteId)}/${encodeURIComponent(first.vodId)}`}
-              state={first}
-            >
-              <div className="result-poster">
-                <Poster
-                  src={bundle.pic}
-                  name={bundle.name}
-                  year={bundle.year}
-                  sub={(bundle as { sub?: string }).sub}
-                  siteId={first.siteId}
-                  vodId={first.vodId}
-                />
-                {bundle.items.length > 1 ? (
-                  <span className="result-badge">{bundle.items.length} 个源</span>
-                ) : null}
-              </div>
-              <div className="result-name" title={bundle.name}>
-                {bundle.name}
-              </div>
-              <div className="result-sub">
-                {[bundle.remarks, bundle.year].filter(Boolean).join(' · ') || first.typeName || first.siteName}
-              </div>
-            </Link>
-          )
-        })}
+        {items.map((bundle) => (
+          <SearchResultCard key={`${bundle.items[0].siteId}-${bundle.items[0].vodId}`} bundle={bundle} />
+        ))}
       </div>
 
       {loading && !items.length ? (

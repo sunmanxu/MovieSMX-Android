@@ -3,6 +3,7 @@ import { Link } from 'react-router-dom'
 import type { FollowItem, HistoryGroup } from '@shared/types'
 import { Poster } from '@/components/Poster'
 import { Icon } from '@/components/Icon'
+import { useLongPress } from '@/components/DoubanMarkMenu'
 import { relativeTime } from '@/lib/format'
 import {
   checkFollowsNow,
@@ -50,6 +51,11 @@ function FollowCard({ f, watched }: { f: FollowItem; watched: number }): JSX.Ele
   const epText = f.latestCount > 0 ? `第 ${f.latestCount} 集` : '集数未知'
   const remark = (f.lastRemarks || f.remarks || '').trim()
   const [busy, setBusy] = useState('')
+  const press = useLongPress({
+    name: f.name,
+    year: String((f as FollowItem & { year?: string }).year ?? ''),
+    doubanId: (f as FollowItem & { doubanId?: string }).doubanId
+  })
 
   const run = (key: string, fn: () => Promise<void>): void => {
     if (busy) return
@@ -64,6 +70,7 @@ function FollowCard({ f, watched }: { f: FollowItem; watched: number }): JSX.Ele
         to={`/detail/${encodeURIComponent(f.siteId)}/${encodeURIComponent(f.vodId)}`}
         state={detailState(f)}
         aria-label={`查看 ${f.name}`}
+        {...press}
       >
         <Poster src={f.pic} name={f.name} siteId={f.siteId} vodId={f.vodId} noBadge />
         {unread ? <span className="follow-new">更新</span> : null}
@@ -75,6 +82,7 @@ function FollowCard({ f, watched }: { f: FollowItem; watched: number }): JSX.Ele
           to={`/detail/${encodeURIComponent(f.siteId)}/${encodeURIComponent(f.vodId)}`}
           state={detailState(f)}
           title={f.name}
+          {...press}
         >
           {f.name}
         </Link>

@@ -13,6 +13,8 @@ interface ShellPluginApi {
   setImmersive(options: { on: boolean }): Promise<void>
   copyText(options: { text: string }): Promise<{ ok: boolean; error?: string }>
   doubanLogin(): Promise<{ ok: boolean; cookie?: string; error?: string }>
+  doubanRefreshCookie(): Promise<{ ok: boolean; cookie?: string; error?: string }>
+  doubanSyncCookie(options: { cookie: string }): Promise<void>
   deviceInfo(): Promise<DeviceInfo>
 }
 
@@ -61,6 +63,36 @@ export async function doubanWebLogin(): Promise<{ ok: boolean; cookie?: string; 
     return r ?? { ok: false, error: '没有拿到登录结果' }
   } catch (err) {
     return { ok: false, error: (err as Error)?.message ?? '登录窗口没能打开' }
+  }
+}
+
+/**
+ * 静默刷新豆瓣 Cookie：用 App 内 WebView 现有登录态打开电影页，让豆瓣 JS 补上 ck。
+ * 不弹账号密码页，登录还有效时几百毫秒～几秒内自动关闭。
+ */
+export async function doubanCookieRefresh(): Promise<{ ok: boolean; cookie?: string; error?: string }> {
+  if (!Capacitor.isNativePlatform()) {
+    return { ok: false, error: '这里只有 App 内能刷新豆瓣登录状态' }
+  }
+  try {
+    const r = await Shell.doubanRefreshCookie()
+    return r ?? { ok: false, error: '没有拿到豆瓣登录信息' }
+  } catch (err) {
+    return { ok: false, error: (err as Error)?.message ?? '同步豆瓣登录失败' }
+  }
+}
+
+/**
+ * 把设置里的豆瓣 Cookie 同步进 WebView CookieStore。
+ * 安卓上 CapacitorHttp 的 CookieHandler 会用 WebView 的 Cookie 覆盖手动 Cookie 头，
+ * 不同步的话保存的有效 Cookie 在 WebView 登录态过期后就不生效。
+ */
+export async function doubanCookieSync(cookie: string): Promise<void> {
+  if (!Capacitor.isNativePlatform() || !cookie) return
+  try {
+    await Shell.doubanSyncCookie({ cookie })
+  } catch (err) {
+    console.warn('[douban] syncCookie failed:', (err as Error)?.message ?? err)
   }
 }
 

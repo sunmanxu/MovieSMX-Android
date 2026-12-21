@@ -20,15 +20,16 @@ export interface DlLine {
 }
 
 /**
- * 线路顺序即优先级。国内直连 GitHub release 资产大多几十 KB/s，
- * 原生侧「8 秒后平均速度还不到 200KB/s」就自动换下一条，所以直连放第一个不亏。
+ * 线路顺序即优先级。不翻墙时 GitHub 直连经常连不上/很慢，所以把国内能通的镜像放前面，
+ * 直连放最后兜底；原生侧「连接 6 秒超时、8 秒后平均速度不到 200KB/s」会自动换下一条。
  */
 const MIRRORS: { name: string; wrap: (u: string) => string }[] = [
-  { name: 'GitHub 直连', wrap: (u) => u },
-  { name: 'gh-proxy', wrap: (u) => `https://gh-proxy.com/${u}` },
-  { name: 'ghfast', wrap: (u) => `https://ghfast.top/${u}` },
-  { name: 'ghproxy.net', wrap: (u) => `https://ghproxy.net/${u}` },
-  { name: 'moeyy', wrap: (u) => `https://github.moeyy.xyz/${u}` }
+  { name: 'hk.gh-proxy', wrap: (u) => `https://hk.gh-proxy.com/${u}` },
+  { name: 'cdn.gh-proxy', wrap: (u) => `https://cdn.gh-proxy.com/${u}` },
+  { name: 'gh-proxy.org', wrap: (u) => `https://gh-proxy.org/${u}` },
+  { name: 'gh.dpik', wrap: (u) => `https://gh.dpik.top/${u}` },
+  { name: 'gh-proxy.com', wrap: (u) => `https://gh-proxy.com/${u}` },
+  { name: 'GitHub 直连', wrap: (u) => u }
 ]
 
 /** 按优先级生成线路表；rotate>0 时把前 rotate 条挪到末尾（手动换线用） */
@@ -441,8 +442,29 @@ async function bind(): Promise<void> {
 
 /* --------------------------------------------------------------- 对外动作 */
 
+/**
+ * 下载状态切换锁：开始 / 暂停 / 继续 / 换线 / 取消这类会动原生任务的操作用它串起来，
+ * 连点按钮时只有第一次生效，后一次直接忽略，避免并发 cancel/start 把进度条来回闪。
+ */
+let transition = false
+
 /** 开始下载；rotate 用于手动换线（跳过前 N 条已经试过的） */
 export async function startUpdateDownload(
+  info: UpdateInfo,
+  rotate = 0,
+  opts?: { forceFull?: boolean; notice?: string }
+): Promise<void> {
+  if (transition) return
+  if (state.phase === 'running' || state.phase === 'paused') return
+  transition = true
+  try {
+    await startUpdateDownloadCore(info, rotate, opts)
+  } finally {
+    transition = false
+  }
+}
+
+async function startUpdateDownloadCore(
   info: UpdateInfo,
   rotate = 0,
   opts?: { forceFull?: boolean; notice?: string }
@@ -506,7 +528,7 @@ export async function startUpdateDownload(
     // 旧壳没有 downloadPatch（例如开发时热更新到旧 APK）直接退回完整包
     if (usePatch && dlState().phase === 'running') {
       set({ ...INIT })
-      await startUpdateDownload(info, 0, {
+      await startUpdateDownloadCore(info, 0, {
         forceFull: true,
         notice: '当前环境不支持增量更新，已改用完整包'
       })
@@ -518,87 +540,103 @@ export async function startUpdateDownload(
 
 /** 暂停当前下载：保留已下好的部分，稍后点「继续更新」用 Range 续传 */
 export async function pauseUpdate(): Promise<void> {
-  if (state.phase !== 'running') return
-  if (isNative()) {
-    try {
-      await AppUpdate.pause()
-    } catch {
-      /* 原生没接住就只改界面状态 */
+  if (transition || state.phase !== 'running') return
+  transition = true
+  try {
+    if (isNative()) {
+      try {
+        await AppUpdate.pause()
+      } catch {
+        /* 原生没接住就只改界面状态 */
+      }
     }
+    set({ phase: 'paused', speed: 0 })
+    savePartial(true)
+  } finally {
+    transition = false
   }
-  set({ phase: 'paused', speed: 0 })
-  savePartial(true)
 }
 
 /** 从暂停状态继续：按当前模式（增量 / 完整包）和线路接着下 */
 export async function resumeUpdate(): Promise<void> {
-  if (state.phase !== 'paused') return
-  let info = lastInfo
-  const ver = state.version
-  if (!info || String(info.latest ?? '').replace(/^v/i, '') !== ver) {
-    try {
-      info = (await window.api.update.check()) as UpdateInfo
-      lastInfo = info
-    } catch {
-      info = null
-    }
-  }
-  if (!info?.assetUrl) {
-    set({ phase: 'error', error: '拿不到更新地址，请连网后重新检查更新' })
-    return
-  }
-  const delta = deltaInfo(info)
-  const useFull = state.mode === 'full' || !delta
-  if (!useFull && !info.patchUrl) {
-    set({ phase: 'error', error: '这个版本没有增量包，请重新检查更新' })
-    return
-  }
-  if (!isNative()) {
-    set({ phase: 'error', error: '只有 App 内才能继续下载' })
-    return
-  }
-  await bind()
-  const sourceUrl = useFull ? info.assetUrl : (info.patchUrl as string)
-  const lines = linesFor(sourceUrl, state.lineIndex || 0)
-  set({ phase: 'running', speed: 0, error: '' })
+  if (transition || state.phase !== 'paused') return
+  transition = true
   try {
-    if (useFull) {
-      const res = await AppUpdate.download({
-        lines: lines.map((l) => l.url),
-        names: lines.map((l) => l.name),
-        fileName: `MovieSMX-Android-v${ver || 'update'}.apk`,
-        expectedSize: info.size ?? 0
-      })
-      if (!res.ok) set({ phase: 'error', error: res.error ?? '续传没能开始' })
-      else if (res.path) set({ path: res.path })
-    } else {
-      const fullLines = linesFor(info.assetUrl as string, 0)
-      const res = await AppUpdate.downloadPatch({
-        lines: lines.map((l) => l.url),
-        names: lines.map((l) => l.name),
-        fileName: `MovieSMX-Android-v${ver || 'update'}-delta.patch`,
-        expectedSize: info.patchSize ?? 0,
-        fallbackLines: fullLines.map((l) => l.url),
-        fallbackNames: fullLines.map((l) => l.name),
-        targetFileName: `MovieSMX-Android-v${ver || 'update'}.apk`,
-        targetSize: info.size ?? 0
-      })
-      if (!res.ok) set({ phase: 'error', error: res.error ?? '续传没能开始' })
-      else if (res.path) set({ path: res.path })
+    let info = lastInfo
+    const ver = state.version
+    if (!info || String(info.latest ?? '').replace(/^v/i, '') !== ver) {
+      try {
+        info = (await window.api.update.check()) as UpdateInfo
+        lastInfo = info
+      } catch {
+        info = null
+      }
     }
-  } catch (err) {
-    set({ phase: 'error', error: (err as Error)?.message ?? '续传没能开始' })
+    if (!info?.assetUrl) {
+      set({ phase: 'error', error: '拿不到更新地址，请连网后重新检查更新' })
+      return
+    }
+    const delta = deltaInfo(info)
+    const useFull = state.mode === 'full' || !delta
+    if (!useFull && !info.patchUrl) {
+      set({ phase: 'error', error: '这个版本没有增量包，请重新检查更新' })
+      return
+    }
+    if (!isNative()) {
+      set({ phase: 'error', error: '只有 App 内才能继续下载' })
+      return
+    }
+    await bind()
+    const sourceUrl = useFull ? info.assetUrl : (info.patchUrl as string)
+    const lines = linesFor(sourceUrl, state.lineIndex || 0)
+    set({ phase: 'running', speed: 0, error: '' })
+    try {
+      if (useFull) {
+        const res = await AppUpdate.download({
+          lines: lines.map((l) => l.url),
+          names: lines.map((l) => l.name),
+          fileName: `MovieSMX-Android-v${ver || 'update'}.apk`,
+          expectedSize: info.size ?? 0
+        })
+        if (!res.ok) set({ phase: 'error', error: res.error ?? '续传没能开始' })
+        else if (res.path) set({ path: res.path })
+      } else {
+        const fullLines = linesFor(info.assetUrl as string, 0)
+        const res = await AppUpdate.downloadPatch({
+          lines: lines.map((l) => l.url),
+          names: lines.map((l) => l.name),
+          fileName: `MovieSMX-Android-v${ver || 'update'}-delta.patch`,
+          expectedSize: info.patchSize ?? 0,
+          fallbackLines: fullLines.map((l) => l.url),
+          fallbackNames: fullLines.map((l) => l.name),
+          targetFileName: `MovieSMX-Android-v${ver || 'update'}.apk`,
+          targetSize: info.size ?? 0
+        })
+        if (!res.ok) set({ phase: 'error', error: res.error ?? '续传没能开始' })
+        else if (res.path) set({ path: res.path })
+      }
+    } catch (err) {
+      set({ phase: 'error', error: (err as Error)?.message ?? '续传没能开始' })
+    }
+  } finally {
+    transition = false
   }
 }
 
 /** 换下一条线路重下 */
 export async function retryWithNextLine(): Promise<void> {
-  if (!lastInfo) return
-  const wasFull = state.mode === 'full'
-  const notice = state.fallbackNote
-  const next = state.lineCount ? state.lineIndex + 1 : 1
-  await cancelUpdate()
-  await startUpdateDownload(lastInfo, next, { forceFull: wasFull, notice })
+  if (!lastInfo || transition) return
+  const target = lastInfo
+  transition = true
+  try {
+    const wasFull = state.mode === 'full'
+    const notice = state.fallbackNote
+    const next = state.lineCount ? state.lineIndex + 1 : 1
+    await cancelUpdateInternal()
+    await startUpdateDownloadCore(target, next, { forceFull: wasFull, notice })
+  } finally {
+    transition = false
+  }
 }
 
 /** 把上次的更新信息还给界面（重开更新弹窗时不必再查） */
@@ -607,6 +645,16 @@ export function lastUpdateInfo(): UpdateInfo | null {
 }
 
 export async function cancelUpdate(): Promise<void> {
+  if (transition) return
+  transition = true
+  try {
+    await cancelUpdateInternal()
+  } finally {
+    transition = false
+  }
+}
+
+async function cancelUpdateInternal(): Promise<void> {
   if (isNative()) {
     try {
       await AppUpdate.cancel()

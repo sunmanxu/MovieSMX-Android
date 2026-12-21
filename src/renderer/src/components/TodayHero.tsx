@@ -1,8 +1,9 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { useNavigate } from 'react-router-dom'
-import type { Vod } from '@shared/types'
+import type { HistoryGroup, HistoryItem, Vod } from '@shared/types'
 import { Icon } from '@/components/Icon'
 import { Poster } from '@/components/Poster'
+import { useLongPress } from '@/components/DoubanMarkMenu'
 import { imgCss } from '@/lib/img'
 import { fmtTime, tidyText, watchPercent } from '@/lib/format'
 import { inSystemGestureZone } from '@/lib/gestures'
@@ -48,6 +49,51 @@ interface TodayHeroProps {
  * - Hero 下方是单栏「继续播放」横滑队列，单卡约占 2/3 宽，右侧露下一张并渐隐；
  * - 每部片的横图多线路抓取，失败再回退竖版封面模糊垫底。
  */
+function ResumeCard({
+  group,
+  item,
+  onOpen
+}: {
+  group: HistoryGroup
+  item: HistoryItem
+  onOpen: () => void
+}): JSX.Element {
+  const press = useLongPress({ name: group.name })
+  const p = watchPercent(item)
+  const epName = item.epName || `第 ${item.epIndex + 1} 集`
+  const timeText = item.duration > 0 ? `${fmtTime(item.position)} / ${fmtTime(item.duration)}` : fmtTime(item.position)
+  return (
+    <button
+      type="button"
+      className="today-resume-card"
+      title={`${group.name} · ${epName} · ${timeText}`}
+      {...press}
+      onClick={onOpen}
+    >
+      <Poster
+        className="today-resume-thumb"
+        src={item.pic || group.pic}
+        name={group.name}
+        siteId={item.siteId}
+        vodId={item.vodId}
+        noBadge
+        eager
+      />
+      <span className="today-resume-body">
+        <span className="today-resume-name">{group.name}</span>
+        <span className="today-resume-meta">
+          {epName} · {timeText}
+        </span>
+        {p !== null ? (
+          <span className="today-resume-bar" aria-hidden="true">
+            <i style={{ width: `${Math.max(2, p)}%` }} />
+          </span>
+        ) : null}
+      </span>
+    </button>
+  )
+}
+
 export function TodayHero({ list, cat = 'picks', eyebrow, resumeOnly = false }: TodayHeroProps): JSX.Element | null {
   const navigate = useNavigate()
   const ratings = useStore((s) => s.ratings)
@@ -92,6 +138,11 @@ export function TodayHero({ list, cat = 'picks', eyebrow, resumeOnly = false }: 
   const safeActive = picks.length ? Math.min(active, picks.length - 1) : 0
   const vod = picks[safeActive] ?? null
   const vodKey = vod ? `${vod.siteId}-${vod.vodId}` : ''
+  const heroPress = useLongPress(
+    vod
+      ? { name: vod.name, year: vod.year, sub: vod.sub, doubanId: (vod as Vod & { doubanId?: string }).doubanId }
+      : null
+  )
   const picksKey = picks.map((v) => `${v.siteId}:${v.vodId}`).join('|')
   const backdrop = vodKey ? backdrops[vodKey] ?? '' : ''
   const loaded = Boolean(backdrop)
@@ -303,49 +354,20 @@ export function TodayHero({ list, cat = 'picks', eyebrow, resumeOnly = false }: 
         </div>
         <div className="today-resume-scroll">
           {shownResume.length ? (
-            shownResume.map(({ group, item }) => {
-              if (!item) return null
-              const p = watchPercent(item)
-              const epName = item.epName || `第 ${item.epIndex + 1} 集`
-              const timeText =
-                item.duration > 0
-                  ? `${fmtTime(item.position)} / ${fmtTime(item.duration)}`
-                  : fmtTime(item.position)
-              return (
-                <button
+            shownResume.map(({ group, item }) =>
+              item ? (
+                <ResumeCard
                   key={group.key}
-                  type="button"
-                  className="today-resume-card"
-                  title={`${group.name} · ${epName} · ${timeText}`}
-                  onClick={() =>
+                  group={group}
+                  item={item}
+                  onOpen={() =>
                     navigate(
                       `/play/${encodeURIComponent(item.siteId)}/${encodeURIComponent(item.vodId)}/${item.lineIndex}/${item.epIndex}?n=${encodeURIComponent(group.name)}`
                     )
                   }
-                >
-                  <Poster
-                    className="today-resume-thumb"
-                    src={item.pic || group.pic}
-                    name={group.name}
-                    siteId={item.siteId}
-                    vodId={item.vodId}
-                    noBadge
-                    eager
-                  />
-                  <span className="today-resume-body">
-                    <span className="today-resume-name">{group.name}</span>
-                    <span className="today-resume-meta">
-                      {epName} · {timeText}
-                    </span>
-                    {p !== null ? (
-                      <span className="today-resume-bar" aria-hidden="true">
-                        <i style={{ width: `${Math.max(2, p)}%` }} />
-                      </span>
-                    ) : null}
-                  </span>
-                </button>
-              )
-            })
+                />
+              ) : null
+            )
           ) : (
             <div className="today-resume-empty">还没有播放记录</div>
           )}
@@ -371,20 +393,36 @@ export function TodayHero({ list, cat = 'picks', eyebrow, resumeOnly = false }: 
           }
         }}
         onPointerLeave={(e) => {
+          heroPress.onPointerLeave(e)
           if (e.pointerType === 'mouse' && window.matchMedia('(hover: hover) and (pointer: fine)').matches) {
             setPaused(false)
           }
         }}
-        onPointerDown={onHeroPointerDown}
-        onPointerMove={onHeroPointerMove}
-        onPointerUp={(e) => finishHeroSwipe(e, false)}
-        onPointerCancel={(e) => finishHeroSwipe(e, true)}
+        onPointerDown={(e) => {
+          heroPress.onPointerDown(e)
+          onHeroPointerDown(e)
+        }}
+        onPointerMove={(e) => {
+          heroPress.onPointerMove(e)
+          onHeroPointerMove(e)
+        }}
+        onPointerUp={(e) => {
+          heroPress.onPointerUp(e)
+          finishHeroSwipe(e, false)
+        }}
+        onPointerCancel={(e) => {
+          heroPress.onPointerCancel(e)
+          finishHeroSwipe(e, true)
+        }}
+        onContextMenu={heroPress.onContextMenu}
+        onDragStart={heroPress.onDragStart}
         onClickCapture={(e) => {
           if (suppressClick.current) {
             e.preventDefault()
             e.stopPropagation()
             suppressClick.current = false
           }
+          heroPress.onClickCapture(e)
         }}
       >
         <div className="today-hero-art" key={`${vodKey}-${backdrop}`} style={{ backgroundImage: imgCss(backdrop || vod.pic) }} />

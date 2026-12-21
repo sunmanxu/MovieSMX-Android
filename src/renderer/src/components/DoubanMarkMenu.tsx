@@ -1,0 +1,442 @@
+import {
+  createContext,
+  useCallback,
+  useContext,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type DragEvent as ReactDragEvent,
+  type MouseEvent as ReactMouseEvent,
+  type PointerEvent as ReactPointerEvent,
+  type ReactNode
+} from 'react'
+import { createPortal } from 'react-dom'
+import { useNavigate } from 'react-router-dom'
+import type { DoubanCardRef, DoubanStatus } from '@shared/types'
+import { toast } from '@/store'
+
+export interface DoubanMarkCard extends DoubanCardRef {
+  /** 标记或取消成功后回报新状态，供当前页面即时更新列表 */
+  onChanged?: (status: DoubanStatus | 'none', id?: string) => void
+}
+
+export interface DoubanMarkExtra {
+  label: string
+  danger?: boolean
+  onClick: () => void
+}
+
+interface Point {
+  x: number
+  y: number
+}
+
+interface OpenMenu {
+  anchor: Point
+  at: number
+  card: DoubanCardRef
+  onChanged?: (status: DoubanStatus | 'none', id?: string) => void
+  extras: DoubanMarkExtra[]
+  loading: boolean
+  saving: boolean
+  /** 正在提交的那个选项，用来在按钮上显示转圈 */
+  savingKey?: DoubanStatus | 'none'
+  error: string
+  needLogin: boolean
+  status: DoubanStatus | 'none'
+  id?: string
+}
+
+interface Api {
+  openMenu: (card: DoubanMarkCard, pos: Point, extras?: DoubanMarkExtra[]) => void
+}
+
+const Ctx = createContext<Api | null>(null)
+
+export function useDoubanMark(): Api {
+  const ctx = useContext(Ctx)
+  if (!ctx) return { openMenu: () => undefined }
+  return ctx
+}
+
+const OPTIONS: { key: DoubanStatus; label: string }[] = [
+  { key: 'mark', label: '想看' },
+  { key: 'doing', label: '在看' },
+  { key: 'done', label: '看过' }
+]
+
+const LONG_PRESS_MS = 480
+const MOVE_SLOP = 10
+
+export interface LongPressHandlers {
+  onPointerDown: (e: ReactPointerEvent<HTMLElement>) => void
+  onPointerMove: (e: ReactPointerEvent<HTMLElement>) => void
+  onPointerUp: (e: ReactPointerEvent<HTMLElement>) => void
+  onPointerCancel: (e: ReactPointerEvent<HTMLElement>) => void
+  onPointerLeave: (e: ReactPointerEvent<HTMLElement>) => void
+  onContextMenu: (e: ReactMouseEvent<HTMLElement>) => void
+  onClickCapture: (e: ReactMouseEvent<HTMLElement>) => void
+  onDragStart: (e: ReactDragEvent<HTMLElement>) => void
+}
+
+/**
+ * 触屏长按卡片（约 0.5 秒）弹出豆瓣标记菜单。
+ * - 不拦截 pointerdown，所以列表正常上下/左右滑动不受影响；
+ * - 手指移动超过 10px 视为滚动/滑卡，立即取消计时；
+ * - 触发后吞掉松手时浏览器补发的那一次 click，避免顺带跳进详情页。
+ */
+export function useLongPress(card: DoubanMarkCard | null, extras: DoubanMarkExtra[] = []): LongPressHandlers {
+  const { openMenu } = useDoubanMark()
+  const cardRef = useRef<DoubanMarkCard | null>(card)
+  cardRef.current = card
+  const extrasRef = useRef<DoubanMarkExtra[]>(extras)
+  extrasRef.current = extras
+  const timerRef = useRef<number | null>(null)
+  const startRef = useRef<{ id: number; x: number; y: number } | null>(null)
+  const firedRef = useRef(false)
+  const pointerTypeRef = useRef('')
+
+  const clearTimer = useCallback((): void => {
+    if (timerRef.current !== null) {
+      window.clearTimeout(timerRef.current)
+      timerRef.current = null
+    }
+  }, [])
+
+  useEffect(() => () => clearTimer(), [clearTimer])
+
+  const onPointerDown = useCallback(
+    (e: ReactPointerEvent<HTMLElement>): void => {
+      pointerTypeRef.current = e.pointerType || ''
+      if (e.pointerType === 'mouse') return
+      if (e.isPrimary === false) return
+      const current = cardRef.current
+      if (!current) return
+      clearTimer()
+      startRef.current = { id: e.pointerId, x: e.clientX, y: e.clientY }
+      timerRef.current = window.setTimeout(() => {
+        timerRef.current = null
+        const start = startRef.current
+        const cur = cardRef.current
+        if (!start || !cur) return
+        firedRef.current = true
+        try {
+          ;(navigator as Navigator & { vibrate?: (p: number | number[]) => boolean }).vibrate?.(10)
+        } catch {
+          /* 不支持震动就忽略 */
+        }
+        openMenu(cur, { x: start.x, y: start.y }, extrasRef.current)
+      }, LONG_PRESS_MS)
+    },
+    [clearTimer, openMenu]
+  )
+
+  const cancel = useCallback((): void => {
+    clearTimer()
+    startRef.current = null
+  }, [clearTimer])
+
+  const onPointerMove = useCallback(
+    (e: ReactPointerEvent<HTMLElement>): void => {
+      const s = startRef.current
+      if (!s || s.id !== e.pointerId) return
+      if (Math.hypot(e.clientX - s.x, e.clientY - s.y) > MOVE_SLOP) cancel()
+    },
+    [cancel]
+  )
+
+  const onPointerUp = useCallback((): void => cancel(), [cancel])
+  const onPointerCancel = useCallback((): void => cancel(), [cancel])
+  const onPointerLeave = useCallback((): void => cancel(), [cancel])
+
+  const onContextMenu = useCallback(
+    (e: ReactMouseEvent<HTMLElement>): void => {
+      e.preventDefault()
+      e.stopPropagation()
+      const cur = cardRef.current
+      if (!cur) return
+      if (pointerTypeRef.current === 'mouse') {
+        // 鼠标右键：和电脑端一样在光标处打开
+        openMenu(cur, { x: e.clientX, y: e.clientY }, extrasRef.current)
+        return
+      }
+      // 部分安卓 WebView 会在长按到时间时自己派发 contextmenu；
+      // 如果计时器还没来得及触发，就在这里补开，并阻止系统原生菜单。
+      if (firedRef.current) return
+      clearTimer()
+      const start = startRef.current
+      startRef.current = null
+      firedRef.current = true
+      openMenu(cur, { x: start?.x ?? e.clientX, y: start?.y ?? e.clientY }, extrasRef.current)
+    },
+    [clearTimer, openMenu]
+  )
+
+  const onClickCapture = useCallback((e: ReactMouseEvent<HTMLElement>): void => {
+    if (!firedRef.current) return
+    firedRef.current = false
+    e.preventDefault()
+    e.stopPropagation()
+    e.nativeEvent.stopImmediatePropagation?.()
+  }, [])
+
+  const onDragStart = useCallback((e: ReactDragEvent<HTMLElement>): void => {
+    e.preventDefault()
+  }, [])
+
+  return {
+    onPointerDown,
+    onPointerMove,
+    onPointerUp,
+    onPointerCancel,
+    onPointerLeave,
+    onContextMenu,
+    onClickCapture,
+    onDragStart
+  }
+}
+
+export function DoubanMarkProvider({ children }: { children: ReactNode }): JSX.Element {
+  const navigate = useNavigate()
+  const [menu, setMenu] = useState<OpenMenu | null>(null)
+  const seq = useRef(0)
+
+  const openMenu = useCallback(
+    (card: DoubanMarkCard, pos: Point, extras: DoubanMarkExtra[] = []): void => {
+      const token = ++seq.current
+      const { onChanged, ...cardFields } = card
+      const ref: DoubanCardRef = {
+        name: String(cardFields.name ?? '').trim(),
+        year: cardFields.year ?? '',
+        sub: cardFields.sub ?? '',
+        doubanId: cardFields.doubanId
+      }
+      if (!ref.name) return
+      setMenu({
+        anchor: pos,
+        at: Date.now(),
+        card: ref,
+        onChanged,
+        extras,
+        loading: true,
+        saving: false,
+        error: '',
+        needLogin: false,
+        status: 'none'
+      })
+      void window.api
+        .doubanCardStatus(ref)
+        .then((r) => {
+          if (seq.current !== token) return
+          setMenu((m) => {
+            if (!m) return m
+            return {
+              ...m,
+              loading: false,
+              status: r.ok ? r.status : 'none',
+              id: r.id,
+              error: r.ok ? '' : r.error || '',
+              needLogin: Boolean(r.needLogin)
+            }
+          })
+        })
+        .catch(() => {
+          if (seq.current !== token) return
+          setMenu((m) => (m ? { ...m, loading: false, error: '读取豆瓣状态失败', needLogin: false } : m))
+        })
+    },
+    []
+  )
+
+  // 点空白 / 滚动 / Esc / 返回键 / 窗口失焦都收起
+  useEffect(() => {
+    if (!menu) return
+    const onClose = (): void => setMenu(null)
+    const onWindowDown = (e: PointerEvent): void => {
+      // 菜单自身的 pointerdown 不关，交给选项/遮罩处理
+      const el = e.target as Element | null
+      if (el && typeof el.closest === 'function' && el.closest('.dcm-menu')) return
+      onClose()
+    }
+    const onKey = (e: KeyboardEvent): void => {
+      if (e.key === 'Escape') onClose()
+    }
+    const onBack = (e: Event): void => {
+      e.preventDefault()
+      onClose()
+    }
+    window.addEventListener('pointerdown', onWindowDown)
+    window.addEventListener('keydown', onKey)
+    window.addEventListener('resize', onClose)
+    window.addEventListener('blur', onClose)
+    window.addEventListener('mx:back', onBack)
+    document.addEventListener('scroll', onClose, true)
+    return () => {
+      window.removeEventListener('pointerdown', onWindowDown)
+      window.removeEventListener('keydown', onKey)
+      window.removeEventListener('resize', onClose)
+      window.removeEventListener('blur', onClose)
+      window.removeEventListener('mx:back', onBack)
+      document.removeEventListener('scroll', onClose, true)
+    }
+  }, [menu])
+
+  const choose = async (key: DoubanStatus): Promise<void> => {
+    if (!menu || menu.saving || menu.loading) return
+    // 刚弹出就让手指松开/误触，不立刻当作选择
+    if (Date.now() - menu.at < 240) return
+    const chosen: DoubanStatus | 'none' = menu.status === key ? 'none' : key
+    setMenu((m) => (m ? { ...m, saving: true, savingKey: chosen, error: '' } : m))
+    try {
+      const r = await window.api.doubanCardMark(menu.card, chosen)
+      if (!r.ok) {
+        setMenu((m) =>
+          m
+            ? {
+                ...m,
+                saving: false,
+                savingKey: undefined,
+                error: r.error || '同步豆瓣失败',
+                needLogin: Boolean(r.needLogin),
+                status: m.status
+              }
+            : m
+        )
+        return
+      }
+      if (chosen === 'none') {
+        toast('已取消豆瓣标记')
+      } else {
+        const label = OPTIONS.find((o) => o.key === chosen)?.label || ''
+        toast(`已标为豆瓣「${label}」`)
+      }
+      menu.onChanged?.(chosen, r.id ?? menu.id)
+      setMenu(null)
+    } catch {
+      setMenu((m) => (m ? { ...m, saving: false, savingKey: undefined, error: '同步豆瓣失败，请稍后再试' } : m))
+    }
+  }
+
+  const api = useMemo<Api>(() => ({ openMenu }), [openMenu])
+
+  const width = 196
+  const extraH = menu && menu.extras.length ? menu.extras.length * 38 + 10 : 0
+  const height = menu ? (menu.loading ? 118 : menu.needLogin ? (menu.error ? 150 : 132) : 198) + extraH : 0
+  const vw = typeof window === 'undefined' ? 0 : window.innerWidth
+  const vh = typeof window === 'undefined' ? 0 : window.innerHeight
+  const left = menu ? Math.max(8, Math.min(menu.anchor.x - width / 2, vw - width - 8)) : 0
+  const above = menu ? menu.anchor.y - height - 24 : 0
+  const below = menu ? menu.anchor.y + 28 : 0
+  const top = menu ? (above >= 8 ? above : Math.max(8, Math.min(below, vh - height - 8))) : 0
+
+  return (
+    <Ctx.Provider value={api}>
+      {children}
+      {menu
+        ? createPortal(
+            <>
+              <div
+                className="dcm-mask"
+                onPointerDown={(e) => {
+                  e.preventDefault()
+                  e.stopPropagation()
+                  if (Date.now() - menu.at > 240) setMenu(null)
+                }}
+                onClick={(e) => {
+                  e.preventDefault()
+                  e.stopPropagation()
+                  if (Date.now() - menu.at > 240) setMenu(null)
+                }}
+              />
+              <div
+                className="ctx-menu dcm-menu"
+                style={{ left, top, width }}
+                role="menu"
+                aria-label={`豆瓣标记：${menu.card.name}`}
+                onPointerDown={(e) => e.stopPropagation()}
+                onClick={(e) => e.stopPropagation()}
+                onContextMenu={(e) => {
+                  e.preventDefault()
+                  e.stopPropagation()
+                }}
+              >
+                <div className="dcm-title" title={menu.card.name}>
+                  {menu.card.name}
+                </div>
+                {menu.loading ? (
+                  <div className="dcm-note">
+                    <span className="spin" /> 正在读取豆瓣状态…
+                  </div>
+                ) : menu.needLogin ? (
+                  <>
+                    <button
+                      type="button"
+                      className="ctx-item dcm-login"
+                      onClick={() => {
+                        setMenu(null)
+                        navigate('/douban')
+                      }}
+                    >
+                      还没登录豆瓣，去登录
+                    </button>
+                    {menu.error ? <div className="dcm-note is-error">{menu.error}</div> : null}
+                  </>
+                ) : (
+                  <>
+                    {OPTIONS.map((o) => {
+                      const on = menu.status === o.key
+                      return (
+                        <button
+                          key={o.key}
+                          type="button"
+                          role="menuitemradio"
+                          aria-checked={on}
+                          className={`ctx-item dcm-item${on ? ' active' : ''}`}
+                          disabled={menu.saving}
+                          title={on ? `再点一次取消「${o.label}」` : `标为豆瓣「${o.label}」`}
+                          onClick={() => void choose(o.key)}
+                        >
+                          <span className="dcm-dot" aria-hidden>
+                            {on ? '✓' : ''}
+                          </span>
+                          <span>{o.label}</span>
+                          {menu.saving &&
+                          (menu.savingKey === o.key || (menu.savingKey === 'none' && menu.status === o.key)) ? (
+                            <span className="dcm-spin spin" />
+                          ) : null}
+                        </button>
+                      )
+                    })}
+                    <div className={`dcm-note${menu.error ? ' is-error' : ''}`}>
+                      {menu.error || (menu.status !== 'none' ? '再点一次已选中的可取消标记' : '长按卡片随时改豆瓣标记')}
+                    </div>
+                  </>
+                )}
+                {menu.extras.length ? (
+                  <div className="dcm-extras">
+                    {menu.extras.map((ex) => (
+                      <button
+                        key={ex.label}
+                        type="button"
+                        className={`ctx-item${ex.danger ? ' danger' : ''}`}
+                        disabled={menu.saving}
+                        onClick={() => {
+                          if (!menu || Date.now() - menu.at < 240) return
+                          setMenu(null)
+                          ex.onClick()
+                        }}
+                      >
+                        {ex.label}
+                      </button>
+                    ))}
+                  </div>
+                ) : null}
+              </div>
+            </>,
+            document.body
+          )
+        : null}
+    </Ctx.Provider>
+  )
+}

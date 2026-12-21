@@ -2,19 +2,114 @@ import { useState } from 'react'
 import { Link } from 'react-router-dom'
 import { Poster } from '@/components/Poster'
 import { Icon } from '@/components/Icon'
-import { CtxMenu } from '@/components/CtxMenu'
-import type { CtxItem } from '@/components/CtxMenu'
+import { useLongPress } from '@/components/DoubanMarkMenu'
 import { fmtTime, relativeTime, watchPercent } from '@/lib/format'
 import { loadLibrary, useStore } from '@/store'
+import type { HistoryGroup } from '@shared/types'
 
 type View = 'card' | 'list'
 
 const VIEW_KEY = 'moviesmx.continue.view'
 
+function removeHistory(group: HistoryGroup): void {
+  const item = group.items[0]
+  if (!item) return
+  void window.api.library.removeHistory(item.siteId, item.vodId).then(() => void loadLibrary())
+}
+
+function ContinueCard({ group }: { group: HistoryGroup }): JSX.Element | null {
+  const item = group.items[0]
+  if (!item) return null
+  const p = watchPercent(item)
+  const press = useLongPress(
+    { name: group.name },
+    [{ label: '删除记录', danger: true, onClick: () => removeHistory(group) }]
+  )
+  return (
+    <Link
+      className="continue-card"
+      to={`/play/${encodeURIComponent(item.siteId)}/${encodeURIComponent(item.vodId)}/${item.lineIndex}/${item.epIndex}?n=${encodeURIComponent(group.name)}`}
+      {...press}
+    >
+      <div className="continue-poster">
+        <Poster
+          src={item.pic || group.pic}
+          name={group.name}
+          siteId={item.siteId}
+          vodId={item.vodId}
+          noBadge
+        />
+        <span className="continue-play">
+          <Icon name="play" size={18} />
+        </span>
+        <span className="continue-ep">{item.epName || `第 ${item.epIndex + 1} 集`}</span>
+        {p !== null ? (
+          <span className="continue-bar">
+            <span style={{ width: `${Math.max(2, p)}%` }} />
+          </span>
+        ) : null}
+      </div>
+      <div className="continue-title" title={group.name}>
+        {group.name}
+      </div>
+      <div className="continue-sub">
+        {item.duration > item.position ? `还剩 ${fmtTime(item.duration - item.position)}` : relativeTime(item.updatedAt)}
+      </div>
+    </Link>
+  )
+}
+
+function ContinueRow({ group }: { group: HistoryGroup }): JSX.Element | null {
+  const item = group.items[0]
+  if (!item) return null
+  const p = watchPercent(item)
+  const press = useLongPress(
+    { name: group.name },
+    [{ label: '删除记录', danger: true, onClick: () => removeHistory(group) }]
+  )
+  return (
+    <Link
+      className="cw-row"
+      to={`/play/${encodeURIComponent(item.siteId)}/${encodeURIComponent(item.vodId)}/${item.lineIndex}/${item.epIndex}?n=${encodeURIComponent(group.name)}`}
+      {...press}
+    >
+      <span className="cw-c1 cw-title">
+        <span className="cw-poster">
+          <Poster
+            src={item.pic || group.pic}
+            name={group.name}
+            siteId={item.siteId}
+            vodId={item.vodId}
+            noBadge
+          />
+        </span>
+        <span className="cw-name">{group.name}</span>
+      </span>
+      <span className="cw-c2">{item.epName || `第 ${item.epIndex + 1} 集`}</span>
+      <span className="cw-c3">
+        {p !== null ? (
+          <span className="cw-prog">
+            <span className="cw-bar">
+              <span style={{ width: `${Math.max(2, p)}%` }} />
+            </span>
+            <span className="cw-pct">{Math.round(p)}%</span>
+          </span>
+        ) : (
+          <span className="muted">—</span>
+        )}
+      </span>
+      <span className="cw-c4">{item.siteName || '—'}</span>
+      <span className="cw-c5">{relativeTime(item.updatedAt)}</span>
+      <span className="cw-c6">
+        {item.duration > item.position ? `还剩 ${fmtTime(item.duration - item.position)}` : '已看完'}
+      </span>
+    </Link>
+  )
+}
+
 export function Continue(): JSX.Element {
   const history = useStore((s) => s.history)
   const [view, setView] = useState<View>(() => (localStorage.getItem(VIEW_KEY) === 'list' ? 'list' : 'card'))
-  const [menu, setMenu] = useState<{ x: number; y: number; items: CtxItem[] } | null>(null)
 
   const pick = (v: View): void => {
     setView(v)
@@ -51,62 +146,9 @@ export function Continue(): JSX.Element {
       {history.length ? (
         view === 'card' ? (
           <div className="continue-grid">
-            {history.map((group) => {
-              const item = group.items[0]
-              const p = watchPercent(item)
-              return (
-                <Link
-                  className="continue-card"
-                  key={group.key}
-                  to={`/play/${encodeURIComponent(item.siteId)}/${encodeURIComponent(item.vodId)}/${item.lineIndex}/${item.epIndex}?n=${encodeURIComponent(group.name)}`}
-                  onContextMenu={(e) => {
-                    e.preventDefault()
-                    setMenu({
-                      x: e.clientX,
-                      y: e.clientY,
-                      items: [
-                        {
-                          label: '删除记录',
-                          danger: true,
-                          onClick: () => {
-                            void window.api.library
-                              .removeHistory(item.siteId, item.vodId)
-                              .then(() => void loadLibrary())
-                          }
-                        }
-                      ]
-                    })
-                  }}
-                >
-                  <div className="continue-poster">
-                    <Poster
-                      src={item.pic || group.pic}
-                      name={group.name}
-                      siteId={item.siteId}
-                      vodId={item.vodId}
-                      noBadge
-                    />
-                    <span className="continue-play">
-                      <Icon name="play" size={18} />
-                    </span>
-                    <span className="continue-ep">{item.epName || `第 ${item.epIndex + 1} 集`}</span>
-                    {p !== null ? (
-                      <span className="continue-bar">
-                        <span style={{ width: `${Math.max(2, p)}%` }} />
-                      </span>
-                    ) : null}
-                  </div>
-                  <div className="continue-title" title={group.name}>
-                    {group.name}
-                  </div>
-                  <div className="continue-sub">
-                    {item.duration > item.position
-                      ? `还剩 ${fmtTime(item.duration - item.position)}`
-                      : relativeTime(item.updatedAt)}
-                  </div>
-                </Link>
-              )
-            })}
+            {history.map((group) => (
+              <ContinueCard key={group.key} group={group} />
+            ))}
           </div>
         ) : (
           <div className="cw-list">
@@ -118,66 +160,9 @@ export function Continue(): JSX.Element {
               <span className="cw-c5">上次观看</span>
               <span className="cw-c6" />
             </div>
-            {history.map((group) => {
-              const item = group.items[0]
-              const p = watchPercent(item)
-              return (
-                <Link
-                  className="cw-row"
-                  key={group.key}
-                  to={`/play/${encodeURIComponent(item.siteId)}/${encodeURIComponent(item.vodId)}/${item.lineIndex}/${item.epIndex}?n=${encodeURIComponent(group.name)}`}
-                  onContextMenu={(e) => {
-                    e.preventDefault()
-                    setMenu({
-                      x: e.clientX,
-                      y: e.clientY,
-                      items: [
-                        {
-                          label: '删除记录',
-                          danger: true,
-                          onClick: () => {
-                            void window.api.library
-                              .removeHistory(item.siteId, item.vodId)
-                              .then(() => void loadLibrary())
-                          }
-                        }
-                      ]
-                    })
-                  }}
-                >
-                  <span className="cw-c1 cw-title">
-                    <span className="cw-poster">
-                      <Poster
-                        src={item.pic || group.pic}
-                        name={group.name}
-                        siteId={item.siteId}
-                        vodId={item.vodId}
-                        noBadge
-                      />
-                    </span>
-                    <span className="cw-name">{group.name}</span>
-                  </span>
-                  <span className="cw-c2">{item.epName || `第 ${item.epIndex + 1} 集`}</span>
-                  <span className="cw-c3">
-                    {p !== null ? (
-                      <span className="cw-prog">
-                        <span className="cw-bar">
-                          <span style={{ width: `${Math.max(2, p)}%` }} />
-                        </span>
-                        <span className="cw-pct">{Math.round(p)}%</span>
-                      </span>
-                    ) : (
-                      <span className="muted">—</span>
-                    )}
-                  </span>
-                  <span className="cw-c4">{item.siteName || '—'}</span>
-                  <span className="cw-c5">{relativeTime(item.updatedAt)}</span>
-                  <span className="cw-c6">
-                    {item.duration > item.position ? `还剩 ${fmtTime(item.duration - item.position)}` : '已看完'}
-                  </span>
-                </Link>
-              )
-            })}
+            {history.map((group) => (
+              <ContinueRow key={group.key} group={group} />
+            ))}
           </div>
         )
       ) : (
@@ -189,8 +174,6 @@ export function Continue(): JSX.Element {
           </Link>
         </div>
       )}
-
-      {menu ? <CtxMenu x={menu.x} y={menu.y} items={menu.items} onClose={() => setMenu(null)} /> : null}
     </div>
   )
 }

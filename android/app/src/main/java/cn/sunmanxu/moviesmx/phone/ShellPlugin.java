@@ -18,11 +18,21 @@ public class ShellPlugin extends Plugin {
 
     /** 等着豆瓣登录窗口回传的调用。窗口是另一个 Activity，只能借静态位把它递回去 */
     private static PluginCall pendingDouban;
+    /** 等着「静默刷新豆瓣 Cookie（补 ck）」回传的调用 */
+    private static PluginCall pendingDoubanRefresh;
 
     /** 由 DoubanLoginActivity 调用：cookie 非空即成功，否则把 error 原样交回去 */
     static void deliverDoubanLogin(String cookie, String error) {
-        PluginCall call = pendingDouban;
+        deliver(pendingDouban, cookie, error, "没有登录成功");
         pendingDouban = null;
+    }
+
+    static void deliverDoubanRefresh(String cookie, String error) {
+        deliver(pendingDoubanRefresh, cookie, error, "豆瓣登录已失效");
+        pendingDoubanRefresh = null;
+    }
+
+    private static void deliver(PluginCall call, String cookie, String error, String fallback) {
         if (call == null) return;
         JSObject r = new JSObject();
         if (cookie != null && cookie.length() > 0) {
@@ -30,9 +40,61 @@ public class ShellPlugin extends Plugin {
             r.put("cookie", cookie);
         } else {
             r.put("ok", false);
-            r.put("error", error == null ? "没有登录成功" : error);
+            r.put("error", error == null ? fallback : error);
         }
         call.resolve(r);
+    }
+
+    /**
+     * 静默刷新豆瓣 Cookie：借 App 内 WebView 现有的登录态打开一次电影页，
+     * 让豆瓣自己的 JS 把 ck 写进 Cookie，再把完整 Cookie 交回去。不要求用户重新输账号。
+     */
+    /**
+     * 把设置里保存的豆瓣 Cookie 写进 WebView 的 CookieStore。
+     * CapacitorHttp 在安卓上全局装了 CookieHandler，请求会自动从 WebView 取 Cookie，
+     * 并盖掉手动传的 Cookie 头；不同步的话，WebView 登录态过期后在设置里保存的有效 Cookie 也用不上。
+     */
+    @PluginMethod
+    public void doubanSyncCookie(PluginCall call) {
+        String cookie = call.getString("cookie", "");
+        try {
+            android.webkit.CookieManager cm = android.webkit.CookieManager.getInstance();
+            cm.setAcceptCookie(true);
+            for (String part : cookie.split(";")) {
+                String kv = part.trim();
+                if (kv.isEmpty() || kv.indexOf('=') <= 0) continue;
+                cm.setCookie("https://movie.douban.com/", kv + "; Domain=.douban.com; Path=/");
+            }
+            cm.flush();
+            call.resolve();
+        } catch (Throwable t) {
+            call.reject(String.valueOf(t.getMessage()));
+        }
+    }
+
+    @PluginMethod
+    public void doubanRefreshCookie(PluginCall call) {
+        if (pendingDoubanRefresh != null) {
+            JSObject r = new JSObject();
+            r.put("ok", false);
+            r.put("error", "正在同步豆瓣登录，请稍候");
+            call.resolve(r);
+            return;
+        }
+        call.setKeepAlive(true);
+        pendingDoubanRefresh = call;
+        try {
+            Intent i = new Intent(getContext(), DoubanLoginActivity.class);
+            i.putExtra("refresh", true);
+            i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+            getContext().startActivity(i);
+        } catch (Throwable t) {
+            pendingDoubanRefresh = null;
+            JSObject r = new JSObject();
+            r.put("ok", false);
+            r.put("error", "打不开豆瓣登录页：" + t.getMessage());
+            call.resolve(r);
+        }
     }
 
     /**

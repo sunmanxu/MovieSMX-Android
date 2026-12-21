@@ -297,7 +297,10 @@ export interface DanmakuHit {
   provider?: 'local' | 'dandan'
 }
 
-/** 豆瓣「看过 / 想看」里的一条 */
+/** 豆瓣观影状态：想看的原始值是 mark，在看是 doing，看过是 done */
+export type DoubanStatus = 'doing' | 'mark' | 'done'
+
+/** 豆瓣「看过 / 想看 / 在看」里的一条 */
 export interface DoubanInterest {
   /** 豆瓣条目 id */
   id: string
@@ -310,6 +313,8 @@ export interface DoubanInterest {
   myRating: number
   /** 豆瓣条目地址 */
   url: string
+  /** 当前账号对这条的标记 */
+  status?: DoubanStatus
   createTime?: string
 }
 
@@ -318,6 +323,28 @@ export interface DoubanInterestPage {
   total: number
   items: DoubanInterest[]
   error?: string
+  /** 豆瓣 Cookie 失效或没登录 */
+  needLogin?: boolean
+}
+
+export interface DoubanStatusResult {
+  ok: boolean
+  status: DoubanStatus | 'none'
+  error?: string
+  needLogin?: boolean
+}
+
+/** 卡片长按豆瓣标记用：有豆瓣 id 就直接用，没有时按片名 + 年份匹配 */
+export interface DoubanCardRef {
+  name: string
+  year?: string
+  sub?: string
+  doubanId?: string
+}
+
+export interface DoubanCardStatusResult extends DoubanStatusResult {
+  /** 解析到的豆瓣条目 ID，找不到时为空 */
+  id?: string
 }
 
 /* --------------------------------------------------- 新增：本地/下载/同步/隐私/NAS/AI */

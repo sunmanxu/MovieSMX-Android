@@ -302,6 +302,8 @@ export function Poster({ src, name, year, sub, siteId, vodId, className, noBadge
           className={loaded ? 'in' : ''}
           src={shownSrc}
           alt={name}
+          draggable={false}
+          onDragStart={(e) => e.preventDefault()}
           decoding="async"
           referrerPolicy="no-referrer"
           ref={(el) => {

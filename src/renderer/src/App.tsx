@@ -7,6 +7,7 @@ import { WinBar } from '@/components/WinBar'
 import { CloseConfirm } from '@/components/CloseConfirm'
 import { ErrorBoundary } from '@/components/ErrorBoundary'
 import { UpdateBar } from '@/components/UpdateBar'
+import { DoubanMarkProvider } from '@/components/DoubanMarkMenu'
 import { Categories, warmCategoryFeeds } from '@/pages/Categories'
 import { init, loadLibrary, loadSubs, refreshFollows, useStore } from '@/store'
 import { applyTheme } from '@/lib/theme'
@@ -255,7 +256,9 @@ export function App(): JSX.Element {
 
   return (
     <HashRouter>
-      <Layout />
+      <DoubanMarkProvider>
+        <Layout />
+      </DoubanMarkProvider>
     </HashRouter>
   )
 }
