@@ -6,6 +6,8 @@ import { newId } from './stores'
 import { httpBuffer, httpText } from './http'
 import { resolvePlayUrl } from './resolve'
 import * as svc from './service'
+import { getSettings } from './stores'
+import { clearDownloadNotify, networkStatus, notifyDownload } from './shell'
 
 interface FileDownloadApi {
   start(o: { id: string; url: string; referer?: string }): Promise<{ ok: boolean; error?: string }>
@@ -70,6 +72,8 @@ export async function enqueueDownloads(input: {
   if (!input.epIndexes.length) return { ok: false, added: 0, error: '没有选择集数' }
   const cur = downloadStore.get()
   let added = 0
+  const maxPos = cur.reduce((m, t) => Math.max(m, Number(t.queuePos ?? t.createdAt) || 0), 0)
+  let queueCursor = Math.max(Date.now(), maxPos + 1)
   const next = cur.slice()
   for (const epIndex of input.epIndexes) {
     const dup = next.find(
@@ -97,7 +101,8 @@ export async function enqueueDownloads(input: {
       totalBytes: 0,
       speed: 0,
       createdAt: Date.now(),
-      updatedAt: Date.now()
+      updatedAt: Date.now(),
+      queuePos: queueCursor++
     })
     added++
   }
@@ -122,8 +127,9 @@ export async function pauseDownload(id: string): Promise<void> {
       /* ignore */
     }
   }
-  patchTask(id, { status: 'paused', speed: 0 })
+  patchTask(id, { status: 'paused', speed: 0, error: '' })
   await downloadStore.flush()
+  void clearDownloadNotify(id)
 }
 
 export async function removeDownload(id: string): Promise<DownloadTask[]> {
@@ -157,6 +163,45 @@ export function clearDoneDownloads(): Promise<DownloadTask[]> {
     for (const t of done) await removeDownload(t.id)
     return listDownloads()
   })()
+}
+
+/** 调整排队顺序：dir=-1 提前，dir=1 延后（只在 queued 任务之间交换） */
+export async function moveDownload(id: string, dir: number): Promise<DownloadTask[]> {
+  const list = downloadStore.get()
+  const queued = list
+    .filter((t) => t.status === 'queued')
+    .sort((a, b) => (Number(a.queuePos ?? a.createdAt) || 0) - (Number(b.queuePos ?? b.createdAt) || 0))
+  const idx = queued.findIndex((t) => t.id === id)
+  const swapIdx = idx + (dir < 0 ? -1 : 1)
+  if (idx < 0 || swapIdx < 0 || swapIdx >= queued.length) return listDownloads()
+  const a = queued[idx]!
+  const b = queued[swapIdx]!
+  const ap = Number(a.queuePos ?? a.createdAt) || 0
+  const bp = Number(b.queuePos ?? b.createdAt) || 0
+  downloadStore.set(
+    list.map((t) => {
+      if (t.id === a.id) return { ...t, queuePos: bp, updatedAt: Date.now() }
+      if (t.id === b.id) return { ...t, queuePos: ap, updatedAt: Date.now() }
+      return t
+    })
+  )
+  await downloadStore.flush()
+  schedulePump()
+  return listDownloads()
+}
+
+/** 看完一集后按设置自动清理离线缓存；返回是否清理了 */
+export async function cleanupWatched(taskId: string): Promise<boolean> {
+  if (!getSettings().autoCleanWatched) return false
+  const t = downloadStore.get().find((x) => x.id === taskId)
+  if (!t || t.status !== 'done') return false
+  await removeDownload(taskId)
+  return true
+}
+
+/** 供下载页主动唤醒队列（如从后台回前台、网络恢复） */
+export function kickDownloads(): void {
+  schedulePump(30)
 }
 
 export function exportDownloads(): DownloadTask[] {
@@ -198,17 +243,43 @@ async function pump(): Promise<void> {
   const next = downloadStore
     .get()
     .filter((t) => t.status === 'queued')
-    .sort((a, b) => a.createdAt - b.createdAt)[0]
+    .sort(
+      (a, b) =>
+        (Number(a.queuePos ?? a.createdAt) || 0) - (Number(b.queuePos ?? b.createdAt) || 0) ||
+        a.createdAt - b.createdAt
+    )[0]
   if (!next) return
+  if (getSettings().downloadWifiOnly) {
+    const net = await networkStatus()
+    if (!net.online || !net.wifi) {
+      patchTask(next.id, { error: '等待 Wi-Fi，连上后自动开始' })
+      await downloadStore.flush()
+      schedulePump(8000)
+      return
+    }
+  }
   activeId = next.id
   cancelFlag = false
   patchTask(next.id, { status: 'running', progress: 0, doneBytes: 0, speed: 0, error: '' })
   await downloadStore.flush()
+  void notifyDownload({
+    id: next.id,
+    title: next.name || 'MovieSMX 下载',
+    text: `${next.epName || ''} · 开始下载`,
+    progress: -1
+  })
   try {
     await runTask(next)
     if (!cancelFlag) {
-      patchTask(next.id, { status: 'done', progress: 1, speed: 0 })
+      patchTask(next.id, { status: 'done', progress: 1, speed: 0, error: '' })
       await downloadStore.flush()
+      void notifyDownload({
+        id: next.id,
+        title: next.name || 'MovieSMX 下载',
+        text: `${next.epName || ''} · 下载完成`,
+        progress: 100,
+        done: true
+      })
     }
   } catch (e) {
     if (!cancelFlag) {
@@ -218,6 +289,12 @@ async function pump(): Promise<void> {
         speed: 0
       })
       await downloadStore.flush()
+      void notifyDownload({
+        id: next.id,
+        title: next.name || 'MovieSMX 下载',
+        text: `${next.epName || ''} · 下载失败`,
+        done: true
+      })
     }
   } finally {
     activeId = ''
@@ -247,8 +324,10 @@ async function runTask(task: DownloadTask): Promise<void> {
 async function downloadDirect(id: string, url: string, referer: string): Promise<void> {
   const r = await FileDownload.start({ id, url, referer })
   if (!r.ok) throw new Error(r.error || '无法开始下载')
+  const taskInfo = downloadStore.get().find((t) => t.id === id)
   let lastDone = 0
   let lastAt = Date.now()
+  let lastNotify = 0
   while (true) {
     if (cancelFlag) {
       await FileDownload.cancel({ id })
@@ -271,6 +350,19 @@ async function downloadDirect(id: string, url: string, referer: string): Promise
       totalBytes: total,
       speed: instSpeed > 0 ? instSpeed : Number(p.speed) || 0
     })
+    if (now - lastNotify > 1200) {
+      lastNotify = now
+      const pct = total > 0 ? Math.round((done / total) * 100) : -1
+      const mb = (n: number): string => (n > 0 ? `${(n / 1048576).toFixed(1)}MB` : '')
+      void notifyDownload({
+        id,
+        title: taskInfo?.name || 'MovieSMX 下载',
+        text: [taskInfo?.epName, pct >= 0 ? `${pct}%` : '', mb(done), mb(total) ? `/ ${mb(total)}` : '']
+          .filter(Boolean)
+          .join(' · '),
+        progress: pct
+      })
+    }
     if (p.status === 'done' && p.path) {
       patchTask(id, {
         fileUri: p.path,
@@ -295,6 +387,7 @@ function resolveUrl(base: string, rel: string): string {
 
 /** 把 HLS 的 m3u8 + 分片 + 密钥落进应用 Data 目录，写一份相对路径的本地 m3u8 */
 async function downloadHls(id: string, url: string, referer: string): Promise<void> {
+  const taskInfo = downloadStore.get().find((t) => t.id === id)
   let playlistUrl = url
   let text = await httpText(playlistUrl, { referer, timeout: 25000, retries: 1 })
   // master playlist：挑带宽最高的一条子播放列表
@@ -367,6 +460,7 @@ async function downloadHls(id: string, url: string, referer: string): Promise<vo
   let doneBytes = 0
   let lastAt = Date.now()
   let lastBytes = 0
+  let lastNotify = 0
   const dir = `downloads/${id}`
   let doneCount = 0
   for (const job of jobs) {
@@ -392,6 +486,16 @@ async function downloadHls(id: string, url: string, referer: string): Promise<vo
       totalBytes: 0,
       speed
     })
+    if (now - lastNotify > 1500) {
+      lastNotify = now
+      const pct = Math.min(99, Math.round((doneCount / jobs.length) * 100))
+      void notifyDownload({
+        id,
+        title: taskInfo?.name || 'MovieSMX 下载',
+        text: `${taskInfo?.epName || ''} · ${pct}% · ${(doneBytes / 1048576).toFixed(1)}MB`,
+        progress: pct
+      })
+    }
   }
   await Filesystem.writeFile({
     path: `${dir}/index.m3u8`,

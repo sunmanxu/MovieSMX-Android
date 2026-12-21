@@ -14,6 +14,7 @@ import { applyTheme } from '@/lib/theme'
 import { App as CapApp } from '@capacitor/app'
 import { restoreDownloaded, restorePartial } from '@native/appUpdate'
 import { useLayout } from '@/lib/layout'
+import { setDirectPayload } from '@/pages/DirectPlayer'
 
 /* 非首屏页面按路由懒加载：主包不再背着播放器 / 详情 / 设置 / 弹幕这些大模块 */
 const Detail = lazy(() => import('@/pages/Detail').then((m) => ({ default: m.Detail })))
@@ -43,6 +44,76 @@ function Layout(): JSX.Element {
   const inPlayer = /^\/(play\/|direct$)/.test(location.pathname)
   /** 手机布局导航是抽屉：默认收起，点汉堡或遮罩开关；平板布局侧栏常驻 */
   const [drawer, setDrawer] = useState(false)
+  const history = useStore((s) => s.history)
+  // 桌面「继续观看」小组件：最近观看变了就同步过去
+  useEffect(() => {
+    const last = (history || [])[0] as
+      | { name?: string; epName?: string; position?: number; duration?: number; updatedAt?: number }
+      | undefined
+    if (!last || !last.name) {
+      void window.api.widget?.setContinue?.({ has: false, title: '', sub: '', progress: 0 }).catch(() => undefined)
+      return
+    }
+    const dur = Number(last.duration) || 0
+    const pos = Number(last.position) || 0
+    const pct = dur > 0 ? Math.max(0, Math.min(100, Math.round((pos / dur) * 100))) : 0
+    void window.api.widget
+      ?.setContinue?.({
+        has: true,
+        title: last.name,
+        sub: last.epName ? `${last.epName} · ${pct}%` : pct ? `已看 ${pct}%` : '点击继续观看',
+        progress: pct
+      })
+      .catch(() => undefined)
+  }, [history])
+
+  // Android 分享 / 外链 / 桌面快捷方式：消费原生转进来的 intent
+  useEffect(() => {
+    let disposed = false
+    const handleLaunch = async (): Promise<void> => {
+      try {
+        const info = await window.api.launch?.consume?.()
+        if (disposed || !info || info.type === 'none') return
+        if (info.type === 'deeplink') {
+          const act = info.uri.replace(/^moviesmx:\/\//i, '').replace(/^\/+|\/+$/g, '').toLowerCase()
+          if (act === 'continue') navigate('/continue')
+          else if (act === 'search') navigate('/search')
+          else if (act === 'douban') navigate('/douban')
+          else if (act === 'downloads') navigate('/downloads')
+          else navigate('/')
+        } else if (info.type === 'url') {
+          if (/\.(m3u8|mp4|webm|mkv|mov|flv)(\?|$)/i.test(info.url)) {
+            setDirectPayload({ url: info.url, title: '外部分享' })
+            navigate('/direct')
+          } else {
+            navigate(`/search?wd=${encodeURIComponent(info.url)}`)
+          }
+        } else if (info.type === 'text') {
+          const m = info.text.match(/https?:\/\/[^\s]+/i)
+          if (m && /\.(m3u8|mp4|webm|mkv|mov|flv)(\?|$)/i.test(m[0])) {
+            setDirectPayload({ url: m[0], title: '外部分享' })
+            navigate('/direct')
+          } else {
+            navigate(`/search?wd=${encodeURIComponent((m ? m[0] : info.text).trim().slice(0, 60))}`)
+          }
+        } else if (info.type === 'video' && info.path) {
+          const raw = info.path.startsWith('file://') ? info.path : `file://${info.path}`
+          const url = window.api.localVideos.playableUrl(raw) || raw
+          setDirectPayload({ url, title: info.name || '分享的视频', local: true })
+          navigate('/direct')
+        }
+      } catch {
+        /* ignore */
+      }
+    }
+    void handleLaunch()
+    const onLaunch = (): void => void handleLaunch()
+    window.addEventListener('mx:launch', onLaunch)
+    return () => {
+      disposed = true
+      window.removeEventListener('mx:launch', onLaunch)
+    }
+  }, [navigate])
 
   // 路由一变就把抽屉收起来（点了卡片、跳了详情都算）
   useEffect(() => {
@@ -262,3 +333,5 @@ export function App(): JSX.Element {
     </HashRouter>
   )
 }
+
+

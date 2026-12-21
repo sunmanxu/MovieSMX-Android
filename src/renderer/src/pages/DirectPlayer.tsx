@@ -3,6 +3,9 @@ import { useNavigate } from 'react-router-dom'
 import Artplayer from 'artplayer'
 import Hls from 'hls.js'
 import { Icon } from '@/components/Icon'
+import { SubtitleLayer } from '@/components/SubtitleLayer'
+import { pickSubtitleFile, parseSubtitle } from '@/lib/subtitle'
+import type { SubtitleCue } from '@/lib/subtitle'
 import { makeNativeLoader } from '@/lib/hlsLoader'
 import { saveDownloadProgress } from '@/lib/downloadProgress'
 import { applySkipPoint, fwdGlyphHtml, getTitleMem, patchTitleMem, seriesKey, skipBySeconds } from '@/lib/playerMem'
@@ -112,6 +115,7 @@ export function DirectPlayer(): JSX.Element {
   const [nextHint, setNextHint] = useState('')
   const [retryTick, setRetryTick] = useState(0)
   const artRef = useRef<Artplayer | null>(null)
+  const [artObj, setArtObj] = useState<Artplayer | null>(null)
   const hlsRef = useRef<Hls | null>(null)
   const [skipMenu, setSkipMenu] = useState(false)
   const [skipNote, setSkipNote] = useState('')
@@ -120,6 +124,11 @@ export function DirectPlayer(): JSX.Element {
   const introDoneRef = useRef(false)
   const outroDoneRef = useRef(false)
   const skipLongAtRef = useRef(0)
+  const [subCues, setSubCues] = useState<SubtitleCue[]>([])
+  const [subName, setSubName] = useState('')
+  const [subPanel, setSubPanel] = useState(false)
+  const [subFont, setSubFont] = useState(22)
+  const [subOffset, setSubOffset] = useState(0)
 
   const view = payload ? currentEpisode(payload, idx) : null
   const title = payload?.title || '本地播放'
@@ -143,6 +152,26 @@ export function DirectPlayer(): JSX.Element {
     else if (kind === 'clearOutro') outroDoneRef.current = false
     else outroDoneRef.current = false
     setSkipMenu(false)
+  }
+
+  useEffect(() => {
+    void window.api.settings.get().then((s) => {
+      if (typeof s.subtitleFontSize === 'number') setSubFont(s.subtitleFontSize)
+      if (typeof s.subtitleOffsetSec === 'number') setSubOffset(s.subtitleOffsetSec)
+    }).catch(() => undefined)
+  }, [])
+
+  const pickSub = async (): Promise<void> => {
+    const f = await pickSubtitleFile()
+    if (!f) return
+    const cues = parseSubtitle(f.text)
+    if (!cues.length) {
+      showSkipNote('这个字幕文件没有解析到台词（支持 SRT / VTT）')
+      return
+    }
+    setSubCues(cues)
+    setSubName(f.name)
+    showSkipNote(`已加载字幕：${f.name}（${cues.length} 条）`)
   }
 
   useEffect(() => {
@@ -345,6 +374,7 @@ export function DirectPlayer(): JSX.Element {
       ]
     })
     artRef.current = art
+    setArtObj(art)
 
     // 每部剧的音量偏好优先于全局音量；倍速沿用全局记忆
     const mem = getTitleMem(titleKeyNorm)
@@ -527,7 +557,11 @@ export function DirectPlayer(): JSX.Element {
       if (!alive) return
       const total = payload.playlist?.length ?? 0
       const nextEp = total > 0 && curIdx < total - 1 ? payload.playlist?.[curIdx + 1] : undefined
-      if (!nextEp) return
+      if (!nextEp) {
+        const doneKey = ep.progressKey || ''
+        if (doneKey) void window.api.downloads.cleanupWatched(doneKey).catch(() => undefined)
+        return
+      }
       setNextHint(`即将自动播放下一集：${nextEp.subtitle || `第 ${curIdx + 2} 集`}`)
       nextTimer = window.setTimeout(() => {
         if (alive) setIdx(curIdx + 1)
@@ -567,12 +601,117 @@ export function DirectPlayer(): JSX.Element {
         /* ignore */
       }
       artRef.current = null
+      setArtObj(null)
     }
   }, [idx, navigate, payload, retryTick])
 
   return (
     <div className="direct-player">
       <div className="direct-stage" ref={stageRef} />
+      <SubtitleLayer art={artObj} cues={subCues} offsetSec={subOffset} fontSize={subFont} />
+      <button
+        type="button"
+        className="direct-sub-btn"
+        onClick={() => setSubPanel((v) => !v)}
+        title="外挂字幕与字幕偏移"
+      >
+        {subName ? '字幕 ✓' : '字幕'}
+      </button>
+      {subPanel ? (
+        <div
+          className="dms-mask"
+          onMouseDown={(e) => {
+            if (e.target === e.currentTarget) setSubPanel(false)
+          }}
+        >
+          <div className="dms-panel skip-panel" role="dialog" aria-label="外挂字幕设置">
+            <div className="dms-head">
+              <span>外挂字幕</span>
+              <button type="button" className="dms-x" onClick={() => setSubPanel(false)} title="关闭">
+                <Icon name="close" size={13} />
+              </button>
+            </div>
+            <div className="dms-body">
+              <div className="dms-tip">
+                支持 .srt / .vtt 字幕文件。{subName ? `当前：${subName}` : '还没有加载字幕。'}
+              </div>
+              <div className="skip-grid">
+                <button type="button" className="btn btn-sm" onClick={() => void pickSub()}>
+                  选择字幕文件
+                </button>
+                <button
+                  type="button"
+                  className="btn btn-sm"
+                  disabled={!subCues.length}
+                  onClick={() => {
+                    setSubCues([])
+                    setSubName('')
+                  }}
+                >
+                  清除字幕
+                </button>
+              </div>
+              <div className="dmx-row" style={{ marginTop: 10 }}>
+                <span>字幕字号：{subFont}px</span>
+                <div className="skip-grid">
+                  <button
+                    type="button"
+                    className="btn btn-sm"
+                    onClick={() => {
+                      const v = Math.max(14, subFont - 2)
+                      setSubFont(v)
+                      void window.api.settings.set({ subtitleFontSize: v })
+                    }}
+                  >
+                    小一点
+                  </button>
+                  <button
+                    type="button"
+                    className="btn btn-sm"
+                    onClick={() => {
+                      const v = Math.min(40, subFont + 2)
+                      setSubFont(v)
+                      void window.api.settings.set({ subtitleFontSize: v })
+                    }}
+                  >
+                    大一点
+                  </button>
+                </div>
+              </div>
+              <div className="dmx-row" style={{ marginTop: 8 }}>
+                <span>字幕偏移：{subOffset > 0 ? '+' : ''}{subOffset.toFixed(1)} 秒</span>
+                <div className="skip-grid">
+                  <button
+                    type="button"
+                    className="btn btn-sm"
+                    onClick={() => {
+                      const v = Math.round((subOffset - 0.5) * 10) / 10
+                      setSubOffset(v)
+                      void window.api.settings.set({ subtitleOffsetSec: v })
+                    }}
+                  >
+                    提前 0.5s
+                  </button>
+                  <button
+                    type="button"
+                    className="btn btn-sm"
+                    onClick={() => {
+                      const v = Math.round((subOffset + 0.5) * 10) / 10
+                      setSubOffset(v)
+                      void window.api.settings.set({ subtitleOffsetSec: v })
+                    }}
+                  >
+                    延后 0.5s
+                  </button>
+                </div>
+              </div>
+              <div className="dms-tip" style={{ marginTop: 8 }}>
+                正数偏移表示字幕整体往后延，负数表示提前。
+              </div>
+            </div>
+          </div>
+        </div>
+      ) : null}
       {loading && !error ? (
         <div className="direct-veil">
           <span className="spin" />
@@ -670,3 +809,5 @@ export function goBackSmart(navigate: ReturnType<typeof useNavigate>): void {
 }
 
 export { Icon }
+
+

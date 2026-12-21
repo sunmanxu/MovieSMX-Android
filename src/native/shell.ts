@@ -9,6 +9,13 @@ export interface DeviceInfo {
   arch: string
 }
 
+export type LaunchIntentInfo =
+  | { type: 'none' }
+  | { type: 'deeplink'; uri: string }
+  | { type: 'url'; url: string }
+  | { type: 'text'; text: string; subject?: string }
+  | { type: 'video'; path: string; name?: string }
+
 interface ShellPluginApi {
   setImmersive(options: { on: boolean }): Promise<void>
   copyText(options: { text: string }): Promise<{ ok: boolean; error?: string }>
@@ -16,6 +23,11 @@ interface ShellPluginApi {
   doubanRefreshCookie(): Promise<{ ok: boolean; cookie?: string; error?: string }>
   doubanSyncCookie(options: { cookie: string }): Promise<void>
   deviceInfo(): Promise<DeviceInfo>
+  consumeLaunch(): Promise<LaunchIntentInfo>
+  networkStatus(): Promise<{ online: boolean; wifi: boolean }>
+  notifyDownload(options: { id: string; title: string; text: string; progress?: number; done?: boolean }): Promise<void>
+  clearDownloadNotify(options: { id: string }): Promise<void>
+  setWidgetData(options: { has: boolean; title: string; sub: string; progress: number }): Promise<void>
 }
 
 const Shell = registerPlugin<ShellPluginApi>('Shell')
@@ -133,5 +145,67 @@ export async function copyToClipboard(text: string): Promise<boolean> {
     } catch {
       return false
     }
+  }
+}
+
+/** 取走 App 冷启动/热启动时带进来的外部 intent（分享文字、视频、moviesmx:// 深链） */
+export async function consumeLaunchIntent(): Promise<LaunchIntentInfo> {
+  if (!Capacitor.isNativePlatform()) return { type: 'none' }
+  try {
+    const r = await Shell.consumeLaunch()
+    return (r as LaunchIntentInfo) || { type: 'none' }
+  } catch {
+    return { type: 'none' }
+  }
+}
+
+/** 当前网络是否 Wi-Fi/有线（仅 Wi-Fi 下载用） */
+export async function networkStatus(): Promise<{ online: boolean; wifi: boolean }> {
+  if (!Capacitor.isNativePlatform()) {
+    const online = typeof navigator === 'undefined' ? true : navigator.onLine !== false
+    return { online, wifi: online }
+  }
+  try {
+    return await Shell.networkStatus()
+  } catch {
+    return { online: true, wifi: true }
+  }
+}
+
+export async function notifyDownload(o: {
+  id: string
+  title: string
+  text: string
+  progress?: number
+  done?: boolean
+}): Promise<void> {
+  if (!Capacitor.isNativePlatform()) return
+  try {
+    await Shell.notifyDownload(o)
+  } catch {
+    /* ignore */
+  }
+}
+
+export async function clearDownloadNotify(id: string): Promise<void> {
+  if (!Capacitor.isNativePlatform()) return
+  try {
+    await Shell.clearDownloadNotify({ id })
+  } catch {
+    /* ignore */
+  }
+}
+
+export async function setWidgetData(o: {
+  has: boolean
+  title: string
+  sub: string
+  progress: number
+}): Promise<void> {
+  if (!Capacitor.isNativePlatform()) return
+  try {
+    await Shell.setWidgetData(o)
+  } catch {
+    /* ignore */
   }
 }

@@ -1,7 +1,8 @@
-import { useCallback, useEffect, useMemo, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import type { NasEntry } from '@shared/types'
 import { Icon } from '@/components/Icon'
 import { fmtBytes } from '@/lib/format'
+import { parseMediaName } from '@/lib/mediaParse'
 import { toast } from '@/store'
 import { setDirectPayload } from './DirectPlayer'
 
@@ -22,6 +23,14 @@ interface Cfg {
   token: string
 }
 
+interface NasScrape {
+  title?: string
+  year?: string
+  ep?: string
+  poster?: string
+  rating?: number
+}
+
 export function Nas(): JSX.Element {
   const [cfg, setCfg] = useState<Cfg>({ type: 'jellyfin', url: '', username: '', password: '', token: '' })
   const [loaded, setLoaded] = useState(false)
@@ -34,6 +43,54 @@ export function Nas(): JSX.Element {
   const [loading, setLoading] = useState(false)
   const [error, setError] = useState('')
   const [connected, setConnected] = useState(false)
+  const [scrapes, setScrapes] = useState<Record<string, NasScrape>>({})
+  const triedScrapeRef = useRef<Set<string>>(new Set())
+
+  /* NAS 视频刮削：按文件名识别剧名/年份/季集并拉豆瓣海报评分（按路径缓存，本次会话不重复请求） */
+  useEffect(() => {
+    const files = items
+      .filter((e) => !e.isDir && e.playUrl && !triedScrapeRef.current.has(e.path))
+      .slice(0, 10)
+    if (!files.length) return
+    let cancelled = false
+    void (async () => {
+      for (const e of files) {
+        if (cancelled) break
+        triedScrapeRef.current.add(e.path)
+        const p = parseMediaName(e.name)
+        if (!p.title) continue
+        const year = p.year ? String(p.year) : ''
+        const ep = [
+          typeof p.season === 'number' ? `S${String(p.season).padStart(2, '0')}` : '',
+          typeof p.episode === 'number' ? `E${String(p.episode).padStart(2, '0')}` : ''
+        ]
+          .filter(Boolean)
+          .join('')
+        const info: NasScrape = {
+          title: p.title,
+          ...(year ? { year } : {}),
+          ...(ep ? { ep } : {})
+        }
+        try {
+          const meta = await window.api.meta.detail(p.title, year)
+          const d = meta?.douban
+          if (d) {
+            if (d.title) info.title = d.title
+            if (d.pic) info.poster = d.pic
+            if (d.rating) info.rating = d.rating
+            if (!info.year && d.year) info.year = d.year
+          }
+        } catch {
+          /* 断网时保留文件名解析出的剧名 */
+        }
+        if (cancelled) break
+        setScrapes((prev) => ({ ...prev, [e.path]: info }))
+      }
+    })()
+    return () => {
+      cancelled = true
+    }
+  }, [items])
 
   useEffect(() => {
     void (async () => {
@@ -312,27 +369,35 @@ export function Nas(): JSX.Element {
         </div>
       ) : (
         <div className="nas-list">
-          {items.map((e, i) => (
-            <button
-              key={`${e.path}-${i}`}
-              type="button"
-              className={`nas-row${e.isDir ? ' is-dir' : ''}${playable(e) ? ' is-playable' : ''}`}
-              disabled={!e.isDir && !playable(e)}
-              onClick={() => (e.isDir ? openDir(e) : play(e))}
-            >
-              <span className="nas-ico">
-                <Icon name={e.isDir ? 'folder' : playable(e) ? 'play-circle' : 'file'} size={18} />
-              </span>
-              <span className="nas-name">
-                {e.name}
-                {e.isDir && !playable(e) && !(cfg.type === 'plex' && e.path.startsWith('item:')) ? '' : ''}
-              </span>
-              <span className="nas-sub">
-                {e.isDir ? '文件夹' : e.size ? fmtBytes(e.size) : playable(e) ? '可播放' : '不支持的文件'}
-              </span>
-              {e.isDir || playable(e) ? <Icon name="chevron-right" size={16} /> : null}
-            </button>
-          ))}
+          {items.map((e, i) => {
+            const info = scrapes[e.path]
+            const shownName = info?.title || e.name
+            const badges = [info?.year, info?.ep, info?.rating ? `★ ${info.rating.toFixed(1)}` : ''].filter(Boolean).join(' · ')
+            return (
+              <button
+                key={`${e.path}-${i}`}
+                type="button"
+                className={`nas-row${e.isDir ? ' is-dir' : ''}${playable(e) ? ' is-playable' : ''}${info?.poster ? ' has-poster' : ''}`}
+                disabled={!e.isDir && !playable(e)}
+                onClick={() => (e.isDir ? openDir(e) : play(e))}
+              >
+                <span
+                  className="nas-ico"
+                  style={info?.poster ? { backgroundImage: `url("${info.poster}")` } : undefined}
+                >
+                  {!info?.poster ? <Icon name={e.isDir ? 'folder' : playable(e) ? 'play-circle' : 'file'} size={18} /> : null}
+                </span>
+                <span className="nas-name">
+                  {shownName}
+                  {info && badges ? <i className="nas-badge">{badges}</i> : null}
+                </span>
+                <span className="nas-sub">
+                  {e.isDir ? '文件夹' : e.size ? fmtBytes(e.size) : playable(e) ? '可播放' : '不支持的文件'}
+                </span>
+                {e.isDir || playable(e) ? <Icon name="chevron-right" size={16} /> : null}
+              </button>
+            )
+          })}
         </div>
       )}
       {connected && !loading ? <div className="nas-foot muted">已连接：{cfg.type.toUpperCase()} · {cfg.url}</div> : null}

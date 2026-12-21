@@ -21,6 +21,7 @@ import { pickPlayable, probeSource } from './pickSource'
 import { checkUpdate } from './update'
 import { openInBrowser } from './appUpdate'
 import { doubanWebLogin } from './shell'
+import { consumeLaunchIntent, networkStatus, setWidgetData } from './shell'
 import { doubanCardMark, doubanCardStatus, doubanInterests } from './douban'
 import { metaActor, metaComments, metaCredits, metaDetail } from './meta'
 import { ipFeed } from './ipfeed'
@@ -200,8 +201,24 @@ function buildApi(): Window['api'] {
       },
       remove: async (id: string) => downloads.removeDownload(id),
       clearDone: async () => downloads.clearDoneDownloads(),
+      move: async (id: string, dir: number) => downloads.moveDownload(id, dir),
+      kick: async () => downloads.kickDownloads(),
+      cleanupWatched: async (id: string) => downloads.cleanupWatched(id),
       playableUrl: (task: Parameters<typeof downloads.downloadPlayableUrl>[0]) =>
         downloads.downloadPlayableUrl(task)
+    },
+
+    launch: {
+      consume: async () => consumeLaunchIntent()
+    },
+
+    network: {
+      status: async () => networkStatus()
+    },
+
+    widget: {
+      setContinue: async (o: { has: boolean; title: string; sub: string; progress: number }) =>
+        setWidgetData(o)
     },
 
     localVideos: {
@@ -209,6 +226,10 @@ function buildApi(): Window['api'] {
       pick: async () => localMedia.pickLocalVideos(),
       remove: async (id: string) => localMedia.removeLocalVideo(id),
       rename: async (id: string, name: string) => localMedia.renameLocalVideo(id, name),
+      saveMeta: async (
+        id: string,
+        patch: Parameters<typeof localMedia.updateLocalMeta>[1]
+      ) => localMedia.updateLocalMeta(id, patch),
       saveProgress: (id: string, position: number, duration: number) =>
         localMedia.saveLocalProgress(id, position, duration),
       playableUrl: (uri: string) => localMedia.localPlayableUrl(uri)

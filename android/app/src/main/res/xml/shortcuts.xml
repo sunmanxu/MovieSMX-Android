@@ -1,0 +1,40 @@
+<?xml version="1.0" encoding="utf-8"?>
+<shortcuts xmlns:android="http://schemas.android.com/apk/res/android">
+    <shortcut
+        android:shortcutId="continue"
+        android:enabled="true"
+        android:icon="@mipmap/ic_launcher"
+        android:shortcutShortLabel="@string/shortcut_continue_short"
+        android:shortcutLongLabel="@string/shortcut_continue_long">
+        <intent
+            android:action="android.intent.action.VIEW"
+            android:data="moviesmx://continue"
+            android:targetClass="cn.sunmanxu.moviesmx.phone.MainActivity"
+            android:targetPackage="cn.sunmanxu.moviesmx.unified" />
+    </shortcut>
+    <shortcut
+        android:shortcutId="search"
+        android:enabled="true"
+        android:icon="@mipmap/ic_launcher"
+        android:shortcutShortLabel="@string/shortcut_search_short"
+        android:shortcutLongLabel="@string/shortcut_search_long">
+        <intent
+            android:action="android.intent.action.VIEW"
+            android:data="moviesmx://search"
+            android:targetClass="cn.sunmanxu.moviesmx.phone.MainActivity"
+            android:targetPackage="cn.sunmanxu.moviesmx.unified" />
+    </shortcut>
+    <shortcut
+        android:shortcutId="douban"
+        android:enabled="true"
+        android:icon="@mipmap/ic_launcher"
+        android:shortcutShortLabel="@string/shortcut_douban_short"
+        android:shortcutLongLabel="@string/shortcut_douban_long">
+        <intent
+            android:action="android.intent.action.VIEW"
+            android:data="moviesmx://douban"
+            android:targetClass="cn.sunmanxu.moviesmx.phone.MainActivity"
+            android:targetPackage="cn.sunmanxu.moviesmx.unified" />
+    </shortcut>
+</shortcuts>
+

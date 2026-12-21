@@ -137,6 +137,7 @@ public class MainActivity extends BridgeActivity {
         registerPlugin(LanPlugin.class);
         super.onCreate(savedInstanceState);
         handleFollowIntent(getIntent());
+        ShellPlugin.captureFromIntent(this, getIntent());
 
         final WebView web = getBridge().getWebView();
 
@@ -394,6 +395,14 @@ public class MainActivity extends BridgeActivity {
     protected void onNewIntent(Intent intent) {
         super.onNewIntent(intent);
         setIntent(intent);
+        ShellPlugin.captureFromIntent(this, intent);
+        final View decorLaunch = getWindow().getDecorView();
+        decorLaunch.postDelayed(() -> {
+            try {
+                WebView wv = getBridge() == null ? null : getBridge().getWebView();
+                if (wv != null) wv.evaluateJavascript("window.dispatchEvent(new CustomEvent('mx:launch'))", null);
+            } catch (Throwable ignore) {}
+        }, 350);
         handleFollowIntent(intent);
         final View decor = getWindow().getDecorView();
         decor.postDelayed(this::openPendingFollow, 350);
@@ -473,3 +482,4 @@ public class MainActivity extends BridgeActivity {
         });
     }
 }
+

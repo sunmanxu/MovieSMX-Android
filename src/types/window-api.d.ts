@@ -181,13 +181,33 @@ declare global {
         pause: (id: string) => Promise<void>
         remove: (id: string) => Promise<DownloadTask[]>
         clearDone: () => Promise<DownloadTask[]>
+          move: (id: string, dir: number) => Promise<DownloadTask[]>
+          kick: () => Promise<void>
+          cleanupWatched: (id: string) => Promise<boolean>
         playableUrl: (task: DownloadTask) => string
+      }
+  
+      launch: {
+        consume: () => Promise<
+          | { type: 'none' }
+          | { type: 'deeplink'; uri: string }
+          | { type: 'url'; url: string }
+          | { type: 'text'; text: string; subject?: string }
+          | { type: 'video'; path: string; name?: string }
+        >
+      }
+      network: {
+        status: () => Promise<{ online: boolean; wifi: boolean }>
+      }
+      widget: {
+        setContinue: (o: { has: boolean; title: string; sub: string; progress: number }) => Promise<void>
       }
       localVideos: {
         list: () => Promise<LocalVideoItem[]>
         pick: () => Promise<{ ok: boolean; items?: LocalVideoItem[]; error?: string }>
         remove: (id: string) => Promise<LocalVideoItem[]>
         rename: (id: string, name: string) => Promise<LocalVideoItem[]>
+          saveMeta: (id: string, patch: Partial<Pick<LocalVideoItem, 'scrapedTitle' | 'year' | 'poster' | 'overview' | 'rating' | 'season' | 'episode'>>) => Promise<LocalVideoItem[]>
         saveProgress: (id: string, position: number, duration: number) => void
         playableUrl: (uri: string) => string
       }
@@ -356,3 +376,5 @@ declare global {
 }
 
 export {}
+
+

@@ -5,6 +5,22 @@ import android.content.ClipboardManager;
 import android.content.Context;
 import android.content.Intent;
 import android.os.Build;
+import android.app.Notification;
+import android.app.NotificationChannel;
+import android.app.NotificationManager;
+import android.app.PendingIntent;
+import android.content.SharedPreferences;
+import android.net.ConnectivityManager;
+import android.net.Network;
+import android.net.NetworkCapabilities;
+import android.net.Uri;
+import android.os.Environment;
+
+import androidx.core.app.NotificationCompat;
+
+import java.io.File;
+import java.io.FileOutputStream;
+import java.io.InputStream;
 
 import com.getcapacitor.JSObject;
 import com.getcapacitor.Plugin;
@@ -176,4 +192,221 @@ public class ShellPlugin extends Plugin {
         }
         call.resolve(r);
     }
+
+    /* ---------------- 分享 / 外部打开 / 深链 ---------------- */
+    private static JSObject pendingLaunch;
+
+    /** MainActivity 在 onCreate / onNewIntent 时调用，把外部 intent 先存起来等网页来取 */
+    public static synchronized void captureFromIntent(Context ctx, Intent intent) {
+        if (ctx == null || intent == null || intent.getAction() == null) return;
+        try {
+            String action = intent.getAction();
+            JSObject out = new JSObject();
+            if (Intent.ACTION_VIEW.equals(action)) {
+                Uri data = intent.getData();
+                if (data == null) return;
+                String scheme = data.getScheme() == null ? "" : data.getScheme();
+                if ("moviesmx".equalsIgnoreCase(scheme)) {
+                    out.put("type", "deeplink");
+                    out.put("uri", data.toString());
+                } else if ("content".equalsIgnoreCase(scheme) || "file".equalsIgnoreCase(scheme)) {
+                    String mime = intent.getType() == null ? "" : intent.getType();
+                    if (mime.startsWith("video/") || mime.isEmpty()) {
+                        String path = copyUriToCache(ctx, data, mime);
+                        if (path != null) {
+                            out.put("type", "video");
+                            out.put("path", path);
+                            out.put("name", queryDisplayName(ctx, data));
+                        }
+                    }
+                } else if ("http".equalsIgnoreCase(scheme) || "https".equalsIgnoreCase(scheme)) {
+                    out.put("type", "url");
+                    out.put("url", data.toString());
+                }
+            } else if (Intent.ACTION_SEND.equals(action)) {
+                String mime = intent.getType() == null ? "" : intent.getType();
+                if (mime.startsWith("video/")) {
+                    Uri stream = intent.getParcelableExtra(Intent.EXTRA_STREAM);
+                    if (stream == null) stream = intent.getData();
+                    if (stream != null) {
+                        String path = copyUriToCache(ctx, stream, mime);
+                        if (path != null) {
+                            out.put("type", "video");
+                            out.put("path", path);
+                            out.put("name", queryDisplayName(ctx, stream));
+                        }
+                    }
+                } else {
+                    CharSequence text = intent.getCharSequenceExtra(Intent.EXTRA_TEXT);
+                    String s = text == null ? "" : text.toString();
+                    String subject = intent.getStringExtra(Intent.EXTRA_SUBJECT);
+                    out.put("type", "text");
+                    out.put("text", s);
+                    if (subject != null) out.put("subject", subject);
+                }
+            }
+            if (out.has("type")) pendingLaunch = out;
+        } catch (Throwable t) {
+            android.util.Log.w("MovieSMX", "captureFromIntent failed", t);
+        }
+    }
+
+    private static String queryDisplayName(Context ctx, Uri uri) {
+        try (android.database.Cursor c = ctx.getContentResolver().query(uri, null, null, null, null)) {
+            if (c != null && c.moveToFirst()) {
+                int idx = c.getColumnIndex(android.provider.OpenableColumns.DISPLAY_NAME);
+                if (idx >= 0) {
+                    String n = c.getString(idx);
+                    if (n != null && !n.isEmpty()) return n;
+                }
+            }
+        } catch (Throwable ignore) {
+            /* ignore */
+        }
+        String last = uri.getLastPathSegment();
+        return last == null ? "分享的视频" : last;
+    }
+
+    private static String copyUriToCache(Context ctx, Uri uri, String mime) {
+        try {
+            File dir = new File(ctx.getCacheDir(), "shared");
+            if (!dir.exists()) dir.mkdirs();
+            String name = queryDisplayName(ctx, uri);
+            String ext = "";
+            int dot = name.lastIndexOf('.');
+            if (dot >= 0 && dot < name.length() - 1) ext = name.substring(dot);
+            if (ext.length() > 8) ext = "";
+            File out = new File(dir, "shared_" + System.currentTimeMillis() + ext);
+            try (InputStream in = ctx.getContentResolver().openInputStream(uri);
+                 FileOutputStream fos = new FileOutputStream(out)) {
+                if (in == null) return null;
+                byte[] buf = new byte[64 * 1024];
+                int n;
+                while ((n = in.read(buf)) > 0) fos.write(buf, 0, n);
+            }
+            return out.getAbsolutePath();
+        } catch (Throwable t) {
+            android.util.Log.w("MovieSMX", "copyUriToCache failed", t);
+            return null;
+        }
+    }
+
+    @PluginMethod
+    public void consumeLaunch(PluginCall call) {
+        JSObject r;
+        synchronized (ShellPlugin.class) {
+            if (pendingLaunch == null) {
+                r = new JSObject();
+                r.put("type", "none");
+            } else {
+                r = pendingLaunch;
+                pendingLaunch = null;
+            }
+        }
+        call.resolve(r);
+    }
+
+    /* ---------------- 下载通知 / 网络状态 ---------------- */
+    @PluginMethod
+    public void networkStatus(PluginCall call) {
+        JSObject r = new JSObject();
+        boolean online = true;
+        boolean wifi = true;
+        try {
+            ConnectivityManager cm = (ConnectivityManager) getContext().getSystemService(Context.CONNECTIVITY_SERVICE);
+            if (cm != null) {
+                Network n = cm.getActiveNetwork();
+                if (n == null) {
+                    online = false;
+                    wifi = false;
+                } else {
+                    NetworkCapabilities cap = cm.getNetworkCapabilities(n);
+                    online = cap != null && cap.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET);
+                    wifi = cap != null && (cap.hasTransport(NetworkCapabilities.TRANSPORT_WIFI)
+                            || cap.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET));
+                }
+            }
+        } catch (Throwable ignore) {
+            /* 查不到就放行，别把下载卡死 */
+        }
+        r.put("online", online);
+        r.put("wifi", wifi);
+        call.resolve(r);
+    }
+
+    @PluginMethod
+    public void notifyDownload(PluginCall call) {
+        try {
+            Context ctx = getContext();
+            String id = call.getString("id", "download");
+            String title = call.getString("title", "MovieSMX 下载");
+            String text = call.getString("text", "");
+            int progress = call.getInt("progress", -1);
+            boolean done = Boolean.TRUE.equals(call.getBoolean("done", false));
+            NotificationManager nm = (NotificationManager) ctx.getSystemService(Context.NOTIFICATION_SERVICE);
+            if (nm == null) {
+                call.resolve();
+                return;
+            }
+            String chId = "mx_download";
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                NotificationChannel ch = new NotificationChannel(chId, "离线下载", NotificationManager.IMPORTANCE_LOW);
+                ch.setShowBadge(false);
+                nm.createNotificationChannel(ch);
+            }
+            Intent open = new Intent(ctx, MainActivity.class);
+            open.setFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP | Intent.FLAG_ACTIVITY_CLEAR_TOP);
+            open.setData(Uri.parse("moviesmx://downloads"));
+            PendingIntent pi = PendingIntent.getActivity(ctx, 9911, open,
+                    Build.VERSION.SDK_INT >= Build.VERSION_CODES.M ? PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE : PendingIntent.FLAG_UPDATE_CURRENT);
+            NotificationCompat.Builder b = new NotificationCompat.Builder(ctx, chId)
+                    .setSmallIcon(done ? android.R.drawable.stat_sys_download_done : android.R.drawable.stat_sys_download)
+                    .setContentTitle(title == null ? "MovieSMX 下载" : title)
+                    .setContentText(text == null ? "" : text)
+                    .setOngoing(!done)
+                    .setOnlyAlertOnce(true)
+                    .setContentIntent(pi)
+                    .setPriority(NotificationCompat.PRIORITY_LOW);
+            if (!done && progress >= 0) {
+                b.setProgress(100, Math.min(100, Math.max(0, progress)), false);
+            } else if (!done) {
+                b.setProgress(0, 0, true);
+            }
+            nm.notify(("mxdl:" + id).hashCode(), b.build());
+            call.resolve();
+        } catch (Throwable t) {
+            call.resolve();
+        }
+    }
+
+    @PluginMethod
+    public void clearDownloadNotify(PluginCall call) {
+        try {
+            String id = call.getString("id", "download");
+            NotificationManager nm = (NotificationManager) getContext().getSystemService(Context.NOTIFICATION_SERVICE);
+            if (nm != null) nm.cancel(("mxdl:" + id).hashCode());
+        } catch (Throwable ignore) {
+            /* ignore */
+        }
+        call.resolve();
+    }
+
+    /* ---------------- 桌面小组件数据 ---------------- */
+    @PluginMethod
+    public void setWidgetData(PluginCall call) {
+        try {
+            SharedPreferences sp = getContext().getSharedPreferences("mx_widget", Context.MODE_PRIVATE);
+            sp.edit()
+                    .putBoolean("has", Boolean.TRUE.equals(call.getBoolean("has", false)))
+                    .putString("title", call.getString("title", ""))
+                    .putString("sub", call.getString("sub", ""))
+                    .putInt("progress", call.getInt("progress", 0))
+                    .apply();
+            ContinueWidgetProvider.updateAll(getContext());
+        } catch (Throwable ignore) {
+            /* ignore */
+        }
+        call.resolve();
+    }
 }
+

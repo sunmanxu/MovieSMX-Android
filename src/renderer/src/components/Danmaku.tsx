@@ -20,6 +20,8 @@ interface Props {
   speed: number
   /** 防重叠：一条轨道的上一条尾巴进了画面才接新的，不去糊成一坨 */
   noOverlap: boolean
+  /** 同屏最多多少条（0 = 不限） */
+  maxOnScreen?: number
 }
 
 interface Live {
@@ -58,7 +60,8 @@ export function Danmaku({
   fontSize,
   lineGap,
   speed,
-  noOverlap
+  noOverlap,
+  maxOnScreen = 0
 }: Props): JSX.Element {
   const layerRef = useRef<HTMLDivElement>(null)
   const ptrRef = useRef(0)
@@ -153,6 +156,7 @@ export function Danmaku({
     }
 
     const spawn = (item: DanmakuItem): boolean => {
+      if (maxOnScreen > 0 && liveRef.current.length >= maxOnScreen) return false
       const el = document.createElement('span')
       el.className = 'dm-item'
       el.textContent = item.text
@@ -265,7 +269,7 @@ export function Danmaku({
       cancelAnimationFrame(raf)
       clearAll()
     }
-  }, [art, items, enabled, fontSize, lineGap, speed, noOverlap, area])
+  }, [art, items, enabled, fontSize, lineGap, speed, noOverlap, area, maxOnScreen])
 
   return (
     <div
@@ -282,3 +286,4 @@ export function Danmaku({
     />
   )
 }
+

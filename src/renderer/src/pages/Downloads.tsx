@@ -4,6 +4,7 @@ import { Icon } from '@/components/Icon'
 import { toast } from '@/store'
 import { fmtBytes, fmtTime } from '@/lib/format'
 import { clearDownloadProgress, getDownloadProgress } from '@/lib/downloadProgress'
+import { updateSettings, useStore } from '@/store'
 import { setDirectPayload } from './DirectPlayer'
 
 const STATUS_LABEL: Record<string, string> = {
@@ -66,6 +67,9 @@ export function Downloads(): JSX.Element {
   const [list, setList] = useState<DownloadTask[]>([])
   const [ready, setReady] = useState(false)
   const [tab, setTab] = useState<'all' | 'active' | 'done'>('all')
+  const settings = useStore((s) => s.settings)
+  const wifiOnly = settings.downloadWifiOnly === true
+  const autoClean = settings.autoCleanWatched === true
   /** 当前打开的剧集分组 key；为空时显示第一层的剧集列表 */
   const [seriesKeySel, setSeriesKeySel] = useState<string | null>(null)
 
@@ -81,6 +85,7 @@ export function Downloads(): JSX.Element {
 
   useEffect(() => {
     void reload()
+    void window.api.downloads.kick?.()
     const timer = window.setInterval(() => {
       if (document.visibilityState === 'visible') void reload()
     }, 1200)
@@ -237,6 +242,8 @@ export function Downloads(): JSX.Element {
                         {t.totalBytes ? fmtBytes(t.totalBytes) : fmtBytes(t.doneBytes)} ·{' '}
                         {seen ? `看到 ${fmtTime(seen)}` : '可离线播放'}
                       </span>
+                    ) : t.status === 'queued' && t.error ? (
+                      <span className="dlv-err">{t.error}</span>
                     ) : (
                       <>
                         <span>
@@ -263,13 +270,37 @@ export function Downloads(): JSX.Element {
                       暂停
                     </button>
                   ) : null}
+                  {t.status === 'queued' ? (
+                    <>
+                      <button
+                        type="button"
+                        className="btn btn-sm dl-move-btn"
+                        title="队列提前"
+                        aria-label="队列提前"
+                        onClick={() => void act(() => window.api.downloads.move(t.id, -1))}
+                      >
+                        <Icon name="arrow-up" size={13} />
+                      </button>
+                      <button
+                        type="button"
+                        className="btn btn-sm dl-move-btn"
+                        title="队列延后"
+                        aria-label="队列延后"
+                        onClick={() => void act(() => window.api.downloads.move(t.id, 1))}
+                      >
+                        <Icon name="chevron-down" size={13} />
+                      </button>
+                    </>
+                  ) : null}
                   {t.status === 'paused' || t.status === 'error' ? (
                     <button
                       type="button"
                       className="btn btn-sm"
-                      onClick={() => void act(() => window.api.downloads.retry(t.id), '已重新加入队列')}
+                      onClick={() =>
+                        void act(() => window.api.downloads.retry(t.id), t.status === 'paused' ? '已继续下载' : '已重新加入队列')
+                      }
                     >
-                      重试
+                      {t.status === 'paused' ? '继续' : '重试'}
                     </button>
                   ) : null}
                   {!active ? (
@@ -295,6 +326,25 @@ export function Downloads(): JSX.Element {
         </div>
         <button type="button" className="btn" disabled={!counts.done} onClick={clearDone}>
           <Icon name="trash" size={15} /> 清理已完成
+        </button>
+      </div>
+
+      <div className="dl-opt-row">
+        <button
+          type="button"
+          className={`chip${wifiOnly ? ' active' : ''}`}
+          aria-pressed={wifiOnly}
+          onClick={() => updateSettings({ downloadWifiOnly: !wifiOnly })}
+        >
+          仅 Wi-Fi 下载：{wifiOnly ? '开' : '关'}
+        </button>
+        <button
+          type="button"
+          className={`chip${autoClean ? ' active' : ''}`}
+          aria-pressed={autoClean}
+          onClick={() => updateSettings({ autoCleanWatched: !autoClean })}
+        >
+          看完自动清理：{autoClean ? '开' : '关'}
         </button>
       </div>
 

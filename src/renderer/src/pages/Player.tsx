@@ -7,6 +7,9 @@ import { ScreenOrientation } from '@capacitor/screen-orientation'
 import type { DanmakuHit, DanmakuResult, PlayPayload, Vod } from '@shared/types'
 import { Icon } from '@/components/Icon'
 import { Danmaku } from '@/components/Danmaku'
+import { SubtitleLayer } from '@/components/SubtitleLayer'
+import { parseSubtitle, pickSubtitleFile } from '@/lib/subtitle'
+import type { SubtitleCue } from '@/lib/subtitle'
 import { fmtTime, lineLabel } from '@/lib/format'
 import { inSystemGestureZone } from '@/lib/gestures'
 import { dmAreaPct, dmTopPct } from '@/lib/danmaku'
@@ -69,6 +72,38 @@ function sourceProbeKey(
 let pendingSwitchCarry: SwitchCarry | null = null
 
 const BRIGHT_KEY = 'smx.brightness'
+const PLAYER_CTRL_KEY = 'smx.playerControls.v1'
+
+type PlayerCtrlItem = { name: string; label: string; desc?: string; selector?: string }
+/** 播放控制条里可自由开关的按钮（播放 / 上一集 / 下一集固定显示） */
+const PLAYER_CTRL_ITEMS: PlayerCtrlItem[] = [
+  { name: 'mxFwd80', label: '快进 80 秒', desc: '长按打开片头/片尾跳过点' },
+  { name: 'mxFwd17', label: '快进 17 秒' },
+  { name: 'mxDmInfo', label: '弹幕数量' },
+  { name: 'mxDm', label: '弹幕开关' },
+  { name: 'mxDmSet', label: '弹幕设置' },
+  { name: 'mxDl', label: '下载', desc: '离线缓存当前剧集' },
+  { name: 'mxSpeed', label: '倍速' },
+  { name: 'mxEp', label: '选集 / 换源' },
+  { name: 'mxRotate', label: '横竖屏切换' }
+]
+
+function readHiddenCtrls(): Set<string> {
+  try {
+    const raw = JSON.parse(localStorage.getItem(PLAYER_CTRL_KEY) ?? '[]') as unknown
+    return new Set(Array.isArray(raw) ? raw.filter((x): x is string => typeof x === 'string') : [])
+  } catch {
+    return new Set()
+  }
+}
+
+function saveHiddenCtrls(hidden: Set<string>): void {
+  try {
+    localStorage.setItem(PLAYER_CTRL_KEY, JSON.stringify(Array.from(hidden)))
+  } catch {
+    /* ignore */
+  }
+}
 const clampNum = (v: number, lo: number, hi: number): number => Math.min(hi, Math.max(lo, v))
 function readStoredBrightness(): number {
   try {
@@ -84,7 +119,7 @@ function readStoredBrightness(): number {
 function hlsLoader(
   referer?: string,
   onFatal?: (reason: string) => void,
-  opts?: { bufferSec?: number; local?: boolean }
+  opts?: { bufferSec?: number; local?: boolean; decodeMode?: 'hw' | 'sw' }
 ) {
   return function play(video: HTMLVideoElement, url: string, art: Artplayer): void {
     const host = art as Artplayer & { __hls?: Hls }
@@ -99,6 +134,7 @@ function hlsLoader(
     }
     const bufSec = Math.max(20, Math.min(180, Number(opts?.bufferSec) || 30))
     const local = Boolean(opts?.local)
+    const soft = opts?.decodeMode === 'sw'
     const hls = new Hls({
       maxBufferLength: bufSec,
       maxMaxBufferLength: Math.max(bufSec * 2, 60),
@@ -109,6 +145,10 @@ function hlsLoader(
       levelLoadingMaxRetry: 1,
       fragLoadingMaxRetry: 2,
       abrEwmaDefaultEstimate: 4_000_000,
+      // 兼容软解：关掉 Worker 多线程与激进预取，个别老设备/奇怪编码更稳
+      enableWorker: !soft,
+      maxStarvationDelay: soft ? 2 : 4,
+      maxLoadingDelay: soft ? 2 : 4,
       // 安卓端走原生 HTTP，绕开 WebView 的 CORS / 防盗链；本地缓存地址直接用默认加载器
       loader: local ? undefined : makeNativeLoader(referer),
       xhrSetup: referer && !local
@@ -405,7 +445,15 @@ export function Player(): JSX.Element {
   const introDoneRef = useRef(false)
   const outroDoneRef = useRef(false)
   const hintTimerRef = useRef(0)
-  const [titleMem, setTitleMem] = useState<TitleMem>({})
+  const [titleMem, setTitleMem] = useState<TitleMem>({})  /** 悬浮齿轮：只收纳零碎播放按钮，点击屏幕才半透明出现 */
+  const [gearOpen, setGearOpen] = useState(false)
+  const [hiddenCtrls, setHiddenCtrls] = useState<Set<string>>(() => readHiddenCtrls())
+  const hiddenCtrlsRef = useRef(hiddenCtrls)
+  hiddenCtrlsRef.current = hiddenCtrls
+  /** 外挂字幕 */
+  const [subCues, setSubCues] = useState<SubtitleCue[]>([])
+  const [subName, setSubName] = useState('')
+  const [subPanel, setSubPanel] = useState(false)
   /** 当前播放倍速（按钮循环档位） */
   const [rate, setRate] = useState<number>(() => {
     try {
@@ -813,13 +861,15 @@ export function Player(): JSX.Element {
       if (lastX < 0) return false
       const el = document.elementFromPoint(lastX, lastY)
       return Boolean(
-        el?.closest('.art-bottom, .player-top, .win-bar, .art-settings, .art-contextmenus, .dmx-panel, .drawer')
+        el?.closest(
+          '.art-bottom, .player-top, .win-bar, .art-settings, .art-contextmenus, .dmx-panel, .drawer, .player-gear-panel, .player-sub-panel'
+        )
       )
     }
     const hide = (): void => {
       const v = document.querySelector('video')
-      // 手还在按钮上、或者正暂停着，就先不收
-      if ((v && v.paused) || overUi()) {
+      // 手还在按钮上、或者正暂停着、或者齿轮/字幕面板开着，就先不收
+      if ((v && v.paused) || overUi() || document.querySelector('.player-gear-panel, .player-sub-panel')) {
         timer = window.setTimeout(hide, 800)
         return
       }
@@ -1360,7 +1410,7 @@ export function Player(): JSX.Element {
       const t = e.target as Element | null
       if (
         t?.closest(
-          '.art-bottom, .art-controls, .art-progress, .art-settings, .art-contextmenus, .player-top, .dmx-panel, .drawer, .dms-mask, .dms-panel, .stage-load, button, input, textarea, a'
+          '.art-bottom, .art-controls, .art-progress, .art-settings, .art-contextmenus, .player-top, .dmx-panel, .drawer, .dms-mask, .dms-panel, .player-gear-panel, .player-sub-panel, .player-gear-btn, .stage-load, button, input, textarea, a'
         )
       )
         return
@@ -1542,7 +1592,7 @@ export function Player(): JSX.Element {
     if (!dmPanel) return
     const onDown = (e: MouseEvent): void => {
       const el = e.target as HTMLElement
-      if (el.closest('.dmx-panel') || el.closest('.art-control')) return
+      if (el.closest('.dmx-panel') || el.closest('.art-control') || el.closest('.player-gear-panel') || el.closest('.player-sub-panel')) return
       setDmPanel(false)
     }
     window.addEventListener('mousedown', onDown)
@@ -1931,7 +1981,7 @@ export function Player(): JSX.Element {
                   (reason) => {
                     void tryAutoSwap(reason)
                   },
-                  { bufferSec: settingsRef.current.bufferSec, local: localNode }
+                  { bufferSec: settingsRef.current.bufferSec, local: localNode, decodeMode: settingsRef.current.decodeMode ?? 'hw' }
                 )
               }
             }
@@ -2416,9 +2466,143 @@ export function Player(): JSX.Element {
     }
   }, [detail?.name, episode?.name, epIndex])
 
+  /* 弹幕过滤：关键词屏蔽 + 片头 N 秒屏蔽（在播放页统一过滤，两种聚合结果都生效） */
+  const dmItems = useMemo(() => {
+    const list = dm?.comments ?? []
+    const raw = (settings.danmakuBlockKeywords ?? '').trim()
+    const words = raw
+      ? raw.split(/[,，\s]+/).map((x) => x.trim().toLowerCase()).filter(Boolean)
+      : []
+    const introSec = Math.max(0, Number(settings.danmakuBlockIntroSec ?? 0) || 0)
+    if (!words.length && !introSec) return list
+    return list.filter((it) => {
+      if (introSec && it.time < introSec) return false
+      if (words.length) {
+        const tx = it.text.toLowerCase()
+        if (words.some((w) => tx.includes(w))) return false
+      }
+      return true
+    })
+  }, [dm, settings.danmakuBlockKeywords, settings.danmakuBlockIntroSec])
+
+  /* 外挂字幕：本地选择 .srt/.vtt 文件 */
+  const pickSub = useCallback(async (): Promise<void> => {
+    const f = await pickSubtitleFile()
+    if (!f) return
+    const cues = parseSubtitle(f.text)
+    if (!cues.length) {
+      setHint('这个字幕文件没有解析到台词（支持 SRT / VTT）')
+      window.setTimeout(() => setHint(''), 3500)
+      return
+    }
+    setSubCues(cues)
+    setSubName(f.name)
+    setHint(`已加载字幕：${f.name}（${cues.length} 条）`)
+    window.setTimeout(() => setHint(''), 3500)
+  }, [])
+
+  /* 悬浮齿轮里勾选/取消底部按钮显示，配置写 localStorage 持久化 */
+  const toggleCtrl = useCallback((name: string): void => {
+    setHiddenCtrls((prev) => {
+      const next = new Set(prev)
+      if (next.has(name)) next.delete(name)
+      else next.add(name)
+      saveHiddenCtrls(next)
+      return next
+    })
+  }, [])
+  useEffect(() => {
+    for (const it of PLAYER_CTRL_ITEMS) {
+      const sel = it.selector ?? `.art-control-${it.name}`
+      const hide = hiddenCtrls.has(it.name)
+      document.querySelectorAll<HTMLElement>(sel).forEach((el) => {
+        el.style.display = hide ? 'none' : ''
+      })
+    }
+  }, [hiddenCtrls, art, reloadTick, retryTick])
+
+  /* 键鼠 / 手柄：方向键或手柄控制进度、音量、播放与选集 */
+  useEffect(() => {
+    const isTyping = (t: EventTarget | null): boolean => {
+      const el = t as HTMLElement | null
+      return Boolean(el && /^(INPUT|TEXTAREA|SELECT)$/.test(el.tagName))
+    }
+    const onKey = (e: KeyboardEvent): void => {
+      if (isTyping(e.target) || dmFind || skipMenu || gearOpen) return
+      const a = artRef.current
+      if (!a) return
+      if (e.key === 'ArrowLeft' || e.key === 'ArrowRight') {
+        e.preventDefault()
+        skipBySeconds(a, e.key === 'ArrowLeft' ? -10 : 10)
+      } else if (e.key === 'ArrowUp' || e.key === 'ArrowDown') {
+        e.preventDefault()
+        const v = Math.min(1, Math.max(0, a.volume + (e.key === 'ArrowUp' ? 0.05 : -0.05)))
+        a.volume = v
+      } else if (e.key === ' ' || e.key === 'Enter') {
+        e.preventDefault()
+        a.toggle()
+      } else if (e.key.toLowerCase() === 'n') {
+        if (live.current.next >= 0) goTo(lineIndex, live.current.next)
+      } else if (e.key.toLowerCase() === 'p') {
+        if (live.current.prev >= 0) goTo(lineIndex, live.current.prev)
+      }
+    }
+    window.addEventListener('keydown', onKey)
+    let prev: boolean[] = []
+    let raf = 0
+    let lastPad = 0
+    const poll = (ts: number): void => {
+      raf = requestAnimationFrame(poll)
+      if (ts - lastPad < 110) return
+      lastPad = ts
+      const pads = navigator.getGamepads?.() ?? []
+      const pad = Array.from(pads).find((p): p is Gamepad => Boolean(p && p.connected))
+      const a = artRef.current
+      if (!pad || !a) {
+        prev = []
+        return
+      }
+      const b = pad.buttons.map((x) => x.pressed)
+      const hit = (i: number): boolean => Boolean(b[i] && !prev[i])
+      prev = b
+      if (hit(0)) a.toggle()
+      if (hit(1)) {
+        try {
+          a.video.pause()
+        } catch {
+          /* ignore */
+        }
+        navigate(-1)
+      }
+      if (hit(14)) skipBySeconds(a, -10)
+      if (hit(15)) skipBySeconds(a, 10)
+      if (hit(12)) a.volume = Math.min(1, Math.max(0, a.volume - 0.05))
+      if (hit(13)) a.volume = Math.min(1, Math.max(0, a.volume + 0.05))
+      if (hit(4)) {
+        if (live.current.prev >= 0) goTo(lineIndex, live.current.prev)
+      }
+      if (hit(5)) {
+        if (live.current.next >= 0) goTo(lineIndex, live.current.next)
+      }
+      if (hit(3)) cycleRate()
+      if (hit(9)) setDrawer((v) => !v)
+    }
+    raf = requestAnimationFrame(poll)
+    return () => {
+      window.removeEventListener('keydown', onKey)
+      cancelAnimationFrame(raf)
+    }
+  }, [dmFind, skipMenu, gearOpen, lineIndex, navigate, cycleRate])
+
   return (
     <div className="player-page">
       <div className="player-stage" ref={stageRef} />
+      <SubtitleLayer
+        art={art}
+        cues={subCues}
+        offsetSec={settings.subtitleOffsetSec ?? 0}
+        fontSize={settings.subtitleFontSize ?? 22}
+      />
 
       {/*
        * 起播浮层：解析完地址、播放器挂上了，但还没出画面的那几秒原来是纯黑的。
@@ -2453,7 +2637,7 @@ export function Player(): JSX.Element {
       ) : null}
       <Danmaku
         art={art}
-        items={dm?.comments ?? []}
+        items={dmItems}
         enabled={dmOn && Boolean(dm?.ok)}
         opacity={settings.danmakuOpacity ?? 0.85}
         area={settings.danmakuArea ?? 0.5}
@@ -2462,6 +2646,7 @@ export function Player(): JSX.Element {
         lineGap={settings.danmakuLineGap ?? 1.6}
         speed={settings.danmakuSpeed ?? 150}
         noOverlap={settings.danmakuNoOverlap ?? true}
+        maxOnScreen={settings.danmakuMaxOnScreen ?? 0}
       />
 
       <div className="player-top">
@@ -2763,6 +2948,51 @@ export function Player(): JSX.Element {
                   <span />
                 </button>
               </div>
+              <div className="dmx-card dmx-col">
+                <span>屏蔽关键词（弹幕包含任意一个词就不显示）</span>
+                <input
+                  className="dms-input"
+                  value={settings.danmakuBlockKeywords ?? ''}
+                  placeholder="多个词用逗号或空格隔开，如：剧透 广告 打卡"
+                  onChange={(e) => updateSettings({ danmakuBlockKeywords: e.target.value })}
+                />
+              </div>
+              <div className="dmx-card dmx-row">
+                <span>
+                  屏蔽片头 N 秒弹幕
+                  <i className="dmx-hint">0 表示不屏蔽；片头刷屏严重可设 30~90 秒</i>
+                </span>
+                <input
+                  className="dms-input dmx-num"
+                  type="number"
+                  min={0}
+                  max={600}
+                  step={5}
+                  value={settings.danmakuBlockIntroSec ?? 0}
+                  onChange={(e) => {
+                    const n = Math.max(0, Math.min(600, Number(e.target.value) || 0))
+                    updateSettings({ danmakuBlockIntroSec: n })
+                  }}
+                />
+              </div>
+              <div className="dmx-card dmx-row">
+                <span>
+                  同屏最多弹幕数
+                  <i className="dmx-hint">0 表示不限；嫌太密可以限制 20~60 条</i>
+                </span>
+                <input
+                  className="dms-input dmx-num"
+                  type="number"
+                  min={0}
+                  max={200}
+                  step={5}
+                  value={settings.danmakuMaxOnScreen ?? 0}
+                  onChange={(e) => {
+                    const n = Math.max(0, Math.min(200, Number(e.target.value) || 0))
+                    updateSettings({ danmakuMaxOnScreen: n })
+                  }}
+                />
+              </div>
               <DmxSlider
                 label="滚动速度"
                 value={settings.danmakuSpeed ?? 150}
@@ -2906,6 +3136,176 @@ export function Player(): JSX.Element {
                 >
                   {dlBusy ? <span className="spin" /> : <Icon name="download" size={15} />} 开始下载（{dlSel.size}）
                 </button>
+              </div>
+            </div>
+          </div>
+        </div>
+      ) : null}
+
+      /* 悬浮齿轮：点屏幕才随 UI 一起出现，长时间不动和底部按钮一起淡出 */
+      <button
+        type="button"
+        className={`player-gear-btn${gearOpen ? ' open' : ''}`}
+        aria-label="播放按钮设置"
+        title="播放按钮设置"
+        onClick={(e) => {
+          e.stopPropagation()
+          setGearOpen((v) => !v)
+          setDrawer(false)
+          setDmPanel(false)
+        }}
+      >
+        <Icon name="settings" size={18} />
+      </button>
+      {gearOpen ? (
+        <div className="player-gear-panel" onClick={(e) => e.stopPropagation()} role="dialog" aria-label="播放按钮设置">
+          <div className="pgp-head">
+            <span>底栏按钮显示</span>
+            <button type="button" className="dms-x" onClick={() => setGearOpen(false)} aria-label="关闭">
+              <Icon name="close" size={13} />
+            </button>
+          </div>
+          <div className="pgp-sub">勾选显示在底部控制条，取消隐藏；播放、上一集、下一集固定保留。设置自动保存。</div>
+          <div className="pgp-list">
+            {PLAYER_CTRL_ITEMS.map((it) => {
+              const on = !hiddenCtrls.has(it.name)
+              return (
+                <button
+                  type="button"
+                  key={it.name}
+                  className={`pgp-item${on ? ' on' : ''}`}
+                  onClick={() => toggleCtrl(it.name)}
+                  aria-pressed={on}
+                >
+                  <span className="pgp-check">{on ? <Icon name="check" size={13} /> : null}</span>
+                  <span className="pgp-text">
+                    <b>{it.label}</b>
+                    {it.desc ? <i>{it.desc}</i> : null}
+                  </span>
+                </button>
+              )
+            })}
+          </div>
+          <div className="pgp-extra">
+            <button
+              type="button"
+              className="btn btn-sm"
+              onClick={() => {
+                setGearOpen(false)
+                setSubPanel(true)
+              }}
+            >
+              字幕与解码…
+            </button>
+          </div>
+        </div>
+      ) : null}
+
+      {subPanel ? (
+        <div
+          className="player-sub-panel"
+          role="dialog"
+          aria-label="字幕与解码设置"
+          onClick={(e) => {
+            if (e.target === e.currentTarget) setSubPanel(false)
+          }}
+        >
+          <div className="psp-card">
+            <div className="dms-head">
+              <span>字幕与解码</span>
+              <button type="button" className="dms-x" onClick={() => setSubPanel(false)} aria-label="关闭">
+                <Icon name="close" size={13} />
+              </button>
+            </div>
+            <div className="dms-body">
+              <div className="dms-tip">
+                支持加载本地 .srt / .vtt 外挂字幕，可调字号与时间偏移。{subName ? `当前：${subName}` : '当前未加载字幕。'}
+              </div>
+              <div className="skip-grid">
+                <button type="button" className="btn btn-sm" onClick={() => void pickSub()}>
+                  选择字幕文件
+                </button>
+                <button
+                  type="button"
+                  className="btn btn-sm"
+                  disabled={!subCues.length}
+                  onClick={() => {
+                    setSubCues([])
+                    setSubName('')
+                  }}
+                >
+                  清除字幕
+                </button>
+              </div>
+              <div className="dmx-card dmx-row" style={{ marginTop: 10 }}>
+                <span>字幕字号：{settings.subtitleFontSize ?? 22}px</span>
+                <div className="psp-ops">
+                  <button
+                    type="button"
+                    className="btn btn-sm"
+                    onClick={() => updateSettings({ subtitleFontSize: Math.max(14, (settings.subtitleFontSize ?? 22) - 2) })}
+                  >
+                    小一点
+                  </button>
+                  <button
+                    type="button"
+                    className="btn btn-sm"
+                    onClick={() => updateSettings({ subtitleFontSize: Math.min(40, (settings.subtitleFontSize ?? 22) + 2) })}
+                  >
+                    大一点
+                  </button>
+                </div>
+              </div>
+              <div className="dmx-card dmx-row" style={{ marginTop: 8 }}>
+                <span>
+                  字幕偏移：{(settings.subtitleOffsetSec ?? 0) > 0 ? '+' : ''}
+                  {(settings.subtitleOffsetSec ?? 0).toFixed(1)} 秒
+                </span>
+                <div className="psp-ops">
+                  <button
+                    type="button"
+                    className="btn btn-sm"
+                    onClick={() =>
+                      updateSettings({
+                        subtitleOffsetSec: Math.round(((settings.subtitleOffsetSec ?? 0) - 0.5) * 10) / 10
+                      })
+                    }
+                  >
+                    提前 0.5s
+                  </button>
+                  <button
+                    type="button"
+                    className="btn btn-sm"
+                    onClick={() =>
+                      updateSettings({
+                        subtitleOffsetSec: Math.round(((settings.subtitleOffsetSec ?? 0) + 0.5) * 10) / 10
+                      })
+                    }
+                  >
+                    延后 0.5s
+                  </button>
+                </div>
+              </div>
+              <div className="dmx-card dmx-row" style={{ marginTop: 12 }}>
+                <span>
+                  解码模式
+                  <i className="dmx-hint">
+                    {settings.decodeMode === 'sw'
+                      ? '兼容模式：切换片源/刷新后生效，关闭多线程预取，老设备或奇怪编码更稳'
+                      : '自动（硬件优先）：切换片源/刷新后生效；遇到花屏、卡顿可切兼容模式'}
+                  </i>
+                </span>
+                <button
+                  type="button"
+                  className={`toggle${settings.decodeMode === 'sw' ? ' on' : ''}`}
+                  aria-pressed={settings.decodeMode === 'sw'}
+                  onClick={() => updateSettings({ decodeMode: settings.decodeMode === 'sw' ? 'hw' : 'sw' })}
+                >
+                  <span />
+                </button>
+              </div>
+              <div className="dms-tip" style={{ marginTop: 8 }}>
+                正数偏移表示字幕整体往后延，负数表示提前。
               </div>
             </div>
           </div>
@@ -3108,3 +3508,10 @@ export function Player(): JSX.Element {
     </div>
   )
 }
+
+
+
+
+
+
+

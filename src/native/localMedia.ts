@@ -54,6 +54,16 @@ export async function renameLocalVideo(id: string, name: string): Promise<LocalV
   return listLocalVideos()
 }
 
+/** 写入刮削到的片名/年份/海报/简介等信息，下次打开本地视频仍能显示 */
+export async function updateLocalMeta(
+  id: string,
+  patch: Partial<Pick<LocalVideoItem, 'scrapedTitle' | 'year' | 'poster' | 'overview' | 'rating' | 'season' | 'episode'>>
+): Promise<LocalVideoItem[]> {
+  localStore.update((list) => list.map((x) => (x.id === id ? { ...x, ...patch } : x)))
+  await localStore.flush()
+  return listLocalVideos()
+}
+
 /** 播放页定期回报进度：节流写盘 */
 export function saveLocalProgress(id: string, position: number, duration: number): void {
   localStore.update((list) =>

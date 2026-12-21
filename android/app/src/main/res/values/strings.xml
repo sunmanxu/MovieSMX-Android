@@ -4,4 +4,10 @@
     <string name="title_activity_main">MovieSMX 融合版</string>
     <string name="package_name">cn.sunmanxu.moviesmx.unified</string>
     <string name="custom_url_scheme">cn.sunmanxu.moviesmx.unified</string>
+    <string name="shortcut_continue_short">继续观看</string>
+    <string name="shortcut_continue_long">继续观看</string>
+    <string name="shortcut_search_short">搜索</string>
+    <string name="shortcut_search_long">搜索影片</string>
+    <string name="shortcut_douban_short">豆瓣</string>
+    <string name="shortcut_douban_long">豆瓣片单</string>
 </resources>

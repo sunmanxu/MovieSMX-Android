@@ -378,6 +378,8 @@ export interface DownloadTask {
   error?: string
   createdAt: number
   updatedAt: number
+  /** 队列排序位（越小越先下） */
+  queuePos?: number
 }
 
 export interface LocalVideoItem {
@@ -390,6 +392,14 @@ export interface LocalVideoItem {
   /** 看到第几秒 */
   position: number
   duration: number
+  /** 刮削信息（按文件名自动识别，可缺省） */
+  scrapedTitle?: string
+  year?: string
+  poster?: string
+  overview?: string
+  rating?: string
+  season?: number
+  episode?: number
 }
 
 export interface BackupPayload {
@@ -525,6 +535,22 @@ export interface AppSettings {
   danmakuNoOverlap: boolean
   /** 豆瓣登录 Cookie（可选）：豆瓣对未登录 IP 一律 403 error 004，填了才抓得到评分 */
   doubanCookie?: string
+  /** 下载设置：仅 Wi-Fi 下载（默认关） */
+  downloadWifiOnly?: boolean
+  /** 下载设置：看完已下载剧集后自动清理缓存（默认关） */
+  autoCleanWatched?: boolean
+  /** 外挂字幕字号 px（默认 22） */
+  subtitleFontSize?: number
+  /** 外挂字幕时间偏移秒（正数表示字幕提前，默认 0） */
+  subtitleOffsetSec?: number
+  /** 解码模式：hw 硬解（默认）/ sw 兼容软解管线 */
+  decodeMode?: 'hw' | 'sw'
+  /** 弹幕关键词屏蔽（逗号或换行分隔） */
+  danmakuBlockKeywords?: string
+  /** 同屏弹幕最大条数（0 表示不限，默认 0） */
+  danmakuMaxOnScreen?: number
+  /** 屏蔽片头多少秒内的弹幕（0 表示不屏蔽，默认 0） */
+  danmakuBlockIntroSec?: number
   /** 追剧更新后台提醒总开关（默认开） */
   followNotify: boolean
   /** 后台检查间隔（分钟），可选 15 / 30 / 60，默认 30 */
@@ -640,3 +666,5 @@ export const IPC = {
   doubanInterests: 'douban:interests',
   openExternal: 'app:open-external'
 } as const
+
+

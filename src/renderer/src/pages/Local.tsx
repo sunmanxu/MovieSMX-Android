@@ -4,6 +4,7 @@ import { Icon } from '@/components/Icon'
 import { toast } from '@/store'
 import { setDirectPayload } from './DirectPlayer'
 import { fmtBytes } from '@/lib/format'
+import { parseMediaName } from '@/lib/mediaParse'
 
 function fmtDur(sec: number): string {
   if (!sec || sec <= 0) return ''
@@ -20,6 +21,8 @@ export function Local(): JSX.Element {
   const [editId, setEditId] = useState('')
   const [editName, setEditName] = useState('')
   const [menuId, setMenuId] = useState('')
+  const [scrapeBusy, setScrapeBusy] = useState(false)
+  const triedScrapeRef = useRef<Set<string>>(new Set())
   const editRef = useRef<HTMLInputElement | null>(null)
 
   const reload = useCallback(async () => {
@@ -39,6 +42,64 @@ export function Local(): JSX.Element {
     document.addEventListener('visibilitychange', onVis)
     return () => document.removeEventListener('visibilitychange', onVis)
   }, [reload])
+
+  /* 本地视频刮削：按文件名识别剧名/年份/季集，再拉豆瓣海报、简介、评分写回条目 */
+  useEffect(() => {
+    if (!ready || scrapeBusy) return
+    const todo = items
+      .filter((it) => !it.scrapedTitle && !triedScrapeRef.current.has(it.id))
+      .map((it) => ({ it, p: parseMediaName(it.name) }))
+      .filter((x) => Boolean(x.p.title))
+      .slice(0, 5)
+    if (!todo.length) return
+    let cancelled = false
+    setScrapeBusy(true)
+    void (async () => {
+      for (const { it, p } of todo) {
+        if (cancelled) break
+        triedScrapeRef.current.add(it.id)
+        const year = p.year ? String(p.year) : ''
+        const patch: {
+          scrapedTitle: string
+          year?: string
+          season?: number
+          episode?: number
+          poster?: string
+          overview?: string
+          rating?: string
+        } = {
+          scrapedTitle: p.title,
+          ...(year ? { year } : {}),
+          ...(typeof p.season === 'number' ? { season: p.season } : {}),
+          ...(typeof p.episode === 'number' ? { episode: p.episode } : {})
+        }
+        try {
+          const meta = await window.api.meta.detail(p.title, year)
+          const d = meta?.douban
+          if (d) {
+            if (d.pic) patch.poster = d.pic
+            if (d.intro) patch.overview = d.intro.slice(0, 300)
+            if (d.rating) patch.rating = String(d.rating)
+            if (!patch.year && d.year) patch.year = d.year
+            if (!patch.scrapedTitle && d.title) patch.scrapedTitle = d.title
+          }
+        } catch {
+          /* 网络失败就只用文件名解析结果 */
+        }
+        if (cancelled) break
+        try {
+          const next = await window.api.localVideos.saveMeta(it.id, patch)
+          if (!cancelled) setItems(next)
+        } catch {
+          /* ignore */
+        }
+      }
+      if (!cancelled) setScrapeBusy(false)
+    })()
+    return () => {
+      cancelled = true
+    }
+  }, [ready, items, scrapeBusy])
 
   const onPick = async (): Promise<void> => {
     if (picking) return
@@ -66,7 +127,7 @@ export function Local(): JSX.Element {
     }
     setDirectPayload({
       url,
-      title: it.name,
+      title: it.scrapedTitle || parseMediaName(it.name).title || it.name,
       subtitle: it.size ? `${fmtBytes(it.size)}${it.duration ? ` · ${fmtDur(it.duration)}` : ''}` : '',
       local: true,
       localId: it.id,
@@ -113,7 +174,10 @@ export function Local(): JSX.Element {
       <div className="page-head">
         <div>
           <h1>本地视频</h1>
-          <div className="page-sub">直接播放手机里已有的视频，不占应用空间；支持续播、重命名</div>
+          <div className="page-sub">
+            直接播放手机里已有的视频，不占应用空间；支持续播、重命名、自动识别片名与海报
+            {scrapeBusy ? ' · 正在刮削中…' : ''}
+          </div>
         </div>
         <button type="button" className="btn btn-primary" disabled={picking} onClick={() => void onPick()}>
           {picking ? <span className="spin" /> : <Icon name="plus" size={16} />}
@@ -138,10 +202,29 @@ export function Local(): JSX.Element {
         <div className="local-grid">
           {items.map((it) => {
             const pct = it.duration > 0 ? Math.max(0, Math.min(100, (it.position / it.duration) * 100)) : 0
+            const parsed = parseMediaName(it.name)
+            const shownTitle = it.scrapedTitle || parsed.title || it.name
+            const shownYear = it.year || (parsed.year ? String(parsed.year) : '')
+            const season = it.season ?? parsed.season
+            const episode = it.episode ?? parsed.episode
+            const epText =
+              typeof season === 'number' || typeof episode === 'number'
+                ? `${typeof season === 'number' ? `S${String(season).padStart(2, '0')}` : ''}${typeof episode === 'number' ? `E${String(episode).padStart(2, '0')}` : ''}`
+                : ''
             return (
               <div key={it.id} className={`local-card${menuId === it.id ? ' menu-open' : ''}`}>
-                <button type="button" className="local-thumb" onClick={() => play(it)} aria-label={`播放 ${it.name}`}>
-                  <Icon name="play" size={28} />
+                <button
+                  type="button"
+                  className={`local-thumb${it.poster ? ' has-poster' : ''}`}
+                  style={it.poster ? { backgroundImage: `url("${it.poster}")` } : undefined}
+                  onClick={() => play(it)}
+                  aria-label={`播放 ${shownTitle}`}
+                >
+                  {!it.poster ? <Icon name="play" size={28} /> : null}
+                  {it.rating ? <span className="local-rate">★ {(Number(it.rating) || 0).toFixed(1)}</span> : null}
+                  {shownYear || epText ? (
+                    <span className="local-year">{[shownYear, epText].filter(Boolean).join(' · ')}</span>
+                  ) : null}
                   {pct > 1 ? (
                     <span className="local-progress">
                       <i style={{ width: `${pct}%` }} />
@@ -164,13 +247,16 @@ export function Local(): JSX.Element {
                     />
                   ) : (
                     <button type="button" className="local-name" title={it.name} onClick={() => play(it)}>
-                      {it.name}
+                      {shownTitle}
+                      {epText ? <em className="local-ep"> {epText}</em> : null}
                     </button>
                   )}
                   <div className="local-sub">
                     {it.size ? fmtBytes(it.size) : ''}
                     {it.position > 5 && it.duration > 0 ? ` · 看到 ${fmtDur(it.position)}` : ''}
+                    {it.episode != null ? ` · 第 ${it.episode} 集` : ''}
                   </div>
+                  {it.overview ? <div className="local-overview">{it.overview}</div> : null}
                 </div>
                 <button
                   type="button"
