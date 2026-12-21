@@ -4352,3 +4352,68 @@ body.mx-idle .player-gear-btn:not(.open):not(.dragging) {
 .pgp-reset {
   opacity: 0.8;
 }
+
+/* 手机横屏等矮视口：齿轮设置面板改为三列紧凑布局，避免顶部裁切和只露两行 */
+@media (max-height: 520px) {
+  .player-gear-panel {
+    top: 46px;
+    bottom: auto;
+    right: 60px;
+    width: min(460px, calc(100vw - 68px));
+    max-height: calc(100vh - 16px);
+    padding: 10px 10px 8px;
+  }
+  .pgp-sub {
+    margin-bottom: 4px;
+    font-size: 10px;
+    line-height: 1.35;
+  }
+  .pgp-section-title {
+    margin: 0 0 4px;
+  }
+  .pgp-list.pgp-grid {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: 5px;
+  }
+  .pgp-item {
+    min-height: 34px;
+    padding: 5px 6px;
+    font-size: 11px;
+  }
+  .pgp-extra {
+    margin-top: 6px;
+  }
+}
+/* 字幕面板：带操作按钮的数值行不折行、不挤出面板 */
+.psp-card {
+  overflow-x: hidden;
+}
+.psp-card .dmx-row:has(.psp-ops) {
+  gap: 6px;
+}
+.psp-card .dmx-row:has(.psp-ops) > span {
+  white-space: nowrap;
+  flex: 0 1 auto;
+  min-width: 0;
+  font-size: 12px;
+}
+.psp-card .dmx-row:has(.psp-ops) .psp-ops {
+  gap: 4px;
+}
+.psp-card .dmx-row:has(.psp-ops) .psp-ops .btn {
+  padding: 4px 7px;
+  font-size: 11px;
+  min-height: 0;
+}
+
+/* 矮视口字幕面板：上移并给底部控制条留位，避免被进度条和底栏盖住 */
+@media (max-height: 520px) {
+  .player-sub-panel {
+    align-items: flex-start;
+    padding: 46px 14px 72px;
+  }
+  .player-sub-panel .psp-card {
+    width: min(640px, 100%);
+    max-height: calc(100vh - 120px);
+  }
+}
