@@ -4257,3 +4257,96 @@ body.mx-idle .player-gear-btn:not(.open) {
   color: rgba(226, 232, 240, 0.58);
   margin-left: 7px;
 }
+
+/* ---------- 悬浮齿轮增强：更明显 + 可拖动 + 面板重排 ---------- */
+.player-gear-btn {
+  width: 46px;
+  height: 46px;
+  opacity: 0.9;
+  border: 1.5px solid rgba(96, 165, 250, 0.62);
+  background: rgba(24, 32, 48, 0.78);
+  color: #f8fafc;
+  box-shadow: 0 6px 20px rgba(0, 0, 0, 0.45), 0 0 0 3px rgba(59, 130, 246, 0.14);
+  backdrop-filter: blur(12px);
+  -webkit-backdrop-filter: blur(12px);
+  touch-action: none;
+  cursor: grab;
+  user-select: none;
+  -webkit-user-select: none;
+}
+.player-gear-btn.open {
+  opacity: 1;
+  background: rgba(37, 99, 235, 0.85);
+  border-color: rgba(147, 197, 253, 0.85);
+  color: #fff;
+  transform: none;
+  box-shadow: 0 8px 24px rgba(37, 99, 235, 0.4), 0 0 0 3px rgba(59, 130, 246, 0.2);
+}
+.player-gear-btn.dragging {
+  opacity: 1;
+  cursor: grabbing;
+  transform: scale(1.12);
+  background: rgba(37, 99, 235, 0.9);
+  border-color: rgba(191, 219, 254, 0.95);
+  box-shadow: 0 10px 28px rgba(0, 0, 0, 0.5), 0 0 0 5px rgba(59, 130, 246, 0.28);
+}
+.player-gear-btn:active {
+  opacity: 1;
+}
+body.mx-idle .player-gear-btn:not(.open):not(.dragging) {
+  opacity: 0;
+  pointer-events: none;
+}
+.player-gear-panel {
+  width: min(320px, calc(100vw - 24px));
+  max-height: min(66vh, 460px);
+  padding: 12px 12px 10px;
+  background: rgba(14, 18, 27, 0.94);
+  border: 1px solid rgba(96, 165, 250, 0.28);
+  box-shadow: 0 20px 54px rgba(0, 0, 0, 0.55);
+}
+.pgp-sub {
+  margin-bottom: 9px;
+}
+.pgp-section-title {
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: 0.08em;
+  color: rgba(147, 197, 253, 0.85);
+  margin: 2px 0 6px;
+}
+.pgp-list.pgp-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 6px;
+  overflow-y: auto;
+  align-content: start;
+}
+.pgp-item {
+  min-height: 38px;
+  padding: 7px 8px;
+  gap: 7px;
+  border-radius: 10px;
+  font-size: 12px;
+  line-height: 1.25;
+}
+.pgp-check {
+  width: 18px;
+  height: 18px;
+  flex: 0 0 18px;
+  border-radius: 5px;
+}
+.pgp-text b {
+  font-weight: 600;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.pgp-extra {
+  justify-content: space-between;
+  align-items: center;
+  gap: 8px;
+}
+.pgp-reset {
+  opacity: 0.8;
+}
