@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import type { CSSProperties, PointerEvent as ReactPointerEvent } from 'react'
+import type { CSSProperties } from 'react'
 import { useLocation, useNavigate, useParams } from 'react-router-dom'
 import Artplayer from 'artplayer'
 import Hls from 'hls.js'
@@ -73,40 +73,6 @@ let pendingSwitchCarry: SwitchCarry | null = null
 
 const BRIGHT_KEY = 'smx.brightness'
 const PLAYER_CTRL_KEY = 'smx.playerControls.v1'
-const GEAR_POS_KEY = 'smx.playerGearPos.v1'
-const GEAR_BTN_SIZE = 46
-
-type GearPos = { x: number; y: number }
-
-function readGearPos(): GearPos | null {
-  try {
-    const raw = JSON.parse(localStorage.getItem(GEAR_POS_KEY) ?? 'null') as unknown
-    if (raw && typeof raw === 'object') {
-      const o = raw as { x?: unknown; y?: unknown }
-      if (typeof o.x === 'number' && typeof o.y === 'number' && Number.isFinite(o.x) && Number.isFinite(o.y)) {
-        return { x: o.x, y: o.y }
-      }
-    }
-  } catch {
-    /* ignore */
-  }
-  return null
-}
-
-function saveGearPos(pos: GearPos): void {
-  try {
-    localStorage.setItem(GEAR_POS_KEY, JSON.stringify(pos))
-  } catch {
-    /* ignore */
-  }
-}
-
-function clampGearPos(x: number, y: number): GearPos {
-  const m = 6
-  const maxX = Math.max(m, window.innerWidth - GEAR_BTN_SIZE - m)
-  const maxY = Math.max(m, window.innerHeight - GEAR_BTN_SIZE - m)
-  return { x: Math.min(maxX, Math.max(m, x)), y: Math.min(maxY, Math.max(m, y)) }
-}
 
 type PlayerCtrlItem = { name: string; label: string; desc?: string; selector?: string }
 /** 播放控制条里可自由开关的按钮（播放 / 上一集 / 下一集固定显示） */
@@ -479,94 +445,8 @@ export function Player(): JSX.Element {
   const introDoneRef = useRef(false)
   const outroDoneRef = useRef(false)
   const hintTimerRef = useRef(0)
-  const [titleMem, setTitleMem] = useState<TitleMem>({})  /** 悬浮齿轮：只收纳零碎播放按钮，可按住拖动位置 */
+  const [titleMem, setTitleMem] = useState<TitleMem>({})  /** 悬浮齿轮：只收纳零碎播放按钮，固定在右下角 */
   const [gearOpen, setGearOpen] = useState(false)
-  const [gearPos, setGearPos] = useState<GearPos | null>(() => {
-    const p = readGearPos()
-    return p ? clampGearPos(p.x, p.y) : null
-  })
-  const [gearDragging, setGearDragging] = useState(false)
-  const gearPosRef = useRef(gearPos)
-  gearPosRef.current = gearPos
-  const gearDragRef = useRef<{
-    id: number
-    sx: number
-    sy: number
-    bx: number
-    by: number
-    moved: boolean
-  } | null>(null)
-
-  const onGearDown = (e: ReactPointerEvent<HTMLButtonElement>): void => {
-    if (e.pointerType === 'mouse' && e.button !== 0) return
-    e.stopPropagation()
-    const r = e.currentTarget.getBoundingClientRect()
-    gearDragRef.current = { id: e.pointerId, sx: e.clientX, sy: e.clientY, bx: r.left, by: r.top, moved: false }
-    try {
-      e.currentTarget.setPointerCapture(e.pointerId)
-    } catch {
-      /* ignore */
-    }
-  }
-  const onGearMove = (e: ReactPointerEvent<HTMLButtonElement>): void => {
-    const st = gearDragRef.current
-    if (!st || st.id !== e.pointerId) return
-    const dx = e.clientX - st.sx
-    const dy = e.clientY - st.sy
-    if (!st.moved && Math.hypot(dx, dy) < 7) return
-    if (!st.moved) {
-      st.moved = true
-      setGearDragging(true)
-      setGearOpen(false)
-      setDrawer(false)
-      setDmPanel(false)
-    }
-    e.stopPropagation()
-    const next = clampGearPos(st.bx + dx, st.by + dy)
-    gearPosRef.current = next
-    setGearPos(next)
-  }
-  const onGearUp = (e: ReactPointerEvent<HTMLButtonElement>): void => {
-    const st = gearDragRef.current
-    if (!st || st.id !== e.pointerId) return
-    gearDragRef.current = null
-    try {
-      e.currentTarget.releasePointerCapture(e.pointerId)
-    } catch {
-      /* ignore */
-    }
-    if (st.moved) {
-      setGearDragging(false)
-      if (gearPosRef.current) saveGearPos(gearPosRef.current)
-      return
-    }
-    setGearOpen((v) => !v)
-    setDrawer(false)
-    setDmPanel(false)
-  }
-  const onGearCancel = (): void => {
-    const st = gearDragRef.current
-    gearDragRef.current = null
-    if (st?.moved) {
-      setGearDragging(false)
-      if (gearPosRef.current) saveGearPos(gearPosRef.current)
-    }
-  }
-  useEffect(() => {
-    const onResize = (): void => {
-      const cur = gearPosRef.current
-      if (!cur) return
-      const next = clampGearPos(cur.x, cur.y)
-      gearPosRef.current = next
-      setGearPos(next)
-    }
-    window.addEventListener('resize', onResize)
-    window.addEventListener('orientationchange', onResize)
-    return () => {
-      window.removeEventListener('resize', onResize)
-      window.removeEventListener('orientationchange', onResize)
-    }
-  }, [])
   const [hiddenCtrls, setHiddenCtrls] = useState<Set<string>>(() => readHiddenCtrls())
   const hiddenCtrlsRef = useRef(hiddenCtrls)
   hiddenCtrlsRef.current = hiddenCtrls
@@ -3262,46 +3142,24 @@ export function Player(): JSX.Element {
         </div>
       ) : null}
 
-      {/* 悬浮齿轮：随播放 UI 显隐；按住可拖动到任意位置并记住位置 */}
+      {/* 悬浮齿轮：随播放 UI 显隐；固定在右下角，不响应拖动 */}
       <button
         type="button"
-        className={`player-gear-btn${gearOpen ? ' open' : ''}${gearDragging ? ' dragging' : ''}`}
-        style={gearPos ? { left: gearPos.x, top: gearPos.y, right: 'auto', bottom: 'auto' } : undefined}
-        aria-label="播放按钮设置，按住可拖动"
-        title="播放按钮设置（按住可拖动）"
-        onPointerDown={onGearDown}
-        onPointerMove={onGearMove}
-        onPointerUp={onGearUp}
-        onPointerCancel={onGearCancel}
-        onContextMenu={(e) => e.preventDefault()}
+        className={`player-gear-btn${gearOpen ? ' open' : ''}`}
+        aria-label="播放按钮设置"
+        title="播放按钮设置"
+        onClick={(e) => {
+          e.stopPropagation()
+          setGearOpen((v) => !v)
+          setDrawer(false)
+          setDmPanel(false)
+        }}
       >
         <Icon name="settings" size={20} />
       </button>
       {gearOpen ? (
         <div
           className="player-gear-panel"
-          style={
-            gearPos
-              ? (() => {
-                  const vw = window.innerWidth
-                  const vh = window.innerHeight
-                  const panelW = Math.min(320, vw - 24)
-                  const left = Math.max(
-                    8,
-                    Math.min(
-                      vw - panelW - 8,
-                      gearPos.x + GEAR_BTN_SIZE > vw - panelW - 12
-                        ? gearPos.x - panelW + GEAR_BTN_SIZE
-                        : gearPos.x
-                    )
-                  )
-                  const lower = gearPos.y > vh / 2
-                  return lower
-                    ? { left, right: 'auto', top: 'auto', bottom: vh - gearPos.y + 8 }
-                    : { left, right: 'auto', bottom: 'auto', top: gearPos.y + GEAR_BTN_SIZE + 8 }
-                })()
-              : undefined
-          }
           onClick={(e) => e.stopPropagation()}
           role="dialog"
           aria-label="播放按钮设置"

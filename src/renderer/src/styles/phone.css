@@ -4269,8 +4269,8 @@ body.mx-idle .player-gear-btn:not(.open) {
   box-shadow: 0 6px 20px rgba(0, 0, 0, 0.45), 0 0 0 3px rgba(59, 130, 246, 0.14);
   backdrop-filter: blur(12px);
   -webkit-backdrop-filter: blur(12px);
-  touch-action: none;
-  cursor: grab;
+  touch-action: manipulation;
+  cursor: pointer;
   user-select: none;
   -webkit-user-select: none;
 }
