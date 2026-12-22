@@ -4471,11 +4471,18 @@ body.mx-idle .player-gear-btn:not(.open):not(.dragging) {
 }
 .pspv-foot {
   display: flex;
-  align-items: baseline;
-  gap: 5px;
+  flex-direction: column;
+  gap: 2px;
   color: #fff;
   white-space: nowrap;
   font-variant-numeric: tabular-nums;
+}
+.pspv-row {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 6px;
+  min-width: 0;
 }
 .pspv-delta {
   font-size: 11px;

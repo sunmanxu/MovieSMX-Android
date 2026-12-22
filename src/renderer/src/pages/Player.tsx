@@ -3385,11 +3385,15 @@ export function Player(): JSX.Element {
               />
             </div>
             <div className="pspv-foot">
-              <span className="pspv-delta">
-                {gestureHud.delta >= 0 ? '快进' : '快退'} {fmtTime(Math.abs(gestureHud.delta))}
-              </span>
-              <b className="pspv-time">{fmtTime(gestureHud.target)}</b>
-              {gestureHud.total > 0 ? <span className="pspv-total">/ {fmtTime(gestureHud.total)}</span> : null}
+              <div className="pspv-row">
+                <b className="pspv-time">{fmtTime(gestureHud.target)}</b>
+                {gestureHud.total > 0 ? <span className="pspv-total">/ {fmtTime(gestureHud.total)}</span> : null}
+              </div>
+              <div className="pspv-row">
+                <span className="pspv-delta">
+                  {gestureHud.delta >= 0 ? '快进' : '快退'} {fmtTime(Math.abs(gestureHud.delta))}
+                </span>
+              </div>
             </div>
           </div>
         </div>
