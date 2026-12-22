@@ -4263,7 +4263,7 @@ body.mx-idle .player-gear-btn:not(.open) {
   width: 46px;
   height: 46px;
   z-index: 80;
-  opacity: 1;
+  opacity: 0.5;
   border: 1.5px solid rgba(147, 197, 253, 0.82);
   background: rgba(24, 32, 48, 0.82);
   color: #ffffff;
@@ -4276,7 +4276,7 @@ body.mx-idle .player-gear-btn:not(.open) {
   -webkit-user-select: none;
 }
 .player-gear-btn.open {
-  opacity: 1;
+  opacity: 0.9;
   background: rgba(37, 99, 235, 0.85);
   border-color: rgba(147, 197, 253, 0.85);
   color: #fff;
@@ -4284,7 +4284,7 @@ body.mx-idle .player-gear-btn:not(.open) {
   box-shadow: 0 8px 24px rgba(37, 99, 235, 0.4), 0 0 0 3px rgba(59, 130, 246, 0.2);
 }
 .player-gear-btn.dragging {
-  opacity: 1;
+  opacity: 0.9;
   cursor: grabbing;
   transform: scale(1.12);
   background: rgba(37, 99, 235, 0.9);
@@ -4292,7 +4292,7 @@ body.mx-idle .player-gear-btn:not(.open) {
   box-shadow: 0 10px 28px rgba(0, 0, 0, 0.5), 0 0 0 5px rgba(59, 130, 246, 0.28);
 }
 .player-gear-btn:active {
-  opacity: 1;
+  opacity: 0.75;
 }
 body.mx-idle .player-gear-btn:not(.open):not(.dragging) {
   opacity: 0;
