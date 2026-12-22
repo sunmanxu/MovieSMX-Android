@@ -468,6 +468,9 @@ export function Player(): JSX.Element {
   rateRef.current = rate
   /** 手势 HUD：横滑进度 / 左半屏亮度 / 右半屏音量 */
   const [gestureHud, setGestureHud] = useState<GestureHud | null>(null)
+  /** 拖动进度条时的固定悬浮预览窗：画面缩略图 + 目标时间 */
+  const [seekPreview, setSeekPreview] = useState<{ visible: boolean; time: number; loading: boolean } | null>(null)
+  const seekPreviewCanvasRef = useRef<HTMLCanvasElement | null>(null)
   /** 当前是否横屏：横屏和竖屏的手势灵敏度、横屏按钮文案分开处理 */
   const [landscape, setLandscape] = useState<boolean>(() => window.innerWidth > window.innerHeight)
   const landscapeRef = useRef(landscape)
@@ -1925,6 +1928,7 @@ export function Player(): JSX.Element {
     let alive = true
     let art: Artplayer | null = null
     let unbindProgressHud: (() => void) | null = null
+    let cleanupSeekPreview: (() => void) | null = null
     /** 慢源宽限只给一次，别一直等下去 */
     let watchdogGrace = false
     setError('')
@@ -2110,6 +2114,159 @@ export function Player(): JSX.Element {
       bindCtx('mxDmSet', () => setDmPanel((v) => !v))
       bindCtx('mxDm', () => setDmPanel(true))
 
+      /* 拖动进度条：固定位置的小悬浮窗实时显示目标画面（第二路隐藏 video + canvas 抓帧，不影响主播放） */
+      let pvVideo: HTMLVideoElement | null = null
+      let pvHls: Hls | null = null
+      let pvReady = false
+      let pvBusy = false
+      let pvDead = false
+      let pvHasFrame = false
+      let pvPending: number | null = null
+
+      const drawPreviewFrame = (source: HTMLVideoElement): boolean => {
+        const canvas = seekPreviewCanvasRef.current
+        if (!canvas || !source.videoWidth || !source.videoHeight) return false
+        const ctx = canvas.getContext('2d')
+        if (!ctx) return false
+        try {
+          const cw = canvas.width
+          const ch = canvas.height
+          const vw = source.videoWidth
+          const vh = source.videoHeight
+          const scale = Math.min(cw / vw, ch / vh)
+          const dw = Math.round(vw * scale)
+          const dh = Math.round(vh * scale)
+          ctx.fillStyle = '#000'
+          ctx.fillRect(0, 0, cw, ch)
+          ctx.drawImage(source, Math.round((cw - dw) / 2), Math.round((ch - dh) / 2), dw, dh)
+          return true
+        } catch {
+          /* 跨域视频可能污染画布，抓帧失败时只保留时间提示 */
+          return false
+        }
+      }
+
+      const pumpPreview = (): void => {
+        const v = pvVideo
+        if (!v || !pvReady || pvBusy || pvPending === null || pvDead) return
+        const dur = Number(v.duration)
+        const fallback = Number(artRef.current?.video?.duration)
+        const maxDur = Number.isFinite(dur) && dur > 0 ? dur : Number.isFinite(fallback) && fallback > 0 ? fallback : 0
+        const target = clampNum(pvPending, 0, Math.max(0, maxDur - 0.05))
+        pvPending = null
+        pvBusy = true
+        try {
+          v.currentTime = target
+        } catch {
+          pvBusy = false
+        }
+      }
+
+      const ensurePreviewVideo = (): HTMLVideoElement => {
+        if (pvVideo) return pvVideo
+        const v = document.createElement('video')
+        v.muted = true
+        v.defaultMuted = true
+        v.playsInline = true
+        v.setAttribute('playsinline', '')
+        v.preload = 'auto'
+        v.style.cssText =
+          'position:fixed;left:-10000px;top:-10000px;width:2px;height:2px;opacity:0.01;pointer-events:none;'
+        document.body.appendChild(v)
+        pvVideo = v
+        v.addEventListener('loadedmetadata', () => {
+          pvReady = true
+          pumpPreview()
+        })
+        v.addEventListener('seeked', () => {
+          pvBusy = false
+          if (pvDead) return
+          if (drawPreviewFrame(v)) {
+            pvHasFrame = true
+            setSeekPreview((prev) => (prev ? { ...prev, loading: false } : prev))
+          }
+          pumpPreview()
+        })
+        v.addEventListener('error', () => {
+          pvBusy = false
+        })
+        if (isHls && Hls.isSupported()) {
+          const hls = new Hls({
+            enableWorker: false,
+            maxBufferLength: 12,
+            maxMaxBufferLength: 24,
+            backBufferLength: 4,
+            manifestLoadingTimeOut: 8000,
+            manifestLoadingMaxRetry: 1,
+            levelLoadingMaxRetry: 1,
+            fragLoadingMaxRetry: 1,
+            loader: localNode ? undefined : makeNativeLoader(referer),
+            xhrSetup:
+              referer && !localNode
+                ? (xhr): void => {
+                    try {
+                      xhr.setRequestHeader('Referer', referer)
+                    } catch {
+                      /* ignore */
+                    }
+                  }
+                : undefined
+          })
+          pvHls = hls
+          hls.loadSource(url)
+          hls.attachMedia(v)
+        } else {
+          v.src = url
+        }
+        return v
+      }
+
+      const requestSeekPreview = (target: number): void => {
+        if (pvDead) return
+        setSeekPreview((prev) => ({
+          visible: true,
+          time: target,
+          loading: prev?.visible ? prev.loading : !pvHasFrame
+        }))
+        if (!pvHasFrame) {
+          window.requestAnimationFrame(() => {
+            const main = artRef.current?.video
+            if (main && drawPreviewFrame(main)) {
+              pvHasFrame = true
+              setSeekPreview((prev) => (prev ? { ...prev, loading: false } : prev))
+            }
+          })
+        }
+        const v = ensurePreviewVideo()
+        pvPending = target
+        void v
+        pumpPreview()
+      }
+
+      cleanupSeekPreview = () => {
+        pvDead = true
+        pvPending = null
+        if (pvHls) {
+          try {
+            pvHls.destroy()
+          } catch {
+            /* ignore */
+          }
+          pvHls = null
+        }
+        if (pvVideo) {
+          try {
+            pvVideo.removeAttribute('src')
+            pvVideo.load()
+          } catch {
+            /* ignore */
+          }
+          pvVideo.remove()
+          pvVideo = null
+        }
+        setSeekPreview(null)
+      }
+
       /* 拖动进度条时显示目标时间/快进秒数：Artplayer 本身只有细小 tooltip，触摸时看不到 */
       const bindProgressHud = (): (() => void) => {
         const progress = stage.querySelector<HTMLElement>('.art-progress')
@@ -2128,6 +2285,7 @@ export function Player(): JSX.Element {
           const ratio = clampNum((clientX - rect.left) / rect.width, 0, 1)
           const target = clampNum(ratio * duration, 0, Math.max(0, duration - 0.2))
           setGestureHud({ kind: 'seek', target, delta: target - dragStart, total: duration })
+          requestSeekPreview(target)
         }
         const down = (e: PointerEvent): void => {
           if (e.pointerType === 'mouse' && e.button !== 0) return
@@ -2151,6 +2309,7 @@ export function Player(): JSX.Element {
           hideTimer = window.setTimeout(() => {
             hideTimer = 0
             setGestureHud((prev) => (prev?.kind === 'seek' ? null : prev))
+            setSeekPreview(null)
           }, 650)
         }
         progress.addEventListener('pointerdown', down)
@@ -2364,6 +2523,8 @@ export function Player(): JSX.Element {
       }
       unbindProgressHud?.()
       unbindProgressHud = null
+      cleanupSeekPreview?.()
+      cleanupSeekPreview = null
       save(true)
       artRef.current = null
       setArt(null)
@@ -3326,6 +3487,15 @@ export function Player(): JSX.Element {
               </div>
             </div>
           </div>
+        </div>
+      ) : null}
+
+      {/* 拖动进度条：固定位置的画面预览悬浮窗 */}
+      {seekPreview?.visible ? (
+        <div className="player-seek-preview" aria-hidden="true">
+          <canvas ref={seekPreviewCanvasRef} width={320} height={180} />
+          {seekPreview.loading ? <span className="pspv-spin" /> : null}
+          <span className="pspv-time">{fmtTime(seekPreview.time)}</span>
         </div>
       ) : null}
 
