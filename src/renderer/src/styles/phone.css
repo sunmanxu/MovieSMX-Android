@@ -4418,15 +4418,14 @@ body.mx-idle .player-gear-btn:not(.open):not(.dragging) {
   }
 }
 
-/* ---------- 拖动进度条画面预览悬浮窗 ---------- */
+/* ---------- 横滑 / 拖动进度条：缩略图进度悬浮窗 ---------- */
 .player-seek-preview {
   position: absolute;
   left: 50%;
-  bottom: calc(148px + env(safe-area-inset-bottom, 0px));
+  bottom: calc(104px + max(var(--inset-bottom), var(--nav-inset-bottom, 0px), env(safe-area-inset-bottom, 0px)));
   transform: translateX(-50%);
   z-index: 82;
-  width: min(232px, 42vw);
-  aspect-ratio: 16 / 9;
+  width: min(236px, 44vw);
   border-radius: 12px;
   overflow: hidden;
   border: 1px solid rgba(147, 197, 253, 0.6);
@@ -4434,43 +4433,67 @@ body.mx-idle .player-gear-btn:not(.open):not(.dragging) {
   box-shadow: 0 12px 32px rgba(0, 0, 0, 0.58), 0 0 0 3px rgba(59, 130, 246, 0.14);
   pointer-events: none;
 }
-.player-seek-preview canvas {
+.pspv-thumb {
+  aspect-ratio: 16 / 9;
+  background: #000;
+}
+.pspv-thumb canvas {
   display: block;
   width: 100%;
   height: 100%;
 }
-.pspv-time {
+.pspv-body {
+  padding: 7px 9px 8px;
+  background: linear-gradient(180deg, rgba(10, 14, 22, 0.94), rgba(5, 7, 11, 0.97));
+}
+.pspv-bar {
+  position: relative;
+  height: 4px;
+  margin-bottom: 7px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.22);
+}
+.pspv-bar span {
+  display: block;
+  height: 100%;
+  border-radius: inherit;
+  background: #3b82f6;
+}
+.pspv-bar i {
   position: absolute;
-  left: 7px;
-  bottom: 6px;
-  padding: 1px 6px;
-  border-radius: 6px;
-  background: rgba(0, 0, 0, 0.7);
+  top: 50%;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: #fff;
+  box-shadow: 0 0 0 2px rgba(59, 130, 246, 0.55);
+  transform: translate(-50%, -50%);
+}
+.pspv-foot {
+  display: flex;
+  align-items: baseline;
+  gap: 5px;
   color: #fff;
-  font-size: 12px;
-  line-height: 1.5;
+  white-space: nowrap;
   font-variant-numeric: tabular-nums;
 }
-.pspv-spin {
-  position: absolute;
-  left: 50%;
-  top: 50%;
-  width: 20px;
-  height: 20px;
-  margin: -10px 0 0 -10px;
-  border-radius: 50%;
-  border: 2px solid rgba(255, 255, 255, 0.25);
-  border-top-color: #fff;
-  animation: pspv-spin 0.8s linear infinite;
+.pspv-delta {
+  font-size: 11px;
+  color: rgba(255, 255, 255, 0.72);
 }
-@keyframes pspv-spin {
-  to {
-    transform: rotate(360deg);
-  }
+.pspv-time {
+  font-size: 14px;
+  line-height: 1.1;
+  font-weight: 700;
+}
+.pspv-total {
+  margin-left: auto;
+  font-size: 11px;
+  color: rgba(255, 255, 255, 0.55);
 }
 @media (max-height: 520px) {
   .player-seek-preview {
-    bottom: calc(112px + env(safe-area-inset-bottom, 0px));
-    width: min(196px, 34vw);
+    bottom: calc(64px + max(var(--inset-bottom), var(--nav-inset-bottom, 0px), env(safe-area-inset-bottom, 0px)));
+    width: min(190px, 34vw);
   }
 }
