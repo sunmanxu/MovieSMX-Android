@@ -1,4 +1,4 @@
-import { useEffect, useRef } from 'react'
+import { useEffect, useRef, type CSSProperties } from 'react'
 import type Artplayer from 'artplayer'
 import type { DanmakuItem } from '@shared/types'
 import { dmArea, dmTopPct } from '@/lib/danmaku'
@@ -22,6 +22,8 @@ interface Props {
   noOverlap: boolean
   /** 同屏最多多少条（0 = 不限） */
   maxOnScreen?: number
+  /** 顶部实时信息可见时，竖屏下把弹幕层压到信息条下方，避免弹幕从信息条里穿过 */
+  avoidStats?: boolean
 }
 
 interface Live {
@@ -61,7 +63,8 @@ export function Danmaku({
   lineGap,
   speed,
   noOverlap,
-  maxOnScreen = 0
+  maxOnScreen = 0,
+  avoidStats = false
 }: Props): JSX.Element {
   const layerRef = useRef<HTMLDivElement>(null)
   const ptrRef = useRef(0)
@@ -274,12 +277,15 @@ export function Danmaku({
   return (
     <div
       ref={layerRef}
-      className="dm-layer"
-      style={{
-        opacity,
-        top: `${dmTopPct(top)}%`,
-        height: `${dmArea(area) * 74}%`
-      }}
+      className={`dm-layer${avoidStats ? ' dm-avoid-stats' : ''}`}
+      style={
+        {
+          opacity,
+          '--dm-top': `${dmTopPct(top)}%`,
+          top: `${dmTopPct(top)}%`,
+          height: `${dmArea(area) * 74}%`
+        } as CSSProperties
+      }
       // 留个口子给排查用：on:条数 = 正在放，off:条数 = 没开或没取到
       data-dm={`${enabled ? 'on' : 'off'}:${items.length}`}
       aria-hidden

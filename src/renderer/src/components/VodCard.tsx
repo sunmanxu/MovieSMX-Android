@@ -16,6 +16,24 @@ function CardBody({ vod }: { vod: Vod }): JSX.Element {
   )
 }
 
+/** 内置卡片按片名去各站搜一个能直接进详情的真条目 */
+export async function resolveStaticVod(vod: Vod): Promise<Vod | null> {
+  const all = (await window.api.search(vod.name)) as VodBundle[]
+  const flat = all.flatMap((b) => b.items ?? [])
+  const t = norm(vod.name)
+  const sameYear = vod.year ? flat.filter((v) => (v.year || '').startsWith(vod.year)) : []
+  return (
+    flat.find((v) => norm(v.name) === t) ??
+    sameYear.find((v) => norm(v.name) === t) ??
+    sameYear[0] ??
+    flat.find((v) => {
+      const n = norm(v.name)
+      return n.length > 2 && (n.includes(t) || t.includes(n))
+    }) ??
+    null
+  )
+}
+
 /**
  * 内置片单里的卡（siteId === 'ipstatic'）没有真片源 id，点下去不能直接进详情，
  * 先拿片名去各站搜一遍：搜到就跳真卡片，搜不到就明说。
@@ -30,19 +48,7 @@ function StaticCard({ vod }: { vod: Vod }): JSX.Element {
     setBusy(true)
     toast(`正在站内找《${vod.name}》…`)
     try {
-      const all = (await window.api.search(vod.name)) as VodBundle[]
-      const flat = all.flatMap((b) => b.items ?? [])
-      const t = norm(vod.name)
-      const sameYear = vod.year ? flat.filter((v) => (v.year || '').startsWith(vod.year)) : []
-      const hit =
-        flat.find((v) => norm(v.name) === t) ??
-        sameYear.find((v) => norm(v.name) === t) ??
-        sameYear[0] ??
-        flat.find((v) => {
-          const n = norm(v.name)
-          return n.length > 2 && (n.includes(t) || t.includes(n))
-        }) ??
-        null
+      const hit = await resolveStaticVod(vod)
       if (!hit) {
         toast('站里暂时没搜到这部，等片源更新再点一次')
         return

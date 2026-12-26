@@ -12,6 +12,7 @@
 html[data-layout='tablet'] {
   --tablet-side: 64px;
   --tablet-side-expanded: 144px;
+  --tablet-side-pad: 8px;
   background: #121318;
 }
 
@@ -49,15 +50,15 @@ html[data-layout='tablet'] .sidebar {
   contain: layout style;
   will-change: width;
   border-right: 1px solid rgba(255, 255, 255, 0.09);
-  box-shadow: 1px 0 0 rgba(255, 255, 255, 0.03) inset, 14px 0 34px rgba(0, 0, 0, 0.22);
+  box-shadow: 1px 0 0 rgba(255, 255, 255, 0.03) inset;
   z-index: 50;
-  background: linear-gradient(180deg, rgba(24, 29, 38, 0.58), rgba(10, 13, 18, 0.66)) !important;
-  -webkit-backdrop-filter: blur(30px) saturate(160%) !important;
-  backdrop-filter: blur(30px) saturate(160%) !important;
+  background: var(--mx-side-bg, rgba(11, 13, 16, 0.2)) !important;
+  -webkit-backdrop-filter: blur(18px) saturate(115%) !important;
+  backdrop-filter: blur(18px) saturate(115%) !important;
 }
 
 html[data-layout='tablet'].theme-light .sidebar {
-  background: linear-gradient(180deg, rgba(248, 250, 252, 0.66), rgba(236, 240, 246, 0.72)) !important;
+  background: var(--mx-side-bg, rgba(255, 255, 255, 0.32)) !important;
   border-right-color: rgba(0, 0, 0, 0.08);
 }
 
@@ -121,6 +122,7 @@ html[data-layout='tablet'] .sidebar-brand {
   padding: 0 4px 14px;
   gap: 8px;
   justify-content: flex-start;
+  transition: padding-left 190ms var(--ease-out);
 }
 
 html[data-layout='tablet'] .brand-text {
@@ -161,10 +163,24 @@ html[data-layout='tablet'] .nav-item {
   white-space: nowrap;
   font-size: 13px;
   border-radius: 10px;
+  transition: background 160ms var(--ease), color 160ms var(--ease),
+    padding-left 190ms var(--ease-out);
 }
 
 html[data-layout='tablet'] .nav-item.active {
   padding-left: 10px;
+}
+
+/* 收起的 64px 图标栏：18px 图标槽 + 8px 左右内边距后剩余宽度均分，
+   让图标视觉居中；展开后仍回到 10px 左侧起点 */
+html[data-layout='tablet'] .sidebar:not(.is-expanded) .nav-item {
+  padding-left: calc((var(--tablet-side) - 2 * var(--tablet-side-pad) - 18px) / 2);
+  padding-right: 0;
+}
+
+html[data-layout='tablet'] .sidebar:not(.is-expanded) .sidebar-brand {
+  padding-left: calc((var(--tablet-side) - 2 * var(--tablet-side-pad) - 32px) / 2);
+  padding-right: 0;
 }
 
 html[data-layout='tablet'] .nav-item > svg {
@@ -213,7 +229,13 @@ html[data-layout='tablet'] .sidebar-toggle {
   overflow: hidden;
   white-space: nowrap;
   -webkit-tap-highlight-color: transparent;
-  transition: background 160ms var(--ease), color 160ms var(--ease);
+  transition: background 160ms var(--ease), color 160ms var(--ease),
+    padding-left 190ms var(--ease-out);
+}
+
+html[data-layout='tablet'] .sidebar:not(.is-expanded) .sidebar-toggle {
+  padding-left: calc((var(--tablet-side) - 2 * var(--tablet-side-pad) - 18px) / 2);
+  padding-right: 0;
 }
 
 html[data-layout='tablet'] .sidebar-toggle:focus {
@@ -253,10 +275,10 @@ html[data-layout='tablet'] .topbar {
   padding: var(--inset-top) calc(20px + var(--inset-right)) 0 22px;
   gap: 12px;
   border-bottom: 1px solid var(--line);
-  /* 竖屏状态栏区域和侧栏顶部、顶栏用同一块实色，不再出现独立色条 */
-  background: #121318;
-  backdrop-filter: none;
-  -webkit-backdrop-filter: none;
+  /* 与侧栏/首页磨砂带共用同一套半透明玻璃底，透出底图 */
+  background: var(--mx-side-bg, rgba(11, 13, 16, 0.2));
+  -webkit-backdrop-filter: blur(18px) saturate(115%);
+  backdrop-filter: blur(18px) saturate(115%);
 }
 
 html[data-layout='tablet'] .search-box {
@@ -310,8 +332,7 @@ html[data-layout='tablet'] * {
   scrollbar-width: none;
 }
 
-html[data-layout='tablet'] .upd-chip,
-html[data-layout='tablet'] .fb-chip {
+html[data-layout='tablet'] .upd-chip {
   height: 28px;
   font-size: 11.5px;
 }
@@ -597,6 +618,7 @@ html[data-layout='tablet'] .art-video-player .art-controls .art-control-mxPrev {
   html[data-layout='tablet'] {
     --tablet-side: 64px;
     --tablet-side-expanded: 112px;
+    --tablet-side-pad: 10px;
   }
   html[data-layout='tablet'] .sidebar {
     padding-left: 10px;
@@ -642,4 +664,80 @@ html[data-layout='tablet'] .art-video-player .art-controls .art-control-mxPrev {
     padding: 0 4px;
     font-size: 12px;
   }
+}
+
+
+/* ==========================================================================
+ * 2026-12-23 平板端适配：搜索按钮 / 开关 / 筛选 / 漫威 DC / 榜单大海报
+ * ========================================================================== */
+html[data-layout='tablet'] .search-wrap {
+  flex: 0 1 auto;
+  min-width: 0;
+}
+html[data-layout='tablet'] .search-wrap .search-box {
+  width: min(320px, 30vw);
+  min-width: 0;
+}
+html[data-layout='tablet'] .search-wrap .search-box input {
+  height: 36px;
+  padding: 0 64px 0 34px;
+  font-size: 13px;
+}
+html[data-layout='tablet'] .search-submit {
+  top: 3px;
+  height: 30px;
+  padding: 0 11px;
+}
+html[data-layout='tablet'] .topbar .look-btn {
+  width: 36px;
+  height: 30px;
+  min-width: 36px;
+  max-width: 36px;
+  flex: 0 0 36px !important;
+  padding: 0;
+}
+
+html[data-layout='tablet'] .switch.on {
+  background: color-mix(in srgb, var(--accent) 42%, #080a0d) !important;
+  box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.08), 0 0 0 1px rgba(0, 0, 0, 0.2) !important;
+}
+
+html[data-layout='tablet'] .cf-pop {
+  right: -60px;
+  width: min(640px, calc(100vw - 72px));
+}
+
+html[data-layout='tablet'] .disc-sheet.is-poster {
+  width: min(1100px, 100%);
+  max-height: min(88dvh, 860px);
+}
+html[data-layout='tablet'] .disc-sheet.is-list {
+  width: min(680px, 100%);
+}
+html[data-layout='tablet'] .disc-poster-grid {
+  grid-template-columns: repeat(auto-fill, minmax(118px, 1fr));
+  gap: 18px 14px;
+  padding: 16px 18px 20px;
+}
+html[data-layout='tablet'] .disc-poster-name {
+  font-size: 12.5px;
+}
+
+html[data-layout='tablet'] .ip-catbar-tools {
+  gap: 8px;
+  white-space: nowrap;
+}
+html[data-layout='tablet'] .ip-catbar-tools .seg.seg-sm button {
+  height: 28px;
+  padding: 0 9px;
+  font-size: 11.5px;
+}
+html[data-layout='tablet'] .ipbody.is-big .ipc-card,
+html[data-layout='tablet'] .ipc-body.is-big .ipc-card {
+  flex-basis: 132px;
+  width: 132px;
+}
+html[data-layout='tablet'] .ipc-body.is-big .ipc-thumb {
+  width: 132px;
+  height: 198px;
 }

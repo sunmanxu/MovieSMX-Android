@@ -6,6 +6,8 @@ import { APP_VERSION } from './version'
 export interface Library {
   history: HistoryItem[]
   favorites: FavoriteItem[]
+  /** 播放历史删除墓碑：key = h|siteId|vodId|lineIndex|epIndex，value = 删除时间（毫秒） */
+  tombstones?: Record<string, number>
   migratedAt?: number
 }
 
@@ -24,6 +26,8 @@ export const DEFAULT_SETTINGS: AppSettings = {
   pureBlack: false,
   liteMode: false,
   ultraLite: false,
+  libraryMode: false,
+  sourceHealthAutoHide: true,
   homeHero: true,
   homeCols: 0,
   homeShowIp: true,
@@ -49,24 +53,59 @@ export const DEFAULT_SETTINGS: AppSettings = {
   danmakuSpeed: 150,
   danmakuNoOverlap: true,
   followNotify: true,
-  followInterval: 30
+  followInterval: 30,
+  bangumiAccessToken: '',
+  bangumiUsername: '',
+  bangumiSyncEnable: false,
+  bangumiSyncPriority: 0,
+  bangumiSyncAt: 0,
+  followSyncUrl: '',
+  followSyncUser: '',
+  followSyncCode: '',
+  followSyncOn: true,
+  followSyncAt: 0,
+  followSyncError: ''
 }
 
 export const settingsStore = new JsonFile<AppSettings>('settings.json', DEFAULT_SETTINGS)
 export const subsStore = new JsonFile<Subscription[]>('subs.json', [])
 export const libStore = new JsonFile<Library>('library.json', { history: [], favorites: [] })
 export const followsStore = new JsonFile<FollowItem[]>('follows.json', [])
+/** 追剧删除墓碑：key = siteId|vodId，value = 删除时间（毫秒），与 PC 端 follow-tombs.json 口径一致 */
+export const followTombStore = new JsonFile<Record<string, number>>('follow-tombs.json', {})
+/** 订阅源删除墓碑：key = s|<小写url>，value = 删除时间（毫秒），与 PC 端 sub-tombs.json 口径一致 */
+export const subTombStore = new JsonFile<Record<string, number>>('sub-tombs.json', {})
+/** 进度同步的设备 ID（随机 UUID，持久化在本机） */
+export const progressDeviceStore = new JsonFile<{ id: string }>('progress-device.json', { id: '' })
+export interface BangumiStore {
+  items: import('@shared/types').BangumiItem[]
+}
+export const bgmStore = new JsonFile<BangumiStore>('bangumi.json', { items: [] })
 
 export async function bootStores(): Promise<void> {
   await Promise.all([
     settingsStore.load(DEFAULT_SETTINGS),
     subsStore.load([]),
     libStore.load({ history: [], favorites: [] }),
-    followsStore.load([])
+    followsStore.load([]),
+    followTombStore.load({}),
+    subTombStore.load({}),
+    progressDeviceStore.load({ id: '' }),
+    bgmStore.load({ items: [] })
   ])
   // 老存档没有后来新增的字段：补上默认值，避免 undefined 把开关/间隔带歪
-  const loaded = settingsStore.get()
-  const merged: AppSettings = { ...DEFAULT_SETTINGS, ...loaded }
+  const loaded = settingsStore.get() as AppSettings & { blankShell?: boolean }
+  const legacyLibrary = loaded.blankShell === true
+  const merged: AppSettings = {
+    ...DEFAULT_SETTINGS,
+    ...loaded,
+    // 亮度/对比度/文字亮度已取消，旧存档里被调过的值统一归位，避免继续泛白
+    brightness: DEFAULT_SETTINGS.brightness,
+    contrast: DEFAULT_SETTINGS.contrast,
+    textBrightness: DEFAULT_SETTINGS.textBrightness,
+    ...(loaded.libraryMode === undefined && legacyLibrary ? { libraryMode: true } : {})
+  }
+  delete merged.blankShell
   if (JSON.stringify(merged) !== JSON.stringify(loaded)) {
     settingsStore.set(merged)
     void settingsStore.flush()

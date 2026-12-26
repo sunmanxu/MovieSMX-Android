@@ -1,8 +1,16 @@
-import type { ReleaseItem, SiteHealth } from '@shared/types'
+import type { ReleaseItem, Site, SiteHealth, Vod } from '@shared/types'
+import { classifyPlayFailure, playFailureMessage } from '@shared/playError'
 import { JsonFile } from './store'
 import { subsStore } from './stores'
-import { activeSites } from './service'
-import { httpRequestText } from './http'
+import { detailSite, listSite } from './cms'
+import { resolvePlayUrl } from './resolve'
+import { checkMedia } from './mediaCheck'
+import {
+  bootSourceHealth,
+  flushSourceHealth,
+  recordHealthCheck,
+  type HealthCheckInput
+} from './sourceHealth'
 import { clearImageDisk, clearImageMem, coverCacheInfo } from './imgCache'
 import { saf } from './saf'
 import { listReleases } from './update'
@@ -70,49 +78,176 @@ export async function exportCrashLog(): Promise<{ ok: boolean; name?: string; er
   return r.ok ? { ok: true, name: r.name } : { ok: false, error: r.error || '导出失败' }
 }
 
-/** 数据源健康探测：并发 4 路，5 秒超时 */
-export async function siteHealth(): Promise<SiteHealth[]> {
-  const siteNames = new Map<string, string>()
-  for (const sub of subsStore.get()) {
-    for (const s of sub.sites) siteNames.set(s.id, sub.name)
+function refererOf(api: string): string | undefined {
+  try {
+    return api ? `${new URL(api).origin}/` : undefined
+  } catch {
+    return undefined
   }
-  const sites = activeSites()
-  const out: SiteHealth[] = new Array(sites.length)
+}
+
+function isCmsSite(site: Site): boolean {
+  return !site.kind || site.kind === 'cms'
+}
+
+/**
+ * 片源健康体检：
+ * 1. 接口测活：拉最近更新，记录耗时 / 错误
+ * 2. 采样播放：从前 5 条里随机取 1 条，详情 → 解析 → m3u8/首分片预检
+ * 3. 持久化到 source-health.json，连续两次失败自动隐藏；同步回调进度给设置页
+ */
+export async function siteHealth(
+  onProgress?: (done: number, total: number, current: SiteHealth) => void
+): Promise<SiteHealth[]> {
+  await bootSourceHealth()
+  const targets: { site: Site; subId: string; subName: string }[] = []
+  for (const sub of subsStore.get()) {
+    if (!sub.enabled) continue
+    for (const site of sub.sites) {
+      if (site.enabled) targets.push({ site, subId: sub.id, subName: sub.name })
+    }
+  }
+
+  const out: SiteHealth[] = new Array(targets.length)
   let idx = 0
-  async function worker(): Promise<void> {
-    while (true) {
-      const i = idx++
-      if (i >= sites.length) return
-      const s = sites[i]!
-      const api = String(s.api || '')
-      const url = api.includes('?') ? `${api}&ac=list` : `${api}?ac=list`
-      const t0 = Date.now()
+  let done = 0
+
+  const probeOne = async (site: Site, subId: string, subName: string): Promise<SiteHealth> => {
+    const base = {
+      id: site.id,
+      name: site.name,
+      siteName: subName,
+      api: String(site.api || ''),
+      subId,
+      kind: site.kind || 'cms'
+    }
+    if (!isCmsSite(site)) {
+      const input: HealthCheckInput = { ...base, skipped: true, ok: true, ms: 0 }
+      return recordHealthCheck(input)
+    }
+
+    const t0 = Date.now()
+    let apiOk = false
+    let apiMs = 0
+    let apiError = ''
+    let apiStatus: number | undefined
+    let list: Vod[] = []
+    const apiCheckedAt = Date.now()
+    try {
+      list = await listSite(site, 1, undefined, 6500)
+      apiMs = Date.now() - t0
+      apiOk = true
+    } catch (e) {
+      apiMs = Date.now() - t0
+      const raw = String((e as Error)?.message ?? e ?? '连接失败')
+      const info = classifyPlayFailure('api', raw)
+      apiError = info.message
+      const sm = /(?:HTTP\s*)?(\d{3})\b/i.exec(raw)
+      if (sm) apiStatus = Number(sm[1])
+    }
+
+    let playOk: boolean | null = null
+    let playMs: number | undefined
+    let playError: string | undefined
+    let playSampleName: string | undefined
+    let probeAttempts = 0
+    let probeHits = 0
+
+    if (apiOk && list.length === 0) {
+      playOk = false
+      playError = playFailureMessage('resolve', '接口返回空列表，解析为空')
+      apiError = playError
+    } else if (apiOk && list.length > 0) {
+      const pickFrom = list.slice(0, Math.min(5, list.length))
+      const sample = pickFrom[Math.floor(Math.random() * pickFrom.length)] ?? list[0]!
+      playSampleName = sample.name
+      const referer = refererOf(String(site.api || ''))
+      const p0 = Date.now()
+      probeAttempts = 1
       try {
-        const r = await httpRequestText(url, 'GET', { timeout: 5000 })
-        const ok = r.status >= 200 && r.status < 300 && r.text.trim().length > 0
-        out[i] = {
-          id: s.id,
-          name: s.name,
-          siteName: siteNames.get(s.id) || '',
-          api,
-          ok,
-          ms: Date.now() - t0,
-          error: ok ? undefined : r.status >= 300 ? `HTTP ${r.status}` : '空响应'
+        const d = await detailSite(site, sample.vodId)
+        if (!d) throw new Error('解析为空：片源没返回详情')
+        const ep = d.lines?.flatMap((l) => l.episodes ?? []).find((e) => e?.url)
+        if (!ep?.url) throw new Error('解析为空：片源没返回选集')
+        const resolved = await resolvePlayUrl(ep.url, referer)
+        if (!resolved.ok || !resolved.url) throw new Error(playFailureMessage('resolve', resolved.error || '没有返回播放地址'))
+        const check = await checkMedia(resolved.url, referer)
+        if (!check.ok) {
+          const raw = check.blocked
+            ? `m3u8 403：CDN 拒绝本机 IP（${check.error || '连接被重置'}）`
+            : check.error || '播放地址无法访问'
+          throw new Error(playFailureMessage('preflight', raw))
         }
+        playOk = true
+        probeHits = 1
+        playMs = Date.now() - p0
       } catch (e) {
-        out[i] = {
-          id: s.id,
-          name: s.name,
-          siteName: siteNames.get(s.id) || '',
-          api,
+        playOk = false
+        playMs = Date.now() - p0
+        const msg = String((e as Error)?.message ?? e ?? '播放失败')
+        const already = /^(m3u8 403|解析为空|播放地址 404|播放列表无效|播放列表超时|播放地址异常|播放地址无法访问)[:：]/.test(msg)
+        playError = already ? msg : playFailureMessage('resolve', msg)
+      }
+    }
+
+    const ok = apiOk && playOk === true
+    const error = !apiOk ? apiError : playOk === false ? playError || '播放探测失败' : undefined
+    const input: HealthCheckInput = {
+      ...base,
+      apiOk,
+      apiStatus,
+      apiMs,
+      apiError: apiOk ? (apiError || undefined) : apiError || '接口无法访问',
+      apiCheckedAt,
+      playOk,
+      playMs,
+      playError,
+      playSampleName,
+      probeAttempts,
+      probeHits,
+      ok,
+      ms: apiMs + (playMs || 0),
+      error
+    }
+    return recordHealthCheck(input)
+  }
+
+  const worker = async (): Promise<void> => {
+    for (;;) {
+      const i = idx++
+      if (i >= targets.length) return
+      const target = targets[i]!
+      let rec: SiteHealth
+      try {
+        rec = await probeOne(target.site, target.subId, target.subName)
+      } catch (e) {
+        const msg = String((e as Error)?.message ?? '测源异常')
+        rec = recordHealthCheck({
+          id: target.site.id,
+          name: target.site.name,
+          siteName: target.subName,
+          api: String(target.site.api || ''),
+          subId: target.subId,
+          kind: target.site.kind || 'cms',
           ok: false,
-          ms: Date.now() - t0,
-          error: (e as Error)?.message || '连接失败'
-        }
+          ms: 0,
+          error: msg,
+          apiOk: false,
+          apiError: msg
+        })
+      }
+      out[i] = rec
+      done++
+      try {
+        onProgress?.(done, targets.length, rec)
+      } catch {
+        /* 回调异常不影响测源 */
       }
     }
   }
-  await Promise.all(Array.from({ length: Math.min(4, sites.length) }, () => worker()))
+
+  await Promise.all(Array.from({ length: Math.min(4, targets.length) }, () => worker()))
+  await flushSourceHealth()
   return out.filter(Boolean)
 }
 

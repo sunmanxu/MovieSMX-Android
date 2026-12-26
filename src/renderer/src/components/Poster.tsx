@@ -6,6 +6,7 @@ import { touchRating, useStore } from '@/store'
 import { acquireImageSlot } from '@/lib/imgQueue'
 import {
   forgetNativeFail,
+  isNativeHostDown,
   nativeImage,
   nativeImgMode,
   peekNativeImage,
@@ -90,9 +91,19 @@ export function Poster({ src, name, year, sub, siteId, vodId, className, noBadge
     }
     if (!el || near) return
     const r = el.getBoundingClientRect()
+    const hasBox = r.width > 0 || r.height > 0
     const vh = window.innerHeight || 800
+    const vw = window.innerWidth || 400
     const margin = 700
-    if (r.bottom > -margin && r.top < vh + margin) {
+    const mx = 240
+    // display:none 的卡片（比如手机端隐藏的预览行）不提前下载；等真正显示时观察器再触发
+    if (
+      hasBox &&
+      r.bottom > -margin &&
+      r.top < vh + margin &&
+      r.right > -mx &&
+      r.left < vw + mx
+    ) {
       setNear(true)
       return
     }
@@ -137,6 +148,11 @@ export function Poster({ src, name, year, sub, siteId, vodId, className, noBadge
   const giveUp = useCallback((): void => {
     if (!nativeTried.current && src && isHttp(src)) {
       nativeTried.current = true
+      if (isNativeHostDown(src)) {
+        releaseSlot()
+        setBroken(true)
+        return
+      }
       void nativeImage(src).then((u) => {
         if (u) {
           setBlobSrc(u)
@@ -209,7 +225,8 @@ export function Poster({ src, name, year, sub, siteId, vodId, className, noBadge
       } else {
         releaseSlot()
         forgetNativeFail(finalSrc)
-        if (!retryLater()) stepDown()
+        // 图床已经熔断：不再排队重试，直接退下一级/首字占位，别拖住后面的封面
+        if (isNativeHostDown(finalSrc) || !retryLater()) stepDown()
       }
     })
     return () => {

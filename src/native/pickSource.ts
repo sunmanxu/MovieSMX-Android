@@ -9,6 +9,7 @@ import type { Vod } from '@shared/types'
 import { playPayload } from './service'
 import { resolvePlayUrl } from './resolve'
 import { checkMedia } from './mediaCheck'
+import { recordPlayResult } from './sourceHealth'
 
 export interface Picked {
   siteId: string
@@ -106,6 +107,12 @@ export async function probeSource(
   })
   const result = await Promise.race([work, timeout])
   if (timer) clearTimeout(timer)
+  // 换片源面板的实测也计入片源播放命中率
+  try {
+    recordPlayResult(vod.siteId, result.ok, result.ok ? undefined : result.error, result.ms)
+  } catch {
+    /* 统计失败不影响换源 */
+  }
   return result
 }
 
@@ -116,9 +123,14 @@ export async function pickPlayable(
   epIndex = 0,
   concurrency = 5
 ): Promise<Picked | null> {
+  if (!cands.length) return null
   const queue = [...cands]
   let hit: Picked | null = null
   let stop = false
+  let resolveHit: (p: Picked) => void = () => {}
+  const hitPromise = new Promise<Picked>((resolve) => {
+    resolveHit = resolve
+  })
 
   const worker = async (): Promise<void> => {
     for (;;) {
@@ -127,13 +139,19 @@ export async function pickPlayable(
       if (!vod) return
       const got = await probeOne(vod, lineIndex, epIndex)
       if (got) {
-        stop = true
-        hit = got
+        if (!stop) {
+          stop = true
+          hit = got
+          resolveHit(got)
+        }
         return
       }
     }
   }
 
-  await Promise.all(Array.from({ length: Math.min(concurrency, queue.length || 1) }, worker))
-  return hit
+  const allDone = Promise.all(
+    Array.from({ length: Math.min(concurrency, queue.length) }, () => worker())
+  ).then(() => hit as Picked | null)
+  // 谁先通过实测就立刻返回，别被其它还在超时的候选拖住
+  return await Promise.race([hitPromise, allDone])
 }

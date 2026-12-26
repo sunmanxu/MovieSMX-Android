@@ -21,7 +21,7 @@ export function buildApiUrl(api: string, params: Record<string, string | number 
   return u.toString()
 }
 
-interface RawVod {
+export interface RawVod {
   vod_id?: number | string
   vod_name?: string
   vod_sub?: string
@@ -37,6 +37,16 @@ interface RawVod {
   type_name?: string
   vod_play_from?: string
   vod_play_url?: string
+}
+
+export function normalizePicUrl(raw?: string): string {
+  const text = String(raw ?? '').trim()
+  if (!text) return ''
+  const m = text.match(/(?:https?:)?\/\/[^\s"',|#$]+/i)
+  if (!m) return ''
+  const url = m[0]
+  const out = url.startsWith('//') ? `https:${url}` : url
+  return /^https?:\/\//i.test(out) ? out : ''
 }
 
 function stripTags(html: string): string {
@@ -76,7 +86,7 @@ export function parsePlayUrl(from: string | undefined, playUrl: string | undefin
     .filter((line) => line.episodes.length > 0)
 }
 
-function toVod(raw: RawVod, siteId: string, siteName: string): Vod {
+export function toVod(raw: RawVod, siteId: string, siteName: string): Vod {
   return {
     siteId,
     siteName,
@@ -219,3 +229,4 @@ export async function detailSite(
     lines: parsePlayUrl(raw.vod_play_from, raw.vod_play_url)
   }
 }
+

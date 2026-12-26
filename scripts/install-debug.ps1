@@ -17,7 +17,8 @@ param(
 
 $ErrorActionPreference = 'Stop'
 $root = Split-Path -Parent $PSScriptRoot
-$pkg = 'cn.sunmanxu.moviesmx.phone'
+$pkg = 'cn.sunmanxu.moviesmx.unified'
+$activity = 'cn.sunmanxu.moviesmx.phone.MainActivity'
 $apk = Join-Path $root 'android\app\build\outputs\apk\debug\app-debug.apk'
 
 $env:ANDROID_HOME = 'E:\AI相关\工具\android-sdk'
@@ -28,8 +29,10 @@ $env:Path = "$env:JAVA_HOME\bin;$env:ANDROID_HOME\platform-tools;$env:ANDROID_HO
 if (-not $SkipBuild) {
   Push-Location $root
   if (-not $SkipSync) {
+    npm run build:internal
+    if ($LASTEXITCODE -ne 0) { Pop-Location; throw '工程版前端构建失败' }
     npx cap sync android
-    if ($LASTEXITCODE -ne 0) { throw 'cap sync 失败' }
+    if ($LASTEXITCODE -ne 0) { Pop-Location; throw 'cap sync 失败' }
   }
   Push-Location android
   .\gradlew.bat assembleDebug -q
@@ -77,5 +80,5 @@ if ($stdout -notmatch 'Success') {
 }
 
 adb shell am force-stop $pkg
-adb shell am start -n "$pkg/.MainActivity" | Out-Null
+adb shell am start -n "$pkg/$activity" | Out-Null
 Write-Output "已安装并启动 $pkg"

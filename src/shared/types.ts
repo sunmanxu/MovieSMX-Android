@@ -8,6 +8,10 @@ export interface Site {
   /** 接口地址，例：https://xx.com/api.php/provide/vod/ */
   api: string
   enabled: boolean
+  /** 站点类型：不填或 cms = 苹果 CMS JSON 接口；bili = B站适配；m3u = 点播 M3U；catvod/drpy/xbpq = JS 脚本源；catpaw = 猫源服务包 */
+  kind?: 'cms' | 'bili' | 'm3u' | 'catvod' | 'drpy' | 'xbpq' | 'catpaw'
+  /** 第三方站点扩展参数（TVBox 的 ext 原样存成 JSON 字符串） */
+  ext?: string
   /** 上次同步时间 */
   syncedAt?: number
 }
@@ -23,6 +27,10 @@ export interface Subscription {
   live: { name: string; url: string }[]
   syncedAt?: number
   error?: string
+  /** 订阅来源类型：config / single / m3u / catpaw / js */
+  sourceType?: string
+  /** 隐私空间隐藏的订阅：只在本地维护，不参与跨设备同步 */
+  hidden?: boolean
 }
 
 /** 站点返回的一条影片 */
@@ -45,6 +53,8 @@ export interface Vod {
   content: string
   score: string
   typeName: string
+  /** 采集站 vod_class 分类/类型拼接串（筛选按它匹配题材） */
+  classes?: string
 }
 
 export interface Episode {
@@ -169,6 +179,9 @@ export interface HistoryItem {
   pic: string
   /** 采集站类型名，首页继续播放按电影 / 电视剧分栏用 */
   typeName?: string
+  /** 年份 / 地区：PC 端历史会带，安卓只透传不强制使用 */
+  year?: string
+  area?: string
   lineIndex: number
   epIndex: number
   epName: string
@@ -225,6 +238,42 @@ export interface FollowItem {
   error?: string
   /** 暂停该剧的更新提醒（仍保留在列表里） */
   muted?: boolean
+  /* 以下字段 PC 端追剧条目会用到，同步时双向透传/补齐，安卓端不直接读写 */
+  area?: string
+  year?: string
+  lineIndex?: number
+  lineEpisodes?: number
+  latestEpisodes?: number
+  baselineEpisodes?: number
+  seenEpisodes?: number
+  lastNotifiedEpisodes?: number
+  paused?: boolean
+  lastError?: string
+  checkedAt?: number
+}
+
+/** 跨设备进度同步状态（字段口径与 PC 端一致） */
+export interface FollowSyncStatus {
+  enabled: boolean
+  configured: boolean
+  url: string
+  hasCode: boolean
+  at: number
+  error?: string
+}
+
+export interface FollowSyncResult {
+  ok: boolean
+  at?: number
+  pulled?: number
+  pushed?: number
+  total?: number
+  error?: string
+}
+
+export interface ProgressSyncEvent {
+  status: FollowSyncStatus
+  synced?: boolean
 }
 
 export interface LiveChannel {
@@ -424,18 +473,67 @@ export interface SiteHealth {
   ok: boolean
   ms: number
   error?: string
+  /** 所属订阅 id（用于和订阅列表对齐） */
+  subId?: string
+  /** cms / drpy / catvod / m3u / catpaw… */
+  kind?: string
+  /** 接口测活：是否连得通并解析出有效列表 */
+  apiOk?: boolean
+  /** 接口 HTTP 状态码（能识别时） */
+  apiStatus?: number
+  apiMs?: number
+  apiError?: string
+  apiCheckedAt?: number
+  /** 本次播放探测结果；非 CMS 源可能为空 */
+  playOk?: boolean | null
+  playMs?: number
+  playError?: string
+  /** 样例 / 实际起播探测项 */
+  playSampleName?: string
+  /** 累计播放命中：命中次数 / 尝试次数（含批量测源与真实起播预检） */
+  playAttempts?: number
+  playHits?: number
+  /** 0~1，暂无样本为 null */
+  hitRate?: number | null
+  /** 最近一次完整测活时间 */
+  checkedAt?: number
+  /** 连续测活失败次数（接口不通，或接口通但采样播放失败） */
+  consecutiveFails?: number
+  /** 连续失败阈值触发自动隐藏 */
+  autoHidden?: boolean
+  /** 非 CMS 源，不参与 CMS 接口测活 */
+  skipped?: boolean
 }
 
 export interface ReleaseItem {
   tag: string
-  name: string
-  publishedAt: string
-  notes: string
-  url: string
+  title?: string
+  /** 兼容维护诊断页旧字段 */
+  name?: string
+  publishedAt?: string
+  notes?: string
+  /** 发布页地址 */
+  url?: string
+  size?: number
+  assetName?: string
+  assetUrl?: string
+  kind?: 'exe' | 'zip' | 'apk'
+  /** GitHub Release 附件累计下载次数（不等于独立用户数，但能看版本分布） */
+  downloads?: number
+  /** 兼容旧版历史版本列表 */
   apkName?: string
   apkUrl?: string
-  size?: number
 }
+
+export interface ReleaseList {
+  ok: boolean
+  repo: string
+  pageUrl: string
+  items: ReleaseItem[]
+  error?: string
+}
+
+export type ReleaseRepo = 'pc' | 'phone'
 
 export interface NasEntry {
   name: string
@@ -472,6 +570,10 @@ export interface AppSettings {
   bgPreset?: string
   /** 自定义背景色 #rrggbb（bgPreset=custom 时生效） */
   bgColor?: string
+  /** 用户自行添加并保存的背景色球，最多 5 个 */
+  customBgColors?: string[]
+  /** 用户自行添加并保存的主题色球，最多 5 个 */
+  customAccentColors?: string[]
   /** 内置底图 id，空串表示不用底图 */
   bgImage?: string
   /** 自定义底图（压缩后的 data URL） */
@@ -482,11 +584,11 @@ export interface AppSettings {
   bgStrength?: number
   /** 底图模糊 0-30 */
   bgBlur?: number
-  /** 全局亮度 0-100，默认 50 */
+  /** @deprecated 已取消并锁定为默认值 50（不再提供界面调节，旧值启动时重置） */
   brightness?: number
-  /** 全局对比度 -100~100，默认 0 */
+  /** @deprecated 已取消并锁定为默认值 0（不再提供界面调节，旧值启动时重置） */
   contrast?: number
-  /** 文字亮度 0-100，默认 50 */
+  /** @deprecated 已取消并锁定为默认值 50（不再提供界面调节，旧值启动时重置） */
   textBrightness?: number
   /** 纯黑模式 */
   pureBlack?: boolean
@@ -494,6 +596,12 @@ export interface AppSettings {
   liteMode?: boolean
   /** 超级精简模式：首页只保留搜索栏和继续播放卡片，不显示任何推荐/片单卡片 */
   ultraLite?: boolean
+  /** 空壳模式：首页只显示本地视频和 NAS 片库，隐藏在线找片与推荐入口 */
+  libraryMode?: boolean
+  /** @deprecated 旧字段，启动时迁移到 libraryMode */
+  blankShell?: boolean
+  /** 片源健康：连续测活失败时自动降权并隐藏（可在设置里关闭） */
+  sourceHealthAutoHide?: boolean
   /* ---------------- 首页可配置 ---------------- */
   homeHero?: boolean
   homeCols?: number
@@ -502,7 +610,7 @@ export interface AppSettings {
   homeShowPicks?: boolean
   /* ---------------- 播放预检与缓冲 ---------------- */
   preflight?: boolean
-  /** HLS 最大缓冲秒数 30/60/120 */
+  /** HLS 最大缓冲秒数 30/60/120/240/360 */
   bufferSec?: number
   /* ---------------- TMDB / AI / NAS ---------------- */
   tmdbKey?: string
@@ -555,6 +663,114 @@ export interface AppSettings {
   followNotify: boolean
   /** 后台检查间隔（分钟），可选 15 / 30 / 60，默认 30 */
   followInterval: number
+  /** Bangumi Access Token（只保存在本机设置，不上传） */
+  bangumiAccessToken?: string
+  /** 已验证的 Bangumi 用户名 */
+  bangumiUsername?: string
+  /** 自动同步追番：修改追番状态时写回 Bangumi，默认关闭 */
+  bangumiSyncEnable?: boolean
+  /** Bangumi 同步冲突策略：0 本地优先 / 1 Bangumi 优先 / 2 最新优先 */
+  bangumiSyncPriority?: BangumiSyncPriority
+  /** 上次 Bangumi 同步成功时间 */
+  bangumiSyncAt?: number
+  /** 跨设备进度同步：服务地址（不写默认值，由用户填） */
+  followSyncUrl?: string
+  /** 跨设备进度同步：用户名（与同步码配对校验，只保存在本机设置） */
+  followSyncUser?: string
+  /** 跨设备进度同步：同步码（只保存在本机设置） */
+  followSyncCode?: string
+  /** 跨设备进度同步：自动同步开关（默认开） */
+  followSyncOn?: boolean
+  /** 上次同步成功时间 */
+  followSyncAt?: number
+  /** 最近一次同步失败原因 */
+  followSyncError?: string
+}
+
+/** Bangumi 追番状态（与 Bangumi 收藏类型 1~5 一一对应） */
+export type BangumiStatus = 'want' | 'doing' | 'done' | 'hold' | 'drop'
+
+/** 本地保存的一条 Bangumi 追番条目 */
+export interface BangumiItem {
+  /** Bangumi 条目 id（subject_id） */
+  id: number
+  /** 展示片名，优先中文名 */
+  title: string
+  /** 原名 */
+  name: string
+  /** 中文名 */
+  nameCn: string
+  year: string
+  pic: string
+  /** Bangumi 评分 0~10，0 表示暂无 */
+  score: number
+  eps: number
+  status: BangumiStatus
+  /** 本地最近修改时间（毫秒时间戳） */
+  updatedAt: number
+  summary?: string
+}
+
+export interface BangumiListResult {
+  ok: boolean
+  items: BangumiItem[]
+  error?: string
+}
+
+/** 卡片长按查询 / 标记 Bangumi 状态用 */
+export interface BangumiCardRef {
+  name: string
+  year?: string
+  sub?: string
+  bangumiId?: number
+}
+
+export interface BangumiCardStatusResult {
+  ok: boolean
+  status: BangumiStatus | 'none'
+  /** 解析到的 Bangumi 条目 id */
+  id?: number
+  error?: string
+}
+
+/** Bangumi 同步冲突策略：0 本地优先 / 1 Bangumi 优先 / 2 最新优先 */
+export type BangumiSyncPriority = 0 | 1 | 2
+
+export interface BangumiSyncProgress {
+  message: string
+  current: number
+  total: number
+}
+
+export interface BangumiSyncState {
+  connected: boolean
+  username: string
+  enabled: boolean
+  priority: BangumiSyncPriority
+  syncing: boolean
+  lastSyncAt: number
+  lastError?: string
+  progress?: BangumiSyncProgress
+}
+
+export interface BangumiSyncResult {
+  ok: boolean
+  uploaded?: number
+  downloaded?: number
+  total?: number
+  error?: string
+  state?: BangumiSyncState
+}
+
+export interface BangumiTokenResult {
+  ok: boolean
+  username?: string
+  error?: string
+  state?: BangumiSyncState
+}
+
+export interface BangumiEvent {
+  state: BangumiSyncState
 }
 
 export interface AppInfo {
@@ -666,5 +882,6 @@ export const IPC = {
   doubanInterests: 'douban:interests',
   openExternal: 'app:open-external'
 } as const
+
 
 

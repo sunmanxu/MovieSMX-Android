@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useState } from 'react'
 import { useNavigate } from 'react-router-dom'
+import type { AppSettings, FollowSyncStatus } from '@shared/types'
 import { Icon } from '@/components/Icon'
 import { loadLibrary, loadSubs, refreshFollows, toast, updateSettings, useStore } from '@/store'
 import { fmtBytes } from '@/lib/format'
@@ -9,6 +10,7 @@ export type SettingsExtraSectionId =
   | 'play-extra'
   | 'danmaku-sources'
   | 'tmdb'
+  | 'progress-sync'
   | 'sync'
   | 'backup'
   | 'diagnostics'
@@ -125,7 +127,7 @@ function PlaySection({ sectionClass }: { sectionClass: SettingsSectionClass }): 
           <div className="kv-key">HLS 缓冲</div>
           <div className="kv-value">
             <div className="seg seg-inline">
-              {[30, 60, 120].map((n) => (
+              {[30, 60, 120, 240, 360].map((n) => (
                 <button key={n} type="button" className={buf === n ? 'on' : ''} onClick={() => updateSettings({ bufferSec: n })}>
                   {n} 秒
                 </button>
@@ -313,6 +315,234 @@ interface SyncCfg {
   interval: number
   lastAt: number
   lastResult: string
+}
+
+export function ProgressSyncSection({ sectionClass }: { sectionClass: SettingsSectionClass }): JSX.Element {
+  const settings = useStore((s) => s.settings)
+  const [url, setUrl] = useState(settings.followSyncUrl ?? '')
+  const [user, setUser] = useState(settings.followSyncUser ?? '')
+  const [code, setCode] = useState(settings.followSyncCode ?? '')
+  const [showUrl, setShowUrl] = useState(false)
+  const [showCode, setShowCode] = useState(false)
+  const [busy, setBusy] = useState(false)
+  const [note, setNote] = useState('')
+  const [stat, setStat] = useState<FollowSyncStatus | null>(null)
+  const enabled = settings.followSyncOn !== false
+
+  useEffect(() => {
+    setUrl(settings.followSyncUrl ?? '')
+  }, [settings.followSyncUrl])
+  useEffect(() => {
+    setUser(settings.followSyncUser ?? '')
+  }, [settings.followSyncUser])
+  useEffect(() => {
+    setCode(settings.followSyncCode ?? '')
+  }, [settings.followSyncCode])
+
+  const refresh = useCallback(async (): Promise<void> => {
+    try {
+      setStat(await window.api.progressSync.status())
+    } catch {
+      setStat(null)
+    }
+  }, [])
+
+  useEffect(() => {
+    void refresh()
+    return window.api.progressSync.onEvent(() => void refresh())
+  }, [refresh])
+
+  useEffect(() => {
+    void refresh()
+  }, [refresh, settings.followSyncAt, settings.followSyncOn])
+
+  const save = async (patch: { url?: string; user?: string; code?: string; on?: boolean }): Promise<void> => {
+    const next = await window.api.progressSync.set(patch)
+    const settingsPatch: Partial<AppSettings> = { followSyncError: '', followSyncAt: next.at, followSyncOn: next.enabled }
+    if (patch.url !== undefined) settingsPatch.followSyncUrl = next.url
+    if (patch.user !== undefined) settingsPatch.followSyncUser = patch.user.trim()
+    if (patch.code !== undefined) settingsPatch.followSyncCode = patch.code.trim()
+    await updateSettings(settingsPatch)
+    await refresh()
+  }
+
+  const runSync = async (): Promise<void> => {
+    if (busy) return
+    setBusy(true)
+    setNote('')
+    try {
+      await save({ url: url.trim(), user: user.trim(), code: code.trim() })
+      const r = await window.api.progressSync.now()
+      if (!r.ok) {
+        setNote(r.error ?? '同步失败')
+      } else {
+        await Promise.allSettled([
+          loadLibrary(),
+          refreshFollows({ reload: true, check: false, silent: true }),
+          loadSubs()
+        ])
+        setNote(`同步完成 · 本机共 ${r.total ?? r.pushed ?? 0} 条追剧/进度/订阅记录`)
+      }
+      await refresh()
+    } catch (e) {
+      setNote(`同步失败：${(e as Error)?.message || '未知错误'}`)
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  const lastAt = stat?.at || settings.followSyncAt || 0
+  const lastText = lastAt ? new Date(lastAt).toLocaleString('zh-CN', { hour12: false }) : '还没同步过'
+  const statusText = stat?.error
+    ? stat.error
+    : stat?.configured
+      ? `${stat.enabled ? '自动同步已开启' : '自动同步已关闭'} · 上次同步：${lastText}`
+      : '未启用 · 联系作者付费开通后获取用户名和同步码'
+  const errorText = stat?.error || (note && !note.startsWith('同步完成') ? note : '')
+
+  return (
+    <section className={sectionClass('progress-sync')}>
+      <div className="section-head">
+        <h3 className="section-title">MovieSMX 同步</h3>
+        <span className="section-more muted">手机、平板、电脑填同一个用户名和同步码，两者配对才能同步播放历史、继续观看、追剧列表和视频源（订阅源）</span>
+      </div>
+      <div className="panel ps-panel">
+        <div className="sync-intro">
+          <div className="sync-intro-title">
+            <Icon name="info" size={14} /> 什么是 MovieSMX 同步？
+          </div>
+          <p>
+            开启后会把播放历史、继续观看、追剧列表和视频源（订阅源）同步到 MovieSMX 官方服务器，手机、平板、电脑需要填同一个用户名和同步码，两者配对才能同步并自动对齐进度和片源。
+          </p>
+          <p>
+            这是可选的付费内测功能：如需启用，请联系作者付费开通（前 50 名 9.9 元/年，之后 12 元/年）并获取用户名和同步码，拿到后填入下方对应输入框即可。
+          </p>
+        </div>
+        <div className="kv">
+          <div className="kv-key">同步服务地址</div>
+          <div className="kv-value">
+            <div className="ps-input-row">
+              <input
+                className="input"
+                type={showUrl ? 'text' : 'password'}
+                value={url}
+                onChange={(e) => setUrl(e.target.value)}
+                placeholder="官方同步服务地址（联系作者获取）"
+                autoComplete="off"
+                autoCapitalize="off"
+                autoCorrect="off"
+                spellCheck={false}
+                disabled={busy}
+                aria-label="同步服务地址"
+              />
+              <button
+                type="button"
+                className="btn btn-sm ps-eye"
+                disabled={busy}
+                onClick={() => setShowUrl((v) => !v)}
+                aria-label={showUrl ? '隐藏同步服务地址' : '显示同步服务地址'}
+                title={showUrl ? '隐藏同步服务地址' : '显示同步服务地址'}
+              >
+                <Icon name={showUrl ? 'eye-off' : 'eye'} size={14} />
+              </button>
+            </div>
+          </div>
+        </div>
+        <div className="kv">
+          <div className="kv-key">用户名</div>
+          <div className="kv-value">
+            <div className="ps-input-row">
+              <input
+                className="input"
+                type="text"
+                value={user}
+                onChange={(e) => setUser(e.target.value)}
+                placeholder="开通时登记的用户名"
+                autoComplete="off"
+                autoCapitalize="off"
+                autoCorrect="off"
+                spellCheck={false}
+                disabled={busy}
+                aria-label="同步用户名"
+              />
+            </div>
+            <span className="muted ps-hint ps-line">
+              作者按用户名查询对应的同步码，用户名和同步码都匹配才能同步。
+            </span>
+          </div>
+        </div>
+        <div className="kv">
+          <div className="kv-key">同步码</div>
+          <div className="kv-value">
+            <div className="ps-input-row">
+              <input
+                className="input"
+                type={showCode ? 'text' : 'password'}
+                value={code}
+                onChange={(e) => setCode(e.target.value)}
+                placeholder="付费开通后向作者获取同步码"
+                autoComplete="off"
+                autoCapitalize="off"
+                autoCorrect="off"
+                spellCheck={false}
+                disabled={busy}
+                aria-label="同步码"
+              />
+              <button
+                type="button"
+                className="btn btn-sm ps-eye"
+                disabled={busy}
+                onClick={() => setShowCode((v) => !v)}
+                aria-label={showCode ? '隐藏同步码' : '显示同步码'}
+                title={showCode ? '隐藏同步码' : '显示同步码'}
+              >
+                <Icon name={showCode ? 'eye-off' : 'eye'} size={14} />
+              </button>
+            </div>
+          </div>
+        </div>
+        <div className="kv">
+          <div className="kv-key">自动同步</div>
+          <div className="kv-value sync-auto-row">
+            <button
+              type="button"
+              role="switch"
+              aria-checked={enabled}
+              aria-label="追剧、进度与视频源自动同步"
+              className={`switch${enabled ? ' on' : ''}`}
+              disabled={busy}
+              onClick={() => void save({ url: url.trim(), user: user.trim(), code: code.trim(), on: !enabled })}
+            >
+              <span />
+            </button>
+            <span className="muted ps-hint">同步服务地址、用户名和同步码三项填完整后，开机、回到软件、播放进度、追剧列表或订阅源有改动时自动同步，平时每 5 分钟看一次；也可以随时点「立即同步」。</span>
+          </div>
+        </div>
+        <div className="kv">
+          <div className="kv-key">同步进度</div>
+          <div className="kv-value">
+            <div className="sync-manual-row">
+              <button
+                type="button"
+                className="btn btn-primary btn-sm"
+                disabled={busy}
+                onClick={() => void runSync()}
+              >
+                {busy ? <span className="spin" /> : <Icon name="refresh" size={14} />} 立即同步
+              </button>
+            </div>
+            <span className={`muted ps-status ps-line${errorText ? ' is-error' : ''}${stat?.error ? ' selectable' : ''}`}>
+              {statusText}
+            </span>
+            <span className="muted ps-hint ps-line">
+              同步播放历史（看到哪一集、播放到哪一秒，即「继续观看」）、追剧列表与已看集数、暂停状态、删除记录，以及新增或删除的订阅源（视频源）。内置源各端自带，隐私空间的隐藏订阅不上传；收藏、下载不受影响。
+            </span>
+          </div>
+        </div>
+        {note ? <div className={`ps-note${errorText ? ' is-error' : ''} selectable`}>{note}</div> : null}
+      </div>
+    </section>
+  )
 }
 
 function SyncSection({ sectionClass }: { sectionClass: SettingsSectionClass }): JSX.Element {
@@ -603,12 +833,15 @@ function DiagnosticsSection({ sectionClass }: { sectionClass: SettingsSectionCla
                     <span className="diag-h-name">{h.name}</span>
                     <span className="diag-h-site">{h.siteName}</span>
                     <span className="diag-h-ms">{h.ok ? `${h.ms} ms` : h.error || '不可用'}</span>
+                    {typeof h.hitRate === 'number' ? (
+                      <span className="muted diag-h-hit">播放命中 {Math.round(h.hitRate * 100)}%</span>
+                    ) : null}
                   </div>
                 ))}
               </div>
             </>
           ) : (
-            <div className="muted diag-tip">测一遍所有订阅站点的可用性和延迟，结果只保存在当前页面</div>
+            <div className="muted diag-tip">测一遍所有启用订阅站点的接口可用性、延迟和采样播放结果，结果会写入本机片源健康档案，用于排序和自动隐藏</div>
           )}
         </div>
 
@@ -701,6 +934,7 @@ function DiagnosticsSection({ sectionClass }: { sectionClass: SettingsSectionCla
                       <span className="diag-rel-date">
                         {r.publishedAt ? new Date(r.publishedAt).toLocaleDateString('zh-CN') : ''}
                         {r.size ? ` · ${fmtBytes(r.size)}` : ''}
+                        {typeof r.downloads === 'number' ? ` · 下载 ${r.downloads} 次` : ''}
                       </span>
                     </div>
                     {r.notes ? <div className="diag-rel-notes">{r.notes.slice(0, 240)}</div> : null}

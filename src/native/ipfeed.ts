@@ -1,22 +1,18 @@
 import type { Vod } from '@shared/types'
-import { ipKeywords, ipTagOf } from '@shared/ipdb'
+import { ipKeywords, ipTagOf, type IpTag } from '@shared/ipdb'
 import { searchSite } from './cms'
 import { activeSites } from './service'
 import { JsonFile } from './store'
 import { staticIpPool } from './ipstatic'
 
 /**
- * 漫威 / DC 分类的片池（逻辑与桌面版 ipfeed.ts 一致）。
+ * 漫威 / DC 分类片池（与桌面版 ipfeed.ts 对齐）。
  *
- * 采集站没有「漫威」「DC」这种分类，只能拿系列名去各站搜索接口搜一遍，
- * 再用内置规则表（@shared/ipdb）核对片名，认准了才收。
- *
- * 扫描切成小份：每次前端来问，就顺手多扫几个关键词（最多 6 个），
- * 扫完一份立刻返回，界面边扫边出片，进度不回退。
- *
- * 和桌面版唯一的区别：封面优先用打进包里的内置封面池（public/ipcovers，
- * 文件名就是原图 URL 的 sha1），命中就把 pic 直接指到本地文件 —— 零网络、零灰块。
- * 没命中的照旧走图床原图。
+ * 现在包里已经焊死了完整的 255 部片单（漫威 140 / DC 115，全部有精确日期与宇宙），
+ * 打开页面直接返回，不再先扫线上导致首屏只有一部分片子。
+ * 内置池始终作为全集底座；用户手动「重扫」时把线上搜到的真片源按同一部片
+ * 覆盖到对应条目上（点击可直达真站点），没搜到的继续用内置搜索兜底。
+ * 因此无论线上扫到多少，片池数量始终稳定为 140 / 115。
  */
 
 type Owner = 'marvel' | 'dc'
@@ -26,10 +22,7 @@ interface Pool {
   items: Vod[]
 }
 
-const TTL = 12 * 3600_000
-/** 扫几个站：5 个刚好覆盖到能用的站，又不会把请求量拉爆 */
 const SCAN_SITES = 4
-/** 一次调用扫几个关键词 */
 const BATCH = 6
 
 let cache: JsonFile<Record<string, Pool>> | null = null
@@ -59,7 +52,6 @@ async function loadCoverMap(): Promise<Record<string, string> | null> {
 
 function sha1Hex(text: string): Promise<string> {
   const bytes = new TextEncoder().encode(text)
-  // WebView 的 crypto.subtle 在 http://localhost 下可用；万一没有就退回不下本地图
   if (!globalThis.crypto?.subtle) return Promise.resolve('')
   return crypto.subtle.digest('SHA-1', bytes).then((buf) =>
     [...new Uint8Array(buf)].map((b) => b.toString(16).padStart(2, '0')).join('')
@@ -76,17 +68,47 @@ async function bundledCover(url: string): Promise<string> {
   return ext ? `/ipcovers/${hash}.${ext}` : ''
 }
 
-/* ------------------------------------------------ 扫描 */
+/* ------------------------------------------------ 合并 */
 
-function dedupe(list: Vod[]): Vod[] {
-  const merged = new Map<string, Vod>()
-  for (const v of list) {
-    const k = `${v.ip?.owner}|${v.ip?.series}|${v.ip?.no}|${v.year ?? ''}`
-    const had = merged.get(k)
-    if (!had || (!had.pic && v.pic)) merged.set(k, v)
-  }
-  return [...merged.values()]
+/** 与编年史相同的去重 key：同一部片 / 同一季只留一条 */
+function keyOf(tag: IpTag): string {
+  return `${tag.owner}|${tag.series}|${tag.kind}|${tag.no}|${tag.year ?? ''}`
 }
+
+/** 把旧缓存里的条目用最新规则重新打标，并尽量换成本地封面 */
+async function normalizeLive(owner: Owner, list: Vod[]): Promise<Vod[]> {
+  const out: Vod[] = []
+  for (const v of list) {
+    if (!v || !v.name || !v.siteId || !v.vodId || v.siteId === 'ipstatic') continue
+    const tag = ipTagOf(v.name, v.year, v.typeName)
+    if (!tag || tag.owner !== owner) continue
+    const local = await bundledCover(v.pic || '')
+    out.push({ ...v, ip: tag, pic: local || v.pic })
+  }
+  return out
+}
+
+/**
+ * 以随包 255 部片单为底座，把线上扫到的真片源覆盖进去。
+ * 只覆盖底座里已有的 key，保证片池数量与 PC 完全一致。
+ */
+async function buildPool(owner: Owner, live: Vod[]): Promise<Vod[]> {
+  const base = await staticIpPool(owner)
+  const map = new Map<string, Vod>()
+  for (const v of base) if (v.ip) map.set(keyOf(v.ip), v)
+  for (const v of live) {
+    if (!v.ip) continue
+    const k = keyOf(v.ip)
+    const had = map.get(k)
+    if (!had) continue
+    // 优先保留底座里的本地封面，避免线上图床挂了出现灰块
+    const localPic = had.pic?.startsWith('/ipcovers/') ? had.pic : ''
+    map.set(k, localPic ? { ...v, pic: localPic } : v)
+  }
+  return [...map.values()]
+}
+
+/* ------------------------------------------------ 手动重扫 */
 
 function withTimeout<T>(p: Promise<T>, ms: number, fallback: T | null): Promise<T | null> {
   return Promise.race([
@@ -98,7 +120,7 @@ function withTimeout<T>(p: Promise<T>, ms: number, fallback: T | null): Promise<
 const deadSites = new Set<string>()
 
 function pickSites(): { id: string; name: string; api: string }[] {
-  const all = activeSites()
+  const all = activeSites().filter((s) => !s.kind || s.kind === 'cms')
   const alive = all.filter((s) => !deadSites.has(s.id))
   return (alive.length >= 2 ? alive : all).slice(0, SCAN_SITES)
 }
@@ -156,7 +178,7 @@ async function bite(st: ScanState): Promise<void> {
 
   if (st.cursor >= st.keywords.length) {
     const f = await store()
-    f.update((all) => ({ ...all, [st.owner]: { at: Date.now(), items: dedupe(st.items) } }))
+    f.update((all) => ({ ...all, [st.owner]: { at: Date.now(), items: st.items } }))
     scans.delete(st.owner)
   }
 }
@@ -166,107 +188,62 @@ export interface IpFeedResult {
   running: boolean
   done: number
   total: number
-  /** 缓存时间戳，0 表示还没扫过 */
+  /** 上次线上重扫的时间戳，0 表示从没扫过 */
   at: number
-  /** 这批是包里焊着的片单（线上没搜到 / 断网时的兜底） */
+  /** 当前片池完全没有线上真片源，显示的是随包内置片单 */
   offline?: boolean
 }
 
 /**
- * 线上一条都没扫到（断网、片源全挂、或者刚从冷启动打开）就先铺内置片单，
- * 至少海报墙是满的；等扫到了真卡片再自然换掉。
+ * 前端入口：
+ * - 平时直接返回随包完整片池 + 已有线上缓存（秒开、数量稳定）
+ * - force=true 时清空旧扫描，按批扫线上；扫描期间前端继续轮询推进进度
  */
-async function fallback(owner: Owner, items: Vod[]): Promise<{ items: Vod[]; offline: boolean }> {
-  if (items.length) return { items, offline: false }
-  const pack = await staticIpPool(owner)
-  return { items: pack, offline: pack.length > 0 }
-}
-
-/**
- * 内置片单在台上时，隔一会儿再试一遍线上 —— 断网打开、之后连上网，
- * 页面自己就能换回真卡片，不用手动点「重扫」。
- * 两次重试至少隔 25 秒：轮询是 250ms 一次，不挡一下会空转。
- */
-const RETRY_GAP = 25_000
-const retryNext = new Map<Owner, number>()
-
-/** 前端轮询入口：有新鲜缓存就直接给，没有就顺手扫一小批再给 */
 export async function ipFeed(owner: Owner, force = false): Promise<IpFeedResult> {
   const f = await store()
-  const pool = f.get()[owner]
-  if (!force && pool && Date.now() - pool.at < TTL) {
-    const r = await fallback(owner, pool.items)
-    if (r.offline) {
-      // 缓存里一条真片都没有：当成还没扫过，到点再试一轮，别让内置片单焊死在这儿
-      if (Date.now() >= (retryNext.get(owner) ?? 0)) {
-        retryNext.set(owner, Date.now() + RETRY_GAP)
-        scans.delete(owner)
-        f.update((all) => {
-          const next = { ...all }
-          delete next[owner]
-          return next
-        })
-        return { items: r.items, running: true, done: 0, total: 0, at: pool.at, offline: true }
-      }
-      return { items: r.items, running: true, done: 0, total: 0, at: pool.at, offline: true }
-    }
-    retryNext.delete(owner)
-    return { items: r.items, running: false, done: 0, total: 0, at: pool.at }
-  }
 
   if (force) {
     scans.delete(owner)
-    retryNext.delete(owner)
-    f.update((all) => {
-      const next = { ...all }
-      delete next[owner]
-      return next
-    })
-  }
-
-  const st = stateOf(owner)
-  await bite(st)
-
-  const fresh = f.get()[owner]
-  if (!scans.has(owner) && fresh) {
-    const r = await fallback(owner, fresh.items)
-    if (r.offline) {
-      // 这一轮扫下来一条真片都没有：同样当成没扫过，到点再试
-      if (Date.now() >= (retryNext.get(owner) ?? 0)) {
-        retryNext.set(owner, Date.now() + RETRY_GAP)
-        scans.delete(owner)
-        f.update((all) => {
-          const next = { ...all }
-          delete next[owner]
-          return next
-        })
-      }
-      return {
-        items: r.items,
-        running: true,
-        done: 0,
-        total: st.keywords.length,
-        at: fresh.at,
-        offline: true
-      }
-    }
-    retryNext.delete(owner)
+    const st = stateOf(owner)
+    await bite(st)
+    const fresh = scans.has(owner)
+      ? st.items
+      : f.get()[owner]?.items ?? []
+    const items = await buildPool(owner, fresh)
     return {
-      items: r.items,
-      running: false,
-      done: st.keywords.length,
+      items,
+      running: scans.has(owner),
+      done: Math.min(st.cursor, st.keywords.length),
       total: st.keywords.length,
-      at: fresh.at
+      at: f.get()[owner]?.at ?? 0,
+      offline: fresh.length === 0
     }
   }
-  const r = await fallback(owner, dedupe(st.items))
-  if (!r.offline) retryNext.delete(owner)
+
+  // 正在手动重扫：每次轮询推进一批，并把已扫到的真片源覆盖进底座
+  const active = scans.get(owner)
+  if (active) {
+    await bite(active)
+    const fresh = scans.has(owner) ? active.items : f.get()[owner]?.items ?? []
+    const items = await buildPool(owner, fresh)
+    return {
+      items,
+      running: scans.has(owner),
+      done: Math.min(active.cursor, active.keywords.length),
+      total: active.keywords.length,
+      at: scans.has(owner) ? 0 : f.get()[owner]?.at ?? 0,
+      offline: fresh.length === 0
+    }
+  }
+
+  const saved = (await normalizeLive(owner, f.get()[owner]?.items ?? []))
+  const items = await buildPool(owner, saved)
   return {
-    items: r.items,
-    running: true,
-    done: Math.min(st.cursor, st.keywords.length),
-    total: st.keywords.length,
-    at: 0,
-    offline: r.offline
+    items,
+    running: false,
+    done: 0,
+    total: 0,
+    at: f.get()[owner]?.at ?? 0,
+    offline: saved.length === 0
   }
 }

@@ -26,6 +26,7 @@ function normName(s: string): string {
 /** 采集站简介里的「暂无简介」不算简介，压成一行给平板横屏 Hero 展示 */
 function cleanSynopsis(raw: string | undefined): string {
   const text = tidyText(String(raw ?? ''))
+    .replace(/暂无内容/g, '')
     .replace(/\s*\n+\s*/g, ' ')
     .replace(/\s{2,}/g, ' ')
     .trim()
@@ -130,6 +131,7 @@ export function TodayHero({ list, cat = 'picks', eyebrow, resumeOnly = false }: 
   const introInflight = useRef<Set<string>>(new Set())
   const inflight = useRef<Set<string>>(new Set())
   const loadedKeys = useRef<Set<string>>(new Set())
+  const activePickKeys = useRef<Set<string>>(new Set())
   const mounted = useRef(true)
   const swipeRef = useRef<{ id: number; x: number; y: number; axis: '' | 'h' | 'v' } | null>(null)
   const suppressClick = useRef(false)
@@ -144,6 +146,7 @@ export function TodayHero({ list, cat = 'picks', eyebrow, resumeOnly = false }: 
       : null
   )
   const picksKey = picks.map((v) => `${v.siteId}:${v.vodId}`).join('|')
+  const pickKeys = useMemo(() => new Set(picks.map((v) => `${v.siteId}-${v.vodId}`)), [picks])
   const backdrop = vodKey ? backdrops[vodKey] ?? '' : ''
   const loaded = Boolean(backdrop)
   const inlineIntro = cleanSynopsis(vod?.content)
@@ -164,11 +167,11 @@ export function TodayHero({ list, cat = 'picks', eyebrow, resumeOnly = false }: 
         return new Promise<boolean>((resolve) => {
           const img = new Image()
           img.onload = () => {
-            loadedKeys.current.add(key)
-            if (mounted.current) {
+            if (activePickKeys.current.has(key)) loadedKeys.current.add(key)
+            if (mounted.current && activePickKeys.current.has(key)) {
               setBackdrops((prev) => (prev[key] ? prev : { ...prev, [key]: r.url }))
             }
-            resolve(true)
+            resolve(activePickKeys.current.has(key))
           }
           img.onerror = () => resolve(false)
           img.src = r.url
@@ -197,6 +200,31 @@ export function TodayHero({ list, cat = 'picks', eyebrow, resumeOnly = false }: 
     window.addEventListener('blur', reset)
     return () => window.removeEventListener('blur', reset)
   }, [])
+
+  /* 切分类时清掉旧分类的横图/简介缓存，避免旧 blob 回收后又被拿来显示 */
+  useEffect(() => {
+    activePickKeys.current = pickKeys
+    for (const k of Array.from(loadedKeys.current)) {
+      if (!pickKeys.has(k)) loadedKeys.current.delete(k)
+    }
+    for (const k of Array.from(inflight.current)) {
+      if (!pickKeys.has(k)) inflight.current.delete(k)
+    }
+    setBackdrops((prev) => {
+      const keys = Object.keys(prev)
+      if (!keys.length || keys.every((k) => pickKeys.has(k))) return prev
+      const next: Record<string, string> = {}
+      for (const k of keys) if (pickKeys.has(k)) next[k] = prev[k]
+      return next
+    })
+    setIntros((prev) => {
+      const keys = Object.keys(prev)
+      if (!keys.length || keys.every((k) => pickKeys.has(k))) return prev
+      const next: Record<string, string> = {}
+      for (const k of keys) if (pickKeys.has(k)) next[k] = prev[k]
+      return next
+    })
+  }, [pickKeys])
 
   useEffect(() => {
     setActive(0)
@@ -482,7 +510,8 @@ export function TodayHero({ list, cat = 'picks', eyebrow, resumeOnly = false }: 
         </div>
       </section>
 
-      {dock}
+      {/* 继续播放只在精选好片展示，电影/剧集/综艺/动漫等分类不再塞这张卡 */}
+      {cat === 'picks' ? dock : null}
     </>
   )
 }

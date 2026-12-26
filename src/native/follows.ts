@@ -1,7 +1,8 @@
 import { Capacitor, registerPlugin } from '@capacitor/core'
 import type { FollowItem, HistoryItem, VodDetail } from '@shared/types'
 import { activeSites, detail } from './service'
-import { followsStore, getSettings, libStore, settingsStore } from './stores'
+import { followTombStore, followsStore, getSettings, libStore, settingsStore } from './stores'
+import { notifyLocalProgressChange } from './progressSync'
 
 /** 原生侧：后台 JobScheduler 检查 + 通知权限/通知栏 */
 interface FollowNativeApi {
@@ -99,6 +100,8 @@ export function addFollow(input: FollowInput): FollowResult {
     return { ok: false, error: '电影类内容不参与追剧更新提醒', follows: listFollows() }
   }
   const now = Date.now()
+  // 重新追同一部剧：清掉之前的删除墓碑，否则别的设备会把它当已删除
+  clearFollowTomb(input.siteId, input.vodId)
   const list = followsStore.get()
   const nk = normName(name)
   const existing = list.find(
@@ -127,11 +130,13 @@ export function addFollow(input: FollowInput): FollowResult {
             latestCount: Math.max(f.latestCount, latest),
             seenCount: Math.max(f.seenCount, watched),
             lastCheckAt: now,
+            updatedAt: now,
             error: undefined
           }
         : f
     )
     followsStore.set(next)
+    notifyLocalProgressChange()
     return { ok: true, existed: true, follows: sortFollows(next) }
   }
   const item: FollowItem = {
@@ -150,40 +155,70 @@ export function addFollow(input: FollowInput): FollowResult {
     readCount: latest,
     notifiedCount: latest,
     lastRemarks: input.remarks || '',
-    lastCheckAt: now
+    lastCheckAt: now,
+    updatedAt: now
   }
   next = [item, ...list]
   followsStore.set(next)
+  notifyLocalProgressChange()
   return { ok: true, existed: false, follows: sortFollows(next) }
 }
 
 export function removeFollow(siteId: string, vodId: string): FollowItem[] {
-  const next = followsStore.get().filter((f) => !(f.siteId === siteId && f.vodId === vodId))
-  followsStore.set(next)
+  const list = followsStore.get()
+  const removed = list.some((f) => f.siteId === siteId && f.vodId === vodId)
+  const next = list.filter((f) => !(f.siteId === siteId && f.vodId === vodId))
+  if (removed) {
+    followTombStore.update((cur) => ({ ...(cur || {}), [`${siteId}|${vodId}`]: Date.now() }))
+    followsStore.set(next)
+    notifyLocalProgressChange()
+  }
   return sortFollows(next)
 }
 
 export function muteFollow(siteId: string, vodId: string, muted: boolean): FollowItem[] {
-  const next = followsStore.get().map((f) =>
-    f.siteId === siteId && f.vodId === vodId ? { ...f, muted } : f
-  )
-  followsStore.set(next)
+  const now = Date.now()
+  let changed = false
+  const next = followsStore.get().map((f) => {
+    if (f.siteId !== siteId || f.vodId !== vodId) return f
+    if (Boolean(f.muted) === muted) return f
+    changed = true
+    return { ...f, muted, paused: muted, updatedAt: now }
+  })
+  if (changed) {
+    followsStore.set(next)
+    notifyLocalProgressChange()
+  }
   return sortFollows(next)
 }
 
 /** 用户点了“标记已看”：清红点，并把已看进度推进到最新集 */
 export function markFollowRead(siteId: string, vodId: string): FollowItem[] {
-  const next = followsStore.get().map((f) =>
-    f.siteId === siteId && f.vodId === vodId
-      ? {
-          ...f,
-          readCount: f.latestCount,
-          seenCount: Math.max(f.seenCount, f.latestCount)
-        }
-      : f
-  )
-  followsStore.set(next)
+  const now = Date.now()
+  let changed = false
+  const next = followsStore.get().map((f) => {
+    if (f.siteId !== siteId || f.vodId !== vodId) return f
+    const readCount = f.latestCount
+    const seenCount = Math.max(f.seenCount, f.latestCount)
+    if (f.readCount === readCount && f.seenCount === seenCount) return f
+    changed = true
+    return { ...f, readCount, seenCount, updatedAt: now }
+  })
+  if (changed) {
+    followsStore.set(next)
+    notifyLocalProgressChange()
+  }
   return sortFollows(next)
+}
+
+function clearFollowTomb(siteId: string, vodId: string): void {
+  const key = `${siteId}|${vodId}`
+  const cur = followTombStore.get()
+  if (cur && Object.prototype.hasOwnProperty.call(cur, key)) {
+    const next = { ...cur }
+    delete next[key]
+    followTombStore.set(next)
+  }
 }
 
 let checking: Promise<FollowItem[]> | null = null
@@ -196,6 +231,7 @@ export async function checkFollows(): Promise<FollowItem[]> {
     if (!list.length) return []
     const history = libStore.get().history
     const now = Date.now()
+    const beforeMap = new Map(list.map((f) => [`${f.siteId}|${f.vodId}`, f]))
     const results = await Promise.all(
       list.map(async (f): Promise<FollowItem> => {
         if (!f.siteId || !f.vodId) {
@@ -221,8 +257,9 @@ export async function checkFollows(): Promise<FollowItem[]> {
           const seen = Math.max(f.seenCount || 0, watched)
           const oldRead = typeof f.readCount === 'number' ? f.readCount : old
           // 已经看到最新集：视为已知晓，自动清掉红点
-          const read = seen >= latest ? Math.max(oldRead, latest) : oldRead
+          const read = Math.min(seen >= latest ? Math.max(oldRead, latest) : oldRead, latest)
           const grew = latest > old
+          const progressChanged = seen !== (f.seenCount || 0) || read !== oldRead
           return {
             ...f,
             api: site?.api || f.api || '',
@@ -231,11 +268,11 @@ export async function checkFollows(): Promise<FollowItem[]> {
             typeName: f.typeName || d.typeName || '',
             latestCount: latest,
             seenCount: seen,
-            readCount: Math.min(read, latest),
+            readCount: read,
             notifiedCount: Math.min(Math.max(f.notifiedCount || old, 0), latest),
             lastRemarks: d.remarks || f.lastRemarks || '',
             lastCheckAt: now,
-            updatedAt: grew ? now : f.updatedAt,
+            updatedAt: grew || progressChanged ? now : f.updatedAt,
             error: undefined
           }
         } catch (err) {
@@ -246,6 +283,18 @@ export async function checkFollows(): Promise<FollowItem[]> {
     )
     followsStore.set(results)
     await followsStore.flush()
+    const material = results.some((r) => {
+      const b = beforeMap.get(`${r.siteId}|${r.vodId}`)
+      if (!b) return true
+      return (
+        r.latestCount !== b.latestCount ||
+        r.seenCount !== b.seenCount ||
+        r.readCount !== b.readCount ||
+        (r.updatedAt || 0) !== (b.updatedAt || 0) ||
+        Boolean(r.muted) !== Boolean(b.muted)
+      )
+    })
+    if (material) notifyLocalProgressChange()
     return sortFollows(results)
   })()
   try {

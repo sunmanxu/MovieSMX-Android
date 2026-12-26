@@ -3,6 +3,15 @@ import type {
   AiChatMessage,
   AppInfo,
   AppSettings,
+  BangumiCardRef,
+  BangumiCardStatusResult,
+  BangumiEvent,
+  BangumiListResult,
+  BangumiStatus,
+  BangumiSyncPriority,
+  BangumiSyncResult,
+  BangumiSyncState,
+  BangumiTokenResult,
   BackupPayload,
   Credit,
   DanmakuHit,
@@ -11,6 +20,8 @@ import type {
   NasEntry,
   PrivacyStatus,
   ReleaseItem,
+  ReleaseList,
+  ReleaseRepo,
   SiteHealth,
   DanmakuHit,
   DanmakuResult,
@@ -22,6 +33,9 @@ import type {
   FavoriteItem,
   FilmMeta,
   FollowItem,
+  FollowSyncResult,
+  FollowSyncStatus,
+  ProgressSyncEvent,
   HistoryGroup,
   HistoryItem,
   CatFeed,
@@ -55,6 +69,19 @@ declare global {
       doubanCardStatus: (ref: DoubanCardRef) => Promise<DoubanCardStatusResult>
       /** 卡片长按菜单：写回豆瓣标记（none 为取消标记） */
       doubanCardMark: (ref: DoubanCardRef, status: DoubanStatus | 'none') => Promise<DoubanCardStatusResult>
+      /** Bangumi 追番同步：账号 / 偏好 / 本地列表 / 同步 / 长按标记 */
+      bangumi: {
+        status: () => Promise<BangumiSyncState>
+        saveToken: (token: string) => Promise<BangumiTokenResult>
+        setEnabled: (enabled: boolean) => Promise<BangumiTokenResult>
+        setPriority: (priority: BangumiSyncPriority | number) => Promise<BangumiSyncState>
+        logout: () => Promise<BangumiTokenResult>
+        list: () => Promise<BangumiListResult>
+        syncNow: () => Promise<BangumiSyncResult>
+        cardStatus: (ref: BangumiCardRef) => Promise<BangumiCardStatusResult>
+        cardMark: (ref: BangumiCardRef, status: BangumiStatus) => Promise<BangumiCardStatusResult>
+        onEvent: (fn: (event: BangumiEvent) => void) => () => void
+      }
       subs: {
         list: () => Promise<Subscription[]>
         all: () => Promise<Subscription[]>
@@ -63,6 +90,18 @@ declare global {
         toggle: (id: string, enabled: boolean) => Promise<Subscription[]>
         sync: (id: string) => Promise<Subscription>
         syncAll: () => Promise<Subscription[]>
+        configUrl: (id: string) => Promise<string>
+        /** 已持久化的片源健康状态 */
+        health: () => Promise<SiteHealth[]>
+        /** 一键批量测源：接口测活 + 采样播放预检，带进度回调 */
+        checkHealth: (
+          onProgress?: (done: number, total: number, current: SiteHealth) => void
+        ) => Promise<SiteHealth[]>
+        /** 恢复被自动隐藏的源 */
+        resetHealth: (id: string) => Promise<SiteHealth | undefined>
+        /** 真实起播预检结果，用于累计播放命中率 */
+        reportPlay: (siteId: string, ok: boolean, error?: string, ms?: number) => Promise<SiteHealth>
+        pickFile: () => Promise<Subscription>
       }
       home: () => Promise<HomeSection[]>
       homeCached: () => Promise<HomeSection[]>
@@ -83,15 +122,29 @@ declare global {
       categoryFeed: (
         bucket: CatKey,
         page: number,
-        onPartial?: (feed: CatFeed) => void
+        onPartial?: (feed: CatFeed) => void,
+        filter?: Partial<import('@shared/catfilter').CatFilter>
       ) => Promise<CatFeed>
       /** 精选好片：跨榜单抽一屏名作；每搜完一批回调一次，先出的先铺 */
       curatedMix: (n: number, salt: number, onPartial?: (list: Vod[]) => void) => Promise<Vod[]>
+      /** 分类页外部榜单：豆瓣 / Bangumi / AniList */
+      ranking: (id: string, force?: boolean) => Promise<import('@shared/ranking').RankingChart>
+      /** 外部榜单片名快搜本地片源（只用于大卡迷你海报补齐） */
+      rankingResolve: (
+        queries: { names: string[]; year?: string; translate?: boolean }[]
+      ) => Promise<(Vod | null)[]>
       search: (wd: string, streamId?: string) => Promise<VodBundle[]>
+      /** 搜索框输入联想：各站点并发补全片名 */
+      suggest: (wd: string) => Promise<string[]>
       onSearchChunk: (fn: (streamId: string, bundles: VodBundle[]) => void) => () => void
       detail: (siteId: string, vodId: string) => Promise<VodDetail | null>
       play: (siteId: string, vodId: string, name?: string) => Promise<PlayPayload>
-      others: (siteId: string, vodId: string, name: string) => Promise<Vod[]>
+      others: (
+        siteId: string,
+        vodId: string,
+        name: string,
+        onPartial?: (list: Vod[]) => void
+      ) => Promise<Vod[]>
       danmaku: (name: string, epLabel: string, epIndex: number) => Promise<DanmakuResult>
       danmakuSearch: (keyword: string) => Promise<DanmakuHit[]>
       danmakuPick: (
@@ -113,6 +166,12 @@ declare global {
         url: string,
         referer?: string
       ) => Promise<{ ok: boolean; url?: string; direct?: boolean; error?: string; parseName?: string }>
+      /** 安卓端：探测某条线路当前是否可播（详情页其它片源 / 起播浮层排序用） */
+      probeLine?: (
+        siteId: string,
+        vodId: string,
+        lineIndex: number
+      ) => Promise<{ ok: boolean; reason?: string }>
       meta: {
         detail: (name: string, year: string) => Promise<FilmMeta | null>
         comments: (name: string, year: string) => Promise<DoubanComment[]>
@@ -158,9 +217,20 @@ declare global {
         requestPermission: () => Promise<{ permitted: boolean }>
         openSettings: () => Promise<void>
       }
+      /** 跨设备进度同步：播放历史 / 继续观看 / 追剧列表（与 PC 共用同步服务） */
+      progressSync: {
+        status: () => Promise<FollowSyncStatus>
+        set: (patch: { url?: string; user?: string; code?: string; on?: boolean }) => Promise<FollowSyncStatus>
+        now: () => Promise<FollowSyncResult>
+        notify: () => Promise<void>
+        start: () => Promise<void>
+        trigger: () => Promise<FollowSyncResult>
+        onEvent: (fn: (event: ProgressSyncEvent) => void) => () => void
+      }
       live: (refresh?: boolean) => Promise<LiveGroup[]>
       update: {
         check: () => Promise<UpdateInfo>
+        releases: (which: ReleaseRepo, force?: boolean) => Promise<ReleaseList>
         download: (info: UpdateInfo) => Promise<{ ok: boolean; path?: string; error?: string }>
         install: (file: string) => Promise<{ ok: boolean; error?: string }>
         onProgress: (fn: (p: UpdateProgress) => void) => () => void
@@ -312,7 +382,9 @@ declare global {
         ) => Promise<NasEntry[]>
       }
       diagnostics: {
-        siteHealth: () => Promise<SiteHealth[]>
+        siteHealth: (
+          onProgress?: (done: number, total: number, current: SiteHealth) => void
+        ) => Promise<SiteHealth[]>
         cacheInfo: () => Promise<{ keys: number; bytes: number; images: number }>
         clearCaches: () => Promise<{ clearedKeys: number; clearedImages: number; message: string }>
         crashList: () => Promise<{ at: number; msg: string; stack?: string }[]>
@@ -376,5 +448,6 @@ declare global {
 }
 
 export {}
+
 
 

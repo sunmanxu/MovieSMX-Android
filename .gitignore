@@ -11,3 +11,5 @@ android/.idea/
 android/app/src/main/assets/public/
 .DS_Store
 .vscode/
+.internal-sources.json
+release-internal/

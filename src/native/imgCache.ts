@@ -23,6 +23,10 @@ const DISK_INDEX_KEY = 'smx.cover.disk.v1'
 const MAX_DISK = 700
 const MAX_DISK_BYTES = 80 * 1024 * 1024
 const MAX_ONE_BYTES = 6 * 1024 * 1024
+/** 封面请求超时收短：死图床不能长时间占住全局 6 个封面下载位 */
+const COVER_TIMEOUT_MS = 5000
+/** 某个图床连续连不上后先熔断，避免同一批封面反复 5 秒超时堵队列 */
+const HOST_DOWN_COOLDOWN_MS = 5 * 60_000
 
 interface DiskEntry {
   /** 缓存文件名（不含目录） */
@@ -36,7 +40,64 @@ interface DiskEntry {
 const mem = new Map<string, string>()
 const pending = new Map<string, Promise<string>>()
 const failed = new Set<string>()
+const hostDown = new Map<string, number>()
 let cacheGen = 0
+
+function hostOf(url: string): string {
+  try {
+    return new URL(url).hostname.toLowerCase()
+  } catch {
+    return ''
+  }
+}
+
+/** Bangumi 图床统一走国内可直连镜像，镜像失效时按顺序切备用域名 */
+const BGM_IMAGE_HOSTS = ['lain.agm.lat', 'lain.chii.sarl', 'bgmimg.anibt.net', 'lain.bgm.tv']
+const BGM_IMAGE_HOST_SET = new Set(BGM_IMAGE_HOSTS)
+
+/** 图床按需带 Referer：豆瓣图不带来源页会直接回 418 */
+function refererFor(url: string): string | undefined {
+  const host = hostOf(url)
+  if (!host) return undefined
+  if (host === 'doubanio.com' || host.endsWith('.doubanio.com')) return 'https://movie.douban.com/'
+  if (host === 'hdslb.com' || host.endsWith('.hdslb.com')) return 'https://www.bilibili.com/'
+  if (host === 'bgm.tv' || host.endsWith('.bgm.tv') || BGM_IMAGE_HOST_SET.has(host)) {
+    return 'https://bgm.tv/'
+  }
+  return undefined
+}
+
+function coverCandidates(url: string): string[] {
+  let u: URL
+  try {
+    u = new URL(url)
+  } catch {
+    return [url]
+  }
+  const host = u.hostname.toLowerCase()
+  if (!BGM_IMAGE_HOST_SET.has(host)) return [url]
+  const out: string[] = []
+  for (const h of BGM_IMAGE_HOSTS) {
+    const next = new URL(url)
+    next.hostname = h
+    const s = next.toString()
+    if (!out.includes(s)) out.push(s)
+  }
+  return out
+}
+
+export function isNativeHostDown(url: string): boolean {
+  const host = hostOf(url)
+  if (!host) return false
+  const until = hostDown.get(host) ?? 0
+  return until > Date.now()
+}
+
+function markHostDown(url: string): void {
+  const host = hostOf(url)
+  if (!host) return
+  hostDown.set(host, Date.now() + HOST_DOWN_COOLDOWN_MS)
+}
 
 function loadDiskIndex(): Record<string, DiskEntry> {
   try {
@@ -123,28 +184,48 @@ function base64ToBlob(data: string, type: string): Blob {
   return new Blob([bytes], { type })
 }
 
+const retiredBlobs = new Set<string>()
+let retireTimer: ReturnType<typeof setTimeout> | null = null
+
+/** 被挤出内存缓存的 blob 可能还被常驻页面里的 img 引用着，等它不再出现在 DOM 后再释放 */
+function scheduleRetireSweep(delay = 30_000): void {
+  if (retireTimer) return
+  retireTimer = setTimeout(() => {
+    retireTimer = null
+    const live = new Set<string>()
+    for (const img of Array.from(document.images)) {
+      const src = img.currentSrc || img.src
+      if (src) live.add(src)
+    }
+    for (const url of Array.from(retiredBlobs)) {
+      if (live.has(url)) continue
+      retiredBlobs.delete(url)
+      try {
+        URL.revokeObjectURL(url)
+      } catch {
+        /* ignore */
+      }
+    }
+    if (retiredBlobs.size) scheduleRetireSweep()
+  }, delay)
+}
+
+function retireBlob(url: string): void {
+  if (!url) return
+  retiredBlobs.add(url)
+  scheduleRetireSweep()
+}
+
 function rememberMem(url: string, blobUrl: string): void {
   const old = mem.get(url)
-  if (old && old !== blobUrl) {
-    try {
-      URL.revokeObjectURL(old)
-    } catch {
-      /* ignore */
-    }
-  }
+  if (old && old !== blobUrl) retireBlob(old)
   mem.delete(url)
   mem.set(url, blobUrl)
   while (mem.size > MAX_MEM) {
     const oldest = mem.keys().next().value
     if (!oldest) break
     const oldUrl = mem.get(oldest)
-    if (oldUrl) {
-      try {
-        URL.revokeObjectURL(oldUrl)
-      } catch {
-        /* ignore */
-      }
-    }
+    if (oldUrl) retireBlob(oldUrl)
     mem.delete(oldest)
   }
 }
@@ -259,14 +340,32 @@ export async function nativeImage(url: string): Promise<string> {
       const fromDisk = await readDisk(url)
       if (gen !== cacheGen) return ''
       if (fromDisk) return fromDisk
-      const blob = await httpBlob(url, { timeout: 12000, retries: 1 })
+      const candidates = coverCandidates(url)
+      if (candidates.every((u) => isNativeHostDown(u))) return ''
+      let lastErr: unknown = new Error('图床不可用')
+      let blob: Blob | null = null
+      for (const cand of candidates) {
+        if (isNativeHostDown(cand)) continue
+        try {
+          const got = await httpBlob(cand, { timeout: COVER_TIMEOUT_MS, referer: refererFor(cand) })
+          if (!got || !got.size) throw new Error('空图')
+          blob = got
+          break
+        } catch (err) {
+          lastErr = err
+          const msg = String((err as Error)?.message ?? err ?? '')
+          if (/timeout|timed out|abort|failed to connect|connect|network|unreachable|reset|refused|unable to resolve/i.test(msg)) {
+            markHostDown(cand)
+          }
+        }
+      }
+      if (!blob) throw lastErr
       if (gen !== cacheGen) return ''
-      if (!blob || !blob.size) throw new Error('空图')
       const obj = URL.createObjectURL(blob)
       rememberMem(url, obj)
       void saveDisk(url, blob)
       return obj
-    } catch {
+    } catch (err) {
       failed.add(url)
       return ''
     } finally {
@@ -295,16 +394,13 @@ export function clearImageMem(): number {
   cacheGen++
   let n = 0
   for (const [, url] of mem) {
-    try {
-      URL.revokeObjectURL(url)
-    } catch {
-      /* ignore */
-    }
+    retireBlob(url)
     n++
   }
   mem.clear()
   failed.clear()
   pending.clear()
+  hostDown.clear()
   return n
 }
 

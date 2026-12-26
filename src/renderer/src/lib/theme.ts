@@ -126,7 +126,8 @@ export function applyTheme(s: AppSettings): void {
   const text2Base = light ? '#3c4350' : '#a7afbb'
   const text3Base = light ? '#5d6573' : '#7b8492'
   const text4Base = light ? '#7c8491' : '#58606c'
-  const tb = s.textBrightness ?? 50
+  // 全局亮度 / 对比度 / 文字亮度已取消并锁定为默认值：避免误触导致视频、卡片整体泛白
+  const tb = 50
 
   const vars: Record<string, string> = {
     '--bg': bg,
@@ -147,16 +148,17 @@ export function applyTheme(s: AppSettings): void {
     '--mx-bg-size': 'cover',
     // 分类栏/设置导航吸顶磨砂底色：有底图时更通透，没底图时贴近纯色兜底
     '--sticky-bg': rgba(bg, hasBgImage ? 0.42 : 0.9),
-    '--mx-side-bg': light ? 'rgba(255,255,255,0.42)' : 'rgba(9,11,15,0.42)',
-    '--mx-side-panel-bg': light ? 'rgba(248,250,252,0.82)' : 'rgba(9,11,15,0.78)'
+    // 顶栏 / 侧栏 / 首页磨砂带共用一套玻璃底，避免出现单独一块更黑的区域
+    '--mx-side-bg': light ? 'rgba(255,255,255,0.32)' : rgba(bg, 0.2),
+    '--mx-side-panel-bg': light ? 'rgba(255,255,255,0.32)' : rgba(bg, 0.2),
+    // 手机抽屉会盖在内容上，略提高一点不透明度避免底下文字透出来
+    '--mx-side-phone-bg': light ? 'rgba(255,255,255,0.55)' : rgba(bg, 0.34),
+    '--mx-frost-bg': `linear-gradient(180deg, ${rgba(bg, light ? 0.08 : 0.16)} 0%, ${rgba(bg, light ? 0.04 : 0.08)} 55%, ${rgba(bg, 0)} 100%)`
   }
   for (const [k, v] of Object.entries(vars)) root.style.setProperty(k, v)
 
-  const b = Math.max(0, Math.min(100, s.brightness ?? 50))
-  const bright = b <= 50 ? b / 50 : 1 + ((b - 50) / 50) * 0.8
-  const c = Math.max(-100, Math.min(100, s.contrast ?? 0))
-  const contrast = 1 + (c / 100) * 0.6
-  root.style.setProperty('--mx-filter', lite ? 'none' : `brightness(${bright.toFixed(3)}) contrast(${contrast.toFixed(3)})`)
+  // 不再对内容区套全局滤镜；旧存档里的亮度/对比度值一律忽略
+  root.style.setProperty('--mx-filter', 'none')
   // 主题类挂到 <html> 上：首帧 effect 可能比 .app 挂载更早，挂在根节点最稳，样式用后代选择器同样生效
   root.classList.toggle('theme-light', light)
   root.classList.toggle('theme-pure-black', Boolean(s.pureBlack))

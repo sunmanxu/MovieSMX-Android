@@ -3,7 +3,8 @@ import { useNavigate } from 'react-router-dom'
 import { Icon } from '@/components/Icon'
 import { httpBuffer } from '@native/http'
 import { acquireImageSlot } from '@/lib/imgQueue'
-import { toast } from '@/store'
+import { toast, useStore } from '@/store'
+import { DoubanLoginPanel } from '@/components/DoubanLoginPanel'
 import { useLongPress } from '@/components/DoubanMarkMenu'
 import type { DoubanInterest, DoubanStatus, Vod, VodBundle } from '@shared/types'
 
@@ -189,6 +190,9 @@ export function Douban(): JSX.Element {
     wish: { ...EMPTY }
   })
   const [busy, setBusy] = useState('')
+  /** 豆瓣账号与评分登录面板（从设置页移到这里） */
+  const [acctOpen, setAcctOpen] = useState(false)
+  const hasCookie = useStore((s) => Boolean((s.settings.doubanCookie ?? '').trim()))
 
   const load = useCallback(async (status: Status, force = false): Promise<void> => {
     setData((d) => ({ ...d, [status]: { ...d[status], loading: true, error: undefined } }))
@@ -287,20 +291,13 @@ export function Douban(): JSX.Element {
     }
   }
 
-  const login = async (): Promise<void> => {
-    const r = await window.api.doubanLogin()
-    if (r.ok) {
-      // 之前这里忘了把 Cookie 存进设置，导致登录完片单接口仍然读到空 Cookie
-      if (r.cookie) await window.api.settings.set({ doubanCookie: r.cookie })
-      toast('豆瓣已登录，正在拉取片单…')
-      // 串行拉：看过 拉全量并写缓存，想看 直接用刚写好的缓存分桶，避免并发重复请求豆瓣
-      void (async () => {
-        await load('done', true)
-        await load('wish')
-      })()
-    } else if (r.error) {
-      toast(r.error)
-    }
+  const reloadAfterLogin = (): void => {
+    toast('豆瓣已登录，正在拉取片单…')
+    // 串行拉：看过 拉全量并写缓存，想看 直接用刚写好的缓存分桶，避免并发重复请求豆瓣
+    void (async () => {
+      await load('done', true)
+      await load('wish')
+    })()
   }
 
   return (
@@ -329,6 +326,15 @@ export function Douban(): JSX.Element {
           </div>
           <button
             type="button"
+            className={`btn btn-sm db-tool-btn${acctOpen ? ' is-on' : ''}`}
+            title="豆瓣账号与评分登录"
+            aria-expanded={acctOpen}
+            onClick={() => setAcctOpen((v) => !v)}
+          >
+            <Icon name="douban" size={13} /> {hasCookie ? '已登录豆瓣' : '登录豆瓣'}
+          </button>
+          <button
+            type="button"
             className="btn btn-sm"
             title="重新从豆瓣拉一次"
             disabled={cur.loading}
@@ -338,6 +344,17 @@ export function Douban(): JSX.Element {
           </button>
         </div>
       </div>
+
+      {acctOpen ? (
+        <div className="db-acct-fold">
+          <DoubanLoginPanel
+            onLoggedIn={() => {
+              setAcctOpen(false)
+              reloadAfterLogin()
+            }}
+          />
+        </div>
+      ) : null}
 
       <p className="db-hint">{TABS.find((t) => t.key === tab)?.hint}</p>
 
@@ -357,7 +374,7 @@ export function Douban(): JSX.Element {
           <Icon name="star" size={24} />
           <p>{cur.error}</p>
           {cur.error.includes('登录') ? (
-            <button type="button" className="btn btn-primary" onClick={() => void login()}>
+            <button type="button" className="btn btn-primary" onClick={() => setAcctOpen(true)}>
               登录豆瓣
             </button>
           ) : null}

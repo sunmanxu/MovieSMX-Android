@@ -4,14 +4,41 @@ import type { CatKey, RatingHint, SiteCatKey, Vod } from '@shared/types'
 import { VodCard } from '@/components/VodCard'
 import { TodayHero } from '@/components/TodayHero'
 import { HomeShowcase } from '@/components/HomeShowcase'
+import { CategoryRankings } from '@/components/CategoryRankings'
 import { Icon } from '@/components/Icon'
 import { primeRatings, useStore } from '@/store'
 import { metaKeyOf } from '@/lib/rating'
 import { prefetchCovers } from '@/lib/img'
+import { useLayout } from '@/lib/layout'
 import { inSystemGestureZone } from '@/lib/gestures'
+import marvelLogo from '@/assets/marvel-logo.svg'
+import dcLogo from '@/assets/dc-logo.svg'
 import { IpCategory } from './IpCategory'
+import {
+  EMPTY_CAT_FILTER,
+  REGION_FILTER_OPTIONS,
+  YEAR_FILTER_OPTIONS,
+  catFilterActive,
+  catFilterCount,
+  catFilterSummary,
+  genreFilterOptions,
+  isFilterCat
+} from '@shared/catfilter'
+import type { CatFilter } from '@shared/catfilter'
+import { curatedRank } from '@shared/curated'
+import { rankingDefsForCat } from '@shared/ranking'
 
 type TabKey = CatKey | 'picks'
+
+function IpLogo({ kind }: { kind: 'marvel' | 'dc' }): JSX.Element {
+  return kind === 'marvel' ? (
+    <img className="chip-ip-mark" src={marvelLogo} alt="" />
+  ) : (
+    <span className="chip-ip-dc">
+      <img src={dcLogo} alt="" />
+    </span>
+  )
+}
 
 const CHIPS: { key: TabKey; label: string }[] = [
   { key: 'picks', label: '精选好片' },
@@ -28,16 +55,16 @@ const CHIPS: { key: TabKey; label: string }[] = [
 const IP_KEYS = new Set<TabKey>(['marvel', 'dc'])
 const isIp = (k: TabKey): k is 'marvel' | 'dc' => IP_KEYS.has(k)
 
-type SortKey = 'default' | 'rating' | 'yearNew' | 'yearOld'
+const SESSION_SEED = Math.floor(Math.random() * 2 ** 31)
 
-const SORTS: { key: SortKey; label: string; tip: string }[] = [
-  { key: 'default', label: '默认', tip: '按片源原本的顺序' },
-  { key: 'rating', label: '评分', tip: '豆瓣分优先，没有豆瓣就看烂番茄，评分高的在前' },
-  { key: 'yearNew', label: '新→旧', tip: '年份新的在前' },
-  { key: 'yearOld', label: '旧→新', tip: '年份老的在前' }
-]
-
-const SORT_KEY = 'moviesmx.catsort'
+function hashKey(str: string, seed: number): number {
+  let h = (seed ^ 0x811c9dc5) >>> 0
+  for (let i = 0; i < str.length; i++) {
+    h ^= str.charCodeAt(i)
+    h = Math.imul(h, 0x01000193) >>> 0
+  }
+  return h
+}
 
 /** 有独立「今日精选」Hero 的分类（与 PC 端一致） */
 const HERO_TABS = new Set<TabKey>(['picks', 'movie', 'tv', 'show', 'anime', 'doc'])
@@ -160,12 +187,18 @@ function scoreOf(v: Vod, ratings: Record<string, RatingHint>): number {
 }
 
 export function Categories(): JSX.Element {
+  const layout = useLayout()
+  const isTabletLayout = layout.effective === 'tablet'
   // 每次打开软件都默认进「精选好片」，不再沿用上次点过的分类
   const [cat, setCat] = useState<TabKey>('picks')
-  const [sort, setSort] = useState<SortKey>(() => {
-    const saved = localStorage.getItem(SORT_KEY)
-    return (SORTS.find((s) => s.key === saved)?.key ?? 'default') as SortKey
-  })
+  const filterCat = isFilterCat(cat) ? cat : null
+  const [filter, setFilter] = useState<CatFilter>(() => ({ ...EMPTY_CAT_FILTER }))
+  const [filterOpen, setFilterOpen] = useState(false)
+  const filterRef = useRef<CatFilter>({ ...EMPTY_CAT_FILTER })
+  const filterWrapRef = useRef<HTMLDivElement>(null)
+  const filterCount = filterCat ? catFilterCount(filter) : 0
+  const filterOn = !!filterCat && catFilterActive(filter)
+  const filterSummary = filterCat ? catFilterSummary(filterCat, filter) : []
   const [items, setItems] = useState<Vod[]>([])
   const [loading, setLoading] = useState(false)
   const [hasMore, setHasMore] = useState(true)
@@ -277,9 +310,12 @@ export function Categories(): JSX.Element {
     // 换分类时新请求直接顶掉旧的；同分类滚动时不允许并发
     if (!reset && busyRef.current) return
     if (!reset && !hasMoreRef.current) return
+    const activeFilter =
+      isFilterCat(target) && catFilterActive(filterRef.current) ? { ...filterRef.current } : undefined
+    const filtered = !!activeFilter
     let hadShown = false
-    // 首屏有内存/本地缓存：先把图铺上，再静默刷新第一页
-    if (reset) {
+    // 首屏有内存/本地缓存：先把图铺上，再静默刷新第一页（筛选结果不进普通分类缓存）
+    if (reset && !filtered) {
       const hit = FEED_CACHE.get(target)
       if (hit && Date.now() - hit.at < FEED_TTL && hit.items.length) {
         setItems(hit.items)
@@ -294,16 +330,21 @@ export function Categories(): JSX.Element {
     setLoading(true)
     setErr('')
     // 没有旧片单可铺时，哪一站先回来先把它的片铺上去，不用等六个站全齐
-    const acceptPartial = reset && next === 0 && !hadShown
+    const acceptPartial = reset && next === 0 && !hadShown && !filtered
     try {
-      const res = await window.api.categoryFeed(target, next, (part) => {
-        if (seq !== seqRef.current || !acceptPartial) return
-        if (!part.items.length) return
-        setItems(part.items)
-        hasMoreRef.current = part.hasMore
-        setHasMore(part.hasMore)
-        FEED_CACHE.set(target, { items: part.items, hasMore: part.hasMore, at: Date.now() })
-      })
+      const res = await window.api.categoryFeed(
+        target,
+        next,
+        (part) => {
+          if (seq !== seqRef.current || !acceptPartial) return
+          if (!part.items.length) return
+          setItems(part.items)
+          hasMoreRef.current = part.hasMore
+          setHasMore(part.hasMore)
+          FEED_CACHE.set(target, { items: part.items, hasMore: part.hasMore, at: Date.now() })
+        },
+        activeFilter
+      )
       if (seq !== seqRef.current) return
       if (reset && !res.items.length) {
         if (hadShown) {
@@ -311,10 +352,10 @@ export function Categories(): JSX.Element {
           setErr('这次没抓到新片，先显示上次的片单')
           return
         }
-        setErr('这个分类暂时没抓到片，换个分类试试')
+        setErr(filtered ? '没有符合筛选条件的影片，换个条件或清空筛选试试' : '这个分类暂时没抓到片，换个分类试试')
         return
       }
-      if (reset && res.items.length) {
+      if (reset && !filtered && res.items.length) {
         const entry: FeedEntry = { items: res.items, hasMore: res.hasMore, at: Date.now() }
         FEED_CACHE.set(target, entry)
         writeFeed(target, entry)
@@ -342,6 +383,9 @@ export function Categories(): JSX.Element {
   // 换分类：有内存缓存就直接铺上（不闪骨架），没有才清空等新的一页
   useEffect(() => {
     catRef.current = cat
+    filterRef.current = { ...EMPTY_CAT_FILTER }
+    setFilter({ ...EMPTY_CAT_FILTER })
+    setFilterOpen(false)
     hasMoreRef.current = true
     pageRef.current = 0
     // 换分类回到顶部：新片单从第一排开始看，别停在上一类滚到的位置看着像空白
@@ -360,6 +404,50 @@ export function Categories(): JSX.Element {
     setErr('')
     void load(cat, 0, true)
   }, [cat, load, ultraLite])
+
+  const applyFilter = (patch: Partial<CatFilter>): void => {
+    const next: CatFilter = { ...filterRef.current, ...patch }
+    if (
+      next.year === filterRef.current.year &&
+      next.region === filterRef.current.region &&
+      next.genre === filterRef.current.genre
+    ) {
+      return
+    }
+    filterRef.current = next
+    setFilter(next)
+    if (!isFilterCat(cat)) return
+    setErr('')
+    setItems([])
+    setHasMore(true)
+    setLoading(true)
+    pageRef.current = 0
+    hasMoreRef.current = true
+    const box = document.querySelector('.app-content')
+    if (box) box.scrollTop = 0
+    void load(cat, 0, true)
+  }
+
+  const resetFilter = (): void => {
+    applyFilter({ ...EMPTY_CAT_FILTER })
+  }
+
+  useEffect(() => {
+    if (!filterOpen) return
+    const onDown = (e: PointerEvent): void => {
+      const wrap = filterWrapRef.current
+      if (wrap && e.target instanceof Node && !wrap.contains(e.target)) setFilterOpen(false)
+    }
+    const onKey = (e: KeyboardEvent): void => {
+      if (e.key === 'Escape') setFilterOpen(false)
+    }
+    document.addEventListener('pointerdown', onDown, true)
+    window.addEventListener('keydown', onKey)
+    return () => {
+      document.removeEventListener('pointerdown', onDown, true)
+      window.removeEventListener('keydown', onKey)
+    }
+  }, [filterOpen])
 
   /* ---------------- 精选好片：分批搜名作，先出来的先铺 ---------------- */
 
@@ -424,24 +512,25 @@ export function Categories(): JSX.Element {
     if (items.length) prefetchCovers(items, 9)
   }, [items])
 
-  /* 排序在本地做：评分陆续回来会自己往前挪，不用重新抓片单 */
+  /* 固定推荐排序：前 72 条按口碑片单与评分分档，同档按评分/会话种子排；之后保持原序不跳动 */
   const shown = useMemo(() => {
-    if (sort === 'default') return items
-    const arr = [...items]
-    if (sort === 'rating') {
-      arr.sort((a, b) => scoreOf(b, ratings) - scoreOf(a, ratings))
-    } else if (sort === 'yearNew') {
-      arr.sort((a, b) => yearOf(b) - yearOf(a))
-    } else {
-      // 年份不知道的沉到最后，别把它顶在第一排
-      arr.sort((a, b) => (yearOf(a) || 9999) - (yearOf(b) || 9999))
-    }
-    return arr
-  }, [items, sort, ratings])
+    const HEAD = 72
+    const head = items.slice(0, HEAD)
+    const tail = items.slice(HEAD)
+    const arr = head.map((v, i) => {
+      const s = scoreOf(v, ratings)
+      const cr = curatedRank(v.name)
+      if (cr >= 0) return { v, tier: -1, s: 10, k: cr }
+      const tier = s < 0 ? 3 : s >= 7.5 ? 0 : s >= 6.5 ? 1 : 2
+      return { v, tier, s, k: hashKey(`${v.siteId}-${v.vodId}`, SESSION_SEED + i) }
+    })
+    arr.sort((a, b) => (a.tier !== b.tier ? a.tier - b.tier : b.s !== a.s ? b.s - a.s : a.k - b.k))
+    return [...arr.map((x) => x.v), ...tail]
+  }, [items, ratings])
 
   /* 各分类独立的每日精选片池：按名字去重后的前 36 部，Hero 内部再抽取 5 部 */
   const heroList = useMemo(() => {
-    if (isIp(cat) || cat === 'picks') return []
+    if (isIp(cat) || cat === 'picks' || filterOn) return []
     const seen = new Set<string>()
     const out: Vod[] = []
     for (const v of items) {
@@ -452,13 +541,7 @@ export function Categories(): JSX.Element {
       if (out.length >= 36) break
     }
     return out
-  }, [cat, items])
-
-  /* 评分这一档里有多少已经查到分了，让「评分」排序的进度看得见 */
-  const ratedCount = useMemo(() => {
-    if (sort !== 'rating') return 0
-    return items.reduce((n, v) => n + (scoreOf(v, ratings) > 0 ? 1 : 0), 0)
-  }, [items, sort, ratings])
+  }, [cat, items, filterOn])
 
   // 触底再拉一页
   useEffect(() => {
@@ -480,15 +563,19 @@ export function Categories(): JSX.Element {
 
   /* 首页左右滑切换分类：从右往左滑去下一个分类，从左往右滑回上一个分类 */
   const onCatPointerDown = (e: React.PointerEvent<HTMLDivElement>): void => {
+    if (isIp(cat)) return
     if (e.pointerType === 'mouse' || !e.isPrimary) return
     if (inSystemGestureZone(e.clientX, e.clientY)) return
     const t = e.target as Element | null
     if (
       t?.closest(
-        '#catbar-host, .cat-bar, .chip-row, .today-hero, .today-dock, .today-resume, .today-minis, .home-showcase, .disc-sheet-mask, .sidebar, .topbar, .seg, .switch, input, textarea, select'
+        '#catbar-host, .cat-bar, .chip-row, .today-hero, .today-dock, .today-resume, .today-minis, .disc-sheet-mask, .sidebar, .topbar, .seg, .switch, .cf-wrap, .cf-pop, input, textarea, select, .ip-bar, .ipc-tools, .ipc-unis, .ipc-actions, .ipc-track, .ipc-track-inner, .ipc-card'
       )
     )
       return
+    // 榜单拼图里右侧/周围的普通影片卡也允许横向滑动切分类；
+    // 大卡本体、迷你海报横滑条和卡片之间空白仍交给各自滚动/点击处理。
+    if (!t?.closest('.vod-card') && t?.closest('.home-showcase')) return
     swipeRef.current = { id: e.pointerId, x: e.clientX, y: e.clientY, axis: '' }
   }
 
@@ -509,7 +596,7 @@ export function Categories(): JSX.Element {
     const s = swipeRef.current
     if (!s || s.id !== e.pointerId) return
     swipeRef.current = null
-    if (cancelled || s.axis !== 'h') return
+    if (cancelled || s.axis !== 'h' || isIp(cat)) return
     const dx = e.clientX - s.x
     if (Math.abs(dx) > 12) {
       suppressSwipeClick.current = true
@@ -577,7 +664,7 @@ export function Categories(): JSX.Element {
   }
 
   const catBar = (
-    <div className="cat-bar" ref={barRef}>
+    <div className={`cat-bar${isIp(cat) ? ' is-ipbar' : ''}`} ref={barRef}>
       <div className="chip-row cat-chip-row" role="tablist" aria-label="片源分类">
         {visibleChips.some((c) => c.key === 'picks') ? (
           <button
@@ -608,21 +695,44 @@ export function Categories(): JSX.Element {
         <div className="cat-full-chips" role="presentation">
           {visibleChips
             .filter((c) => c.key !== 'picks')
-            .map((c) => (
-              <button
-                key={c.key}
-                type="button"
-                role="tab"
-                aria-selected={cat === c.key}
-                className={`chip${cat === c.key ? ' active' : ''}`}
-                onClick={() => {
-                  setCatMenuOpen(false)
-                  if (c.key !== cat) setCat(c.key)
-                }}
-              >
-                {c.label}
-              </button>
-            ))}
+            .map((c) => {
+              const active = cat === c.key
+              if (c.key === 'marvel' || c.key === 'dc') {
+                const title = c.key === 'marvel' ? '漫威宇宙' : 'DC宇宙'
+                return (
+                  <button
+                    key={c.key}
+                    type="button"
+                    role="tab"
+                    aria-selected={active}
+                    title={title}
+                    aria-label={title}
+                    className={`chip-ip is-${c.key}${active ? ' active' : ''}`}
+                    onClick={() => {
+                      setCatMenuOpen(false)
+                      if (c.key !== cat) setCat(c.key)
+                    }}
+                  >
+                    <IpLogo kind={c.key} />
+                  </button>
+                )
+              }
+              return (
+                <button
+                  key={c.key}
+                  type="button"
+                  role="tab"
+                  aria-selected={active}
+                  className={`chip${active ? ' active' : ''}`}
+                  onClick={() => {
+                    setCatMenuOpen(false)
+                    if (c.key !== cat) setCat(c.key)
+                  }}
+                >
+                  {c.label}
+                </button>
+              )
+            })}
         </div>
         {cat === 'picks' ? (
           <span className="chip-extra" role="group" aria-label="精选好片操作">
@@ -644,57 +754,160 @@ export function Categories(): JSX.Element {
         <div className="cat-drop-menu" role="listbox" aria-label="选择分类" ref={menuPanelRef}>
           {visibleChips
             .filter((c) => c.key !== 'picks')
-            .map((c) => (
-              <button
-                key={c.key}
-                type="button"
-                role="option"
-                aria-selected={cat === c.key}
-                className={`cat-drop-item${cat === c.key ? ' active' : ''}`}
-                onClick={() => {
-                  setCatMenuOpen(false)
-                  if (c.key !== cat) setCat(c.key)
-                }}
-              >
-                <span>{c.label}</span>
-              </button>
-            ))}
+            .map((c) => {
+              const active = cat === c.key
+              if (c.key === 'marvel' || c.key === 'dc') {
+                const title = c.key === 'marvel' ? '漫威宇宙' : 'DC宇宙'
+                return (
+                  <button
+                    key={c.key}
+                    type="button"
+                    role="option"
+                    aria-selected={active}
+                    aria-label={title}
+                    title={title}
+                    className={`cat-drop-item cat-drop-ip is-${c.key}${active ? ' active' : ''}`}
+                    onClick={() => {
+                      setCatMenuOpen(false)
+                      if (c.key !== cat) setCat(c.key)
+                    }}
+                  >
+                    <IpLogo kind={c.key} />
+                  </button>
+                )
+              }
+              return (
+                <button
+                  key={c.key}
+                  type="button"
+                  role="option"
+                  aria-selected={active}
+                  className={`cat-drop-item${active ? ' active' : ''}`}
+                  onClick={() => {
+                    setCatMenuOpen(false)
+                    if (c.key !== cat) setCat(c.key)
+                  }}
+                >
+                  <span>{c.label}</span>
+                </button>
+              )
+            })}
         </div>
       ) : null}
-      <div className={`cat-tools${isIp(cat) || cat === 'picks' || !showSort ? ' is-empty' : ''}`}>
-        {isIp(cat) ? null : (
+      <div className={`${isIp(cat) ? 'cat-tools ip-cat-tools' : `cat-tools${cat === 'picks' ? ' is-empty' : ''}`}`}>
+        {isIp(cat) ? (
+          <div id="ip-catbar-slot" className="ip-catbar-slot" />
+        ) : cat !== 'picks' ? (
           <>
-            {showSort ? (
-              <>
-                <span className="cat-sort-label">排序</span>
-                <div className="seg seg-sm" role="group" aria-label="排序方式">
-                  {SORTS.map((s) => (
-                    <button
-                      key={s.key}
-                      type="button"
-                      title={s.tip}
-                      className={sort === s.key ? 'on' : ''}
-                      onClick={() => {
-                        setSort(s.key)
-                        localStorage.setItem(SORT_KEY, s.key)
-                      }}
-                    >
-                      {s.label}
-                    </button>
-                  ))}
-                </div>
-              </>
-            ) : null}
             {items.length ? (
               <span className="cat-count">
-                {sort === 'rating' ? `${items.length} 部 · 已评分 ${ratedCount}` : `${items.length} 部`}
+                {filterOn ? `已筛选 · ${items.length}${hasMore ? '+' : ''} 部` : `${items.length} 部`}
               </span>
             ) : null}
+            {filterCat ? (
+              <div className="cf-wrap" ref={filterWrapRef}>
+                <button
+                  type="button"
+                  className={`btn btn-sm cf-btn${filterCount ? ' has-on' : ''}`}
+                  title={filterCount ? `筛选：${filterSummary.join(' / ')}` : '筛选年份、地区、类型'}
+                  aria-haspopup="dialog"
+                  aria-expanded={filterOpen}
+                  onClick={() => setFilterOpen((v) => !v)}
+                >
+                  <Icon name="filter" size={12} /> 筛选
+                  {filterCount ? <span className="cf-badge">{filterCount}</span> : null}
+                </button>
+                {filterOpen ? (
+                  <div className="cf-pop" role="dialog" aria-label="筛选条件">
+                    <div className="cf-head">
+                      <span className="cf-title">筛选</span>
+                      <span className="cf-sub">{filterCount ? `已选 ${filterCount} 项` : '单选条件，可同时组合'}</span>
+                      <button type="button" className="cf-reset" disabled={!filterCount} onClick={resetFilter}>
+                        清空
+                      </button>
+                      <button
+                        type="button"
+                        className="cf-close"
+                        aria-label="关闭筛选"
+                        onClick={() => setFilterOpen(false)}
+                      >
+                        <Icon name="close" size={13} />
+                      </button>
+                    </div>
+                    {(
+                      [
+                        { key: 'year' as const, label: '年份', options: YEAR_FILTER_OPTIONS },
+                        { key: 'region' as const, label: '地区', options: REGION_FILTER_OPTIONS },
+                        { key: 'genre' as const, label: '类型', options: genreFilterOptions(filterCat) }
+                      ] as const
+                    ).map((row) => (
+                      <div className="cf-row" key={row.key}>
+                        <span className="cf-label">{row.label}</span>
+                        <div className="cf-opts">
+                          {row.options.map((opt) => (
+                            <button
+                              key={opt.value}
+                              type="button"
+                              className={`cf-opt${filter[row.key] === opt.value ? ' on' : ''}`}
+                              onClick={() => applyFilter({ [row.key]: opt.value } as Partial<CatFilter>)}
+                            >
+                              {opt.label}
+                            </button>
+                          ))}
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                ) : null}
+              </div>
+            ) : null}
           </>
-        )}
+        ) : null}
       </div>
     </div>
   )
+
+  const picksGridClass = `home-grid cat-grid${homeCols ? ` cols-${homeCols}` : ''}`
+  const picksMixNodes = mix.length ? (
+    mix.map((vod, i) => (
+      <VodCard key={`mix-${vod.siteId}-${vod.vodId}`} vod={vod} eager={i < Math.max(9, homeCols * 2)} />
+    ))
+  ) : mixLoading ? (
+    Array.from({ length: 12 }, (_, i) => (
+      <div className="vod-card" key={`mx${i}`}>
+        <span className="skeleton sk-poster" />
+        <div className="vod-card-body">
+          <span className="skeleton sk-line" />
+        </div>
+      </div>
+    ))
+  ) : (
+    <div className="cat-empty">
+      <Icon name="star" size={24} />
+      <p>{mixErr || '没抽到能播的名作，点右上角「换一部」'}</p>
+      <button type="button" className="btn btn-sm" onClick={() => setMixSalt((n) => n + 1)}>
+        <Icon name="refresh" size={13} /> 换一部
+      </button>
+    </div>
+  )
+
+  const catGridClass = `home-grid cat-grid${homeCols ? ` cols-${homeCols}` : ''}`
+  const hasCatRankings = !isIp(cat) && cat !== 'picks' && rankingDefsForCat(cat).length > 0
+  const rankMosaic = hasCatRankings && isTabletLayout && !filterOn
+  const catVodNodes = shown.length ? (
+    shown.map((vod, i) => (
+      <VodCard key={`${vod.siteId}-${vod.vodId}`} vod={vod} eager={i < Math.max(9, homeCols * 2)} />
+    ))
+  ) : !items.length && loading ? (
+    Array.from({ length: 12 }, (_, i) => (
+      <div className="vod-card" key={i}>
+        <span className="skeleton sk-poster" />
+        <div className="vod-card-body">
+          <span className="skeleton sk-line" />
+        </div>
+      </div>
+    ))
+  ) : null
 
   return (
     <div
@@ -717,7 +930,7 @@ export function Categories(): JSX.Element {
         <div className="ip-panes">
           {(['marvel', 'dc'] as const).map((k) => (
             <div key={k} className={`ip-pane${cat === k ? '' : ' off'}`} aria-hidden={cat !== k}>
-              <IpCategory owner={k} />
+              <IpCategory owner={k} active={cat === k} barReady={!!barHost} />
             </div>
           ))}
         </div>
@@ -726,37 +939,18 @@ export function Categories(): JSX.Element {
       {cat === 'picks' ? (
         <section className="picks-page" aria-label="精选好片">
           {showHero && mix.length ? <TodayHero list={mix} cat="picks" eyebrow={HERO_EYEBROW.picks} /> : null}
-          {showHero ? <HomeShowcase /> : null}
-          {mix.length ? (
-            <div className={`home-grid cat-grid${homeCols ? ` cols-${homeCols}` : ''}`}>
-              {mix.map((vod, i) => (
-                <VodCard key={`mix-${vod.siteId}-${vod.vodId}`} vod={vod} eager={i < Math.max(9, homeCols * 2)} />
-              ))}
-            </div>
-          ) : mixLoading ? (
-            <div className={`home-grid cat-grid${homeCols ? ` cols-${homeCols}` : ''}`}>
-              {Array.from({ length: 12 }, (_, i) => (
-                <div className="vod-card" key={`mx${i}`}>
-                  <span className="skeleton sk-poster" />
-                  <div className="vod-card-body">
-                    <span className="skeleton sk-line" />
-                  </div>
-                </div>
-              ))}
-            </div>
+          {showHero && isTabletLayout ? (
+            <HomeShowcase>{picksMixNodes}</HomeShowcase>
           ) : (
-            <div className="cat-empty">
-              <Icon name="star" size={24} />
-              <p>{mixErr || '没抽到能播的名作，点右上角「换一部」'}</p>
-              <button type="button" className="btn btn-sm" onClick={() => setMixSalt((n) => n + 1)}>
-                <Icon name="refresh" size={13} /> 换一部
-              </button>
-            </div>
+            <>
+              {showHero ? <HomeShowcase /> : null}
+              {mix.length || mixLoading ? <div className={picksGridClass}>{picksMixNodes}</div> : picksMixNodes}
+            </>
           )}
         </section>
       ) : null}
 
-      {!isIp(cat) && cat !== 'picks' && showHero && HERO_TABS.has(cat) && heroList.length ? (
+      {!isIp(cat) && cat !== 'picks' && !filterOn && showHero && HERO_TABS.has(cat) && heroList.length ? (
         <TodayHero
           key={`hero-${cat}`}
           list={heroList}
@@ -765,38 +959,37 @@ export function Categories(): JSX.Element {
         />
       ) : null}
 
-      {!isIp(cat) && cat !== 'picks' && items.length ? (
-        <div className={`home-grid cat-grid${homeCols ? ` cols-${homeCols}` : ''}`}>
-          {shown.map((vod, i) => (
-            <VodCard key={`${vod.siteId}-${vod.vodId}`} vod={vod} eager={i < Math.max(9, homeCols * 2)} />
-          ))}
-        </div>
+      {!isIp(cat) && cat !== 'picks' && !filterOn ? (
+        <CategoryRankings cat={cat} items={items} mosaic={rankMosaic}>
+          {rankMosaic ? catVodNodes : null}
+        </CategoryRankings>
       ) : null}
 
-      {!isIp(cat) && cat !== 'picks' && !items.length && loading ? (
-        <div className={`home-grid cat-grid${homeCols ? ` cols-${homeCols}` : ''}`}>
-          {Array.from({ length: 12 }, (_, i) => (
-            <div className="vod-card" key={i}>
-              <span className="skeleton sk-poster" />
-              <div className="vod-card-body">
-                <span className="skeleton sk-line" />
-              </div>
-            </div>
-          ))}
-        </div>
+      {!isIp(cat) && cat !== 'picks' && items.length && !rankMosaic ? (
+        <div className={catGridClass}>{catVodNodes}</div>
+      ) : null}
+
+      {!isIp(cat) && cat !== 'picks' && !items.length && loading && !rankMosaic ? (
+        <div className={catGridClass}>{catVodNodes}</div>
       ) : null}
 
       {!isIp(cat) && cat !== 'picks' && err ? (
         <div className="cat-empty">
           <Icon name="folder" size={24} />
           <p>{err}</p>
-          <button
-            type="button"
-            className="btn btn-sm"
-            onClick={() => void load(cat as SiteCatKey, 0, true)}
-          >
-            <Icon name="refresh" size={13} /> 重试
-          </button>
+          {filterOn ? (
+            <button type="button" className="btn btn-sm" onClick={resetFilter}>
+              <Icon name="close" size={13} /> 清空筛选
+            </button>
+          ) : (
+            <button
+              type="button"
+              className="btn btn-sm"
+              onClick={() => void load(cat as SiteCatKey, 0, true)}
+            >
+              <Icon name="refresh" size={13} /> 重试
+            </button>
+          )}
         </div>
       ) : null}
 

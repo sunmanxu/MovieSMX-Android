@@ -1,5 +1,5 @@
 import { lazy, Suspense, useEffect, useRef, useState } from 'react'
-import { HashRouter, Route, Routes, useLocation, useNavigate } from 'react-router-dom'
+import { HashRouter, Navigate, Route, Routes, useLocation, useNavigate } from 'react-router-dom'
 import { Sidebar } from '@/components/Sidebar'
 import { TopBar } from '@/components/TopBar'
 import { FrostBand } from '@/components/FrostBand'
@@ -20,8 +20,7 @@ import { setDirectPayload } from '@/pages/DirectPlayer'
 const Detail = lazy(() => import('@/pages/Detail').then((m) => ({ default: m.Detail })))
 const Douban = lazy(() => import('@/pages/Douban').then((m) => ({ default: m.Douban })))
 const Continue = lazy(() => import('@/pages/Continue').then((m) => ({ default: m.Continue })))
-const Follows = lazy(() => import('@/pages/Follows').then((m) => ({ default: m.Follows })))
-const Library = lazy(() => import('@/pages/Library').then((m) => ({ default: m.Library })))
+const Bangumi = lazy(() => import('@/pages/Bangumi').then((m) => ({ default: m.Bangumi })))
 const Live = lazy(() => import('@/pages/Live').then((m) => ({ default: m.Live })))
 const Player = lazy(() => import('@/pages/Player').then((m) => ({ default: m.Player })))
 const Search = lazy(() => import('@/pages/Search').then((m) => ({ default: m.Search })))
@@ -32,6 +31,28 @@ const Nas = lazy(() => import('@/pages/Nas').then((m) => ({ default: m.Nas })))
 const Ai = lazy(() => import('@/pages/Ai').then((m) => ({ default: m.Ai })))
 const Privacy = lazy(() => import('@/pages/Privacy').then((m) => ({ default: m.Privacy })))
 const DirectPlayer = lazy(() => import('@/pages/DirectPlayer').then((m) => ({ default: m.DirectPlayer })))
+const LibraryHome = lazy(() => import('@/pages/LibraryHome').then((m) => ({ default: m.LibraryHome })))
+
+function HomeRoute(): JSX.Element {
+  const libraryMode = useStore((s) => s.settings.libraryMode === true)
+  return libraryMode ? <LibraryHome /> : <Categories />
+}
+
+function LibraryRoute(): JSX.Element {
+  const libraryMode = useStore((s) => s.settings.libraryMode === true)
+  return libraryMode ? <LibraryHome /> : <Navigate to="/" replace />
+}
+
+/** 在线找片相关页面：空壳模式下统一回「我的片库」 */
+function OnlineOnly({ children }: { children: JSX.Element }): JSX.Element {
+  const libraryMode = useStore((s) => s.settings.libraryMode === true)
+  return libraryMode ? <Navigate to="/" replace /> : children
+}
+
+/** 空壳模式下搜索走本地片库，否则走在线搜索 */
+function searchPath(q: string, libraryMode: boolean): string {
+  return libraryMode ? `/library?q=${encodeURIComponent(q)}` : `/search?wd=${encodeURIComponent(q)}`
+}
 
 function Layout(): JSX.Element {
   const location = useLocation()
@@ -77,16 +98,16 @@ function Layout(): JSX.Element {
         if (info.type === 'deeplink') {
           const act = info.uri.replace(/^moviesmx:\/\//i, '').replace(/^\/+|\/+$/g, '').toLowerCase()
           if (act === 'continue') navigate('/continue')
-          else if (act === 'search') navigate('/search')
-          else if (act === 'douban') navigate('/douban')
-          else if (act === 'downloads') navigate('/downloads')
+          else if (act === 'search') navigate(settings.libraryMode ? '/library' : '/search')
+          else if (act === 'douban') navigate(settings.libraryMode ? '/' : '/douban')
+          else if (act === 'downloads') navigate(settings.libraryMode ? '/' : '/downloads')
           else navigate('/')
         } else if (info.type === 'url') {
           if (/\.(m3u8|mp4|webm|mkv|mov|flv)(\?|$)/i.test(info.url)) {
             setDirectPayload({ url: info.url, title: '外部分享' })
             navigate('/direct')
           } else {
-            navigate(`/search?wd=${encodeURIComponent(info.url)}`)
+            navigate(searchPath(info.url, settings.libraryMode === true))
           }
         } else if (info.type === 'text') {
           const m = info.text.match(/https?:\/\/[^\s]+/i)
@@ -94,7 +115,7 @@ function Layout(): JSX.Element {
             setDirectPayload({ url: m[0], title: '外部分享' })
             navigate('/direct')
           } else {
-            navigate(`/search?wd=${encodeURIComponent((m ? m[0] : info.text).trim().slice(0, 60))}`)
+            navigate(searchPath((m ? m[0] : info.text).trim().slice(0, 60), settings.libraryMode === true))
           }
         } else if (info.type === 'video' && info.path) {
           const raw = info.path.startsWith('file://') ? info.path : `file://${info.path}`
@@ -113,7 +134,7 @@ function Layout(): JSX.Element {
       disposed = true
       window.removeEventListener('mx:launch', onLaunch)
     }
-  }, [navigate])
+  }, [navigate, settings.libraryMode])
 
   // 路由一变就把抽屉收起来（点了卡片、跳了详情都算）
   useEffect(() => {
@@ -162,9 +183,9 @@ function Layout(): JSX.Element {
 
   // 开机就把分类首屏摸进内存，切过去不用等；精简模式只预热首页用到的电影/剧集，超级精简模式完全不预热
   useEffect(() => {
-    if (settings.ultraLite) return
+    if (settings.ultraLite || settings.libraryMode) return
     warmCategoryFeeds(settings.liteMode ? ['movie', 'tv'] : undefined)
-  }, [settings.ultraLite, settings.liteMode])
+  }, [settings.ultraLite, settings.liteMode, settings.libraryMode])
 
   // 上次下好的安装包还在的话，把底部那条「安装」挂回来
   useEffect(() => {
@@ -197,6 +218,48 @@ function Layout(): JSX.Element {
     return () => {
       disposed = true
       window.clearTimeout(timer)
+      document.removeEventListener('visibilitychange', onShow)
+      window.removeEventListener('focus', onShow)
+      if (removeApp) removeApp()
+    }
+  }, [])
+
+  // 跨设备进度同步：启动约 9 秒后首同步；回到前台尝试一次（非手动 4 分钟节流）；
+  // 同步成功后刷新历史 / 继续观看 / 追剧页面数据
+  useEffect(() => {
+    let disposed = false
+    const ps = window.api?.progressSync
+    if (!ps) return undefined
+    void ps.start()
+    const off = ps.onEvent((ev) => {
+      if (disposed || !ev?.synced) return
+      void loadLibrary()
+      void refreshFollows({ reload: true, check: false, silent: true })
+    })
+    const trigger = (): void => {
+      if (disposed || document.visibilityState !== 'visible') return
+      void ps.trigger()
+    }
+    const onShow = (): void => trigger()
+    document.addEventListener('visibilitychange', onShow)
+    window.addEventListener('focus', onShow)
+    let removeApp: (() => void) | undefined
+    try {
+      const p = CapApp.addListener('appStateChange', ({ isActive }) => {
+        if (isActive) trigger()
+      })
+      void Promise.resolve(p)
+        .then((h) => {
+          if (disposed) h.remove()
+          else removeApp = () => h.remove()
+        })
+        .catch(() => {})
+    } catch {
+      /* ignore */
+    }
+    return () => {
+      disposed = true
+      off()
       document.removeEventListener('visibilitychange', onShow)
       window.removeEventListener('focus', onShow)
       if (removeApp) removeApp()
@@ -280,20 +343,21 @@ function Layout(): JSX.Element {
               }
             >
               <Routes>
-                <Route path="/" element={<Categories />} />
-                <Route path="/categories" element={<Categories />} />
+                <Route path="/" element={<HomeRoute />} />
+                <Route path="/categories" element={<OnlineOnly><Categories /></OnlineOnly>} />
                 <Route path="/continue" element={<Continue />} />
-                <Route path="/follows" element={<Follows />} />
-                <Route path="/search" element={<Search />} />
+                <Route path="/bangumi" element={<OnlineOnly><Bangumi /></OnlineOnly>} />
+                <Route path="/follows" element={<Navigate to="/continue?tab=follow" replace />} />
+                <Route path="/search" element={<OnlineOnly><Search /></OnlineOnly>} />
                 <Route path="/detail/:siteId/:vodId" element={<Detail />} />
                 <Route path="/play/:siteId/:vodId/:line/:ep" element={<Player />} />
-                <Route path="/live" element={<Live />} />
-                <Route path="/library" element={<Library />} />
-                <Route path="/douban" element={<Douban />} />
+                <Route path="/live" element={<OnlineOnly><Live /></OnlineOnly>} />
+                <Route path="/library" element={<LibraryRoute />} />
+                <Route path="/douban" element={<OnlineOnly><Douban /></OnlineOnly>} />
                 <Route path="/local" element={<Local />} />
-                <Route path="/downloads" element={<Downloads />} />
+                <Route path="/downloads" element={<OnlineOnly><Downloads /></OnlineOnly>} />
                 <Route path="/nas" element={<Nas />} />
-                <Route path="/ai" element={<Ai />} />
+                <Route path="/ai" element={<OnlineOnly><Ai /></OnlineOnly>} />
                 <Route path="/privacy" element={<Privacy />} />
                 <Route path="/direct" element={<DirectPlayer />} />
                 <Route path="/settings" element={<Settings />} />

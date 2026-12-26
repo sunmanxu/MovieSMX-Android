@@ -51,6 +51,83 @@ function basic(cfg: NasConfig): Record<string, string> {
   return { Authorization: `Basic ${b64(`${cfg.username}:${cfg.password}`)}` }
 }
 
+function nasErrMsg(e: unknown, fallback = '连接失败'): string {
+  const raw = String((e as Error)?.message ?? e ?? '').trim()
+  if (!raw) return fallback
+  if (/timeout|timed out/i.test(raw)) return '连接超时：请检查 NAS 地址、端口和网络'
+  if (/failed to connect|connection refused|ECONNREFUSED/i.test(raw)) return '连不上 NAS：连接被拒绝，请检查地址和端口'
+  if (/unable to resolve host|unknown host|no address associated/i.test(raw)) return '找不到 NAS 主机：请检查服务器地址'
+  if (/CLEARTEXT/i.test(raw)) return '系统阻止了明文 HTTP 连接，请检查网络配置或改用 HTTPS'
+  return raw
+}
+
+interface DavRoot {
+  origin: string
+  basePath: string
+  rootUrl: string
+}
+
+function davRoot(cfg: NasConfig): DavRoot {
+  const u = new URL(normBase(cfg.url) + '/')
+  const rawPath = u.pathname.replace(/\/+$/, '')
+  let basePath = rawPath
+  try {
+    basePath = decodeURIComponent(rawPath)
+  } catch {
+    /* keep raw */
+  }
+  return { origin: u.origin, basePath, rootUrl: `${u.origin}${rawPath}/` }
+}
+
+/** 把组件传入的 path 统一成相对 WebDAV 根目录的未编码路径（兼容旧的 /basePath/xxx 写法） */
+function davRelPath(path: string, basePath: string): string {
+  let raw = String(path || '').trim()
+  if (!raw) return ''
+  if (/^https?:\/\//i.test(raw)) {
+    try {
+      raw = new URL(raw).pathname
+    } catch {
+      /* ignore */
+    }
+  }
+  try {
+    raw = decodeURIComponent(raw)
+  } catch {
+    /* ignore */
+  }
+  raw = raw.replace(/^\/+|\/+$/g, '')
+  const bp = basePath.replace(/^\/+|\/+$/g, '')
+  if (bp) {
+    if (raw === bp) return ''
+    if (raw.startsWith(`${bp}/`)) raw = raw.slice(bp.length + 1)
+  }
+  return raw
+}
+
+function davEncodePath(rel: string): string {
+  return rel
+    .split('/')
+    .filter(Boolean)
+    .map((s) => encodeURIComponent(s))
+    .join('/')
+}
+
+function davUrl(cfg: NasConfig, path: string, dir = false): string {
+  const { basePath, rootUrl } = davRoot(cfg)
+  const rel = davRelPath(path, basePath)
+  let url = rel ? `${rootUrl}${davEncodePath(rel)}` : rootUrl
+  if (dir && !url.endsWith('/')) url += '/'
+  return url
+}
+
+function davStatusError(status: number): Error {
+  if (status === 401) return new Error('WebDAV 账号或密码不对')
+  if (status === 403) return new Error('WebDAV 拒绝访问（HTTP 403），请检查账号权限')
+  if (status === 404) return new Error('WebDAV 路径不存在（HTTP 404），请检查服务器地址')
+  if (status === 405) return new Error('该地址不支持 WebDAV（HTTP 405）')
+  return new Error(`WebDAV 请求失败（HTTP ${status}）`)
+}
+
 async function ensureJellyfin(cfg: NasConfig): Promise<{ token: string; userId: string; apiKey: boolean }> {
   const base = normBase(cfg.url)
   const key = `${base}|${cfg.username}|${cfg.token}`
@@ -115,16 +192,20 @@ async function testNas(cfg: NasConfig): Promise<{ ok: boolean; message: string }
       return { ok: true, message: `连接成功：${doc.querySelectorAll('Directory').length} 个媒体库` }
     }
     // WebDAV
-    const r = await httpRequestText(base + '/', 'PROPFIND', {
+    const r = await httpRequestText(davUrl(cfg, '', true), 'PROPFIND', {
       timeout: 12000,
-      headers: { Depth: '1', ...basic(cfg) },
+      headers: {
+        Depth: '1',
+        'Content-Type': 'application/xml; charset=utf-8',
+        Accept: 'application/xml,text/xml,*/*',
+        ...basic(cfg)
+      },
       body: `<?xml version="1.0" encoding="utf-8"?><propfind xmlns="DAV:"><prop><resourcetype/></prop></propfind>`
     })
-    if (r.status === 401 || r.status === 403) throw new Error('账号或密码不对')
-    if (r.status < 200 || r.status >= 300) throw new Error(`HTTP ${r.status}`)
+    if (r.status < 200 || r.status >= 300) throw davStatusError(r.status)
     return { ok: true, message: 'WebDAV 连接成功' }
   } catch (e) {
-    return { ok: false, message: (e as Error)?.message || '连接失败' }
+    return { ok: false, message: nasErrMsg(e) }
   }
 }
 
@@ -248,55 +329,63 @@ function plexListFromEls(els: Element[], parentId = ''): NasEntry[] {
 }
 
 async function listWebdav(cfg: NasConfig, path: string): Promise<NasEntry[]> {
-  const base = normBase(cfg.url)
-  const url = base + (path ? (path.startsWith('/') ? path : `/${path}`) : '/')
+  const { basePath, rootUrl } = davRoot(cfg)
+  const url = davUrl(cfg, path, true)
   const r = await httpRequestText(url, 'PROPFIND', {
     timeout: 15000,
-    headers: { Depth: '1', ...basic(cfg) },
+    headers: {
+      Depth: '1',
+      'Content-Type': 'application/xml; charset=utf-8',
+      Accept: 'application/xml,text/xml,*/*',
+      ...basic(cfg)
+    },
     body: `<?xml version="1.0" encoding="utf-8"?><propfind xmlns="DAV:"><prop><displayname/><resourcetype/><getcontentlength/><getcontenttype/></prop></propfind>`
   })
-  if (r.status === 401 || r.status === 403) throw new Error('WebDAV 账号或密码不对')
-  if (r.status < 200 || r.status >= 300) throw new Error(`HTTP ${r.status}`)
+  if (r.status < 200 || r.status >= 300) throw davStatusError(r.status)
   const doc = new DOMParser().parseFromString(r.text, 'text/xml')
   const resps = Array.from(doc.getElementsByTagName('*')).filter((e) => (e.localName || e.tagName) === 'response')
-  const basePath = new URL(base + '/').pathname.replace(/\/+$/, '')
+  const bp = basePath.replace(/^\/+|\/+$/g, '')
+  const curRel = davRelPath(path, basePath)
   const out: NasEntry[] = []
   for (const el of resps) {
-    const hrefEl = Array.from(el.getElementsByTagName('*')).find((e) => (e.localName || e.tagName) === 'href')
+    const kids = Array.from(el.getElementsByTagName('*'))
+    const hrefEl = kids.find((e) => (e.localName || e.tagName) === 'href')
     const href = hrefEl?.textContent?.trim() || ''
     if (!href) continue
     let rel = ''
     try {
-      rel = decodeURIComponent(new URL(href, base + '/').pathname)
+      rel = decodeURIComponent(new URL(href, rootUrl).pathname)
     } catch {
       rel = href
     }
-    if (rel.replace(/\/+$/, '') === basePath) continue
-    const clean = rel.replace(/^\/+/, '').replace(/\/+$/, '')
-    const isDir =
-      Array.from(el.getElementsByTagName('*')).some((e) => (e.localName || e.tagName) === 'collection')
-    const nameEl = Array.from(el.getElementsByTagName('*')).find((e) => (e.localName || e.tagName) === 'displayname')
-    let name = nameEl?.textContent?.trim() || decodeURIComponent(clean.split('/').pop() || '')
-    // 有的服务目录 href 不带尾斜杠
-    const seg = clean.startsWith(basePath.replace(/^\/+/, '')) ? clean.slice(basePath.replace(/^\/+/, '').length) : clean
-    const finalPath = seg ? `${basePath}/${seg}` : rel
-    const sizeEl = Array.from(el.getElementsByTagName('*')).find((e) => (e.localName || e.tagName) === 'getcontentlength')
+    rel = rel.replace(/^\/+|\/+$/g, '')
+    if (bp) {
+      if (rel === bp) continue
+      if (rel.startsWith(`${bp}/`)) rel = rel.slice(bp.length + 1)
+    }
+    const finalPath = rel
+    // 跳过当前目录自身（WebDAV Depth:1 会把请求目录也返回一条）
+    if (!finalPath || finalPath === curRel) continue
+    const isDir = kids.some((e) => (e.localName || e.tagName) === 'collection')
+    const nameEl = kids.find((e) => (e.localName || e.tagName) === 'displayname')
+    const name = nameEl?.textContent?.trim() || finalPath.split('/').pop() || '未命名'
+    const sizeEl = kids.find((e) => (e.localName || e.tagName) === 'getcontentlength')
     const size = Number(sizeEl?.textContent || 0) || undefined
     const playable = !isDir && /\.(mp4|mkv|webm|m3u8|mov|avi|flv|ts)$/i.test(name)
     let playUrl: string | undefined
     if (playable) {
       try {
-        const u = new URL(finalPath.replace(/^\/+/, ''), base + '/')
+        const u = new URL(davUrl(cfg, finalPath, false))
         if (cfg.username || cfg.password) {
-          u.username = encodeURIComponent(cfg.username)
-          u.password = encodeURIComponent(cfg.password)
+          u.username = cfg.username
+          u.password = cfg.password
         }
         playUrl = u.toString()
       } catch {
-        playUrl = `${base}${finalPath}`
+        playUrl = davUrl(cfg, finalPath, false)
       }
     }
-    out.push({ name: name || '未命名', path: finalPath, isDir, size, playUrl })
+    out.push({ name: name || '未命名', path: davEncodePath(finalPath), isDir, size, playUrl })
   }
   return out
 }

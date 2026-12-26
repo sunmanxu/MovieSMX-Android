@@ -1,14 +1,24 @@
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { createPortal } from 'react-dom'
 import type { RatingHint, Vod } from '@shared/types'
 import { VodCard } from '@/components/VodCard'
 import { Poster } from '@/components/Poster'
 import { Icon } from '@/components/Icon'
 import { primeRatings, useStore } from '@/store'
 import { metaKeyOf } from '@/lib/rating'
+import { McuTimelineDialog } from '@/components/McuTimelineDialog'
+import { DcTimelineDialog } from '@/components/DcTimelineDialog'
+import {
+  IpChronicle,
+  buildChronEntries,
+  type ChronKind,
+  type ChronSort
+} from './IpChronicle'
 
 type Owner = 'marvel' | 'dc'
 type Kind = 'movie' | 'tv'
 type IpSort = 'series' | 'timeline' | 'rating' | 'yearNew' | 'yearOld'
+type IpView = 'chronicle' | 'wall'
 
 const SORTS: { key: IpSort; label: string; tip: string }[] = [
   { key: 'series', label: '系列聚合', tip: '同一系列排在一块：钢铁侠 1、2、3 挨着' },
@@ -20,6 +30,10 @@ const SORTS: { key: IpSort; label: string; tip: string }[] = [
 
 const KIND_KEY = 'moviesmx.ipkind'
 const SORT_KEY = 'moviesmx.ipsort'
+const VIEW_KEY = 'moviesmx.ipview'
+const CHRON_KIND_KEY = 'moviesmx.ipchronkind'
+const CHRON_SORT_KEY = 'moviesmx.ipchron_sort'
+const BIG_KEY = 'moviesmx.ipbig'
 
 function yearOf(v: Vod): number {
   const hit = /(\d{4})/.exec(String(v.year ?? ''))
@@ -54,15 +68,37 @@ function stem(s: string): string {
   return FAM_ALIAS[base] ?? base
 }
 
-export function IpCategory({ owner }: { owner: Owner }): JSX.Element {
+export function IpCategory({
+  owner,
+  active,
+  barReady
+}: {
+  owner: Owner
+  active: boolean
+  barReady: boolean
+}): JSX.Element {
   const [kind, setKind] = useState<Kind>(() => (localStorage.getItem(KIND_KEY) === 'tv' ? 'tv' : 'movie'))
   const [sort, setSort] = useState<IpSort>(() => {
     const saved = localStorage.getItem(SORT_KEY)
     return (SORTS.find((s) => s.key === saved)?.key ?? 'series') as IpSort
   })
+  const [view, setView] = useState<IpView>(() => (localStorage.getItem(VIEW_KEY) === 'wall' ? 'wall' : 'chronicle'))
+  const [chronKind, setChronKind] = useState<ChronKind>(() => {
+    const saved = localStorage.getItem(CHRON_KIND_KEY)
+    return saved === 'movie' || saved === 'tv' ? saved : 'all'
+  })
+  const [chronSort, setChronSort] = useState<ChronSort>(() => {
+    const saved = localStorage.getItem(CHRON_SORT_KEY)
+    return saved === 'timeline' || saved === 'series' ? saved : 'release'
+  })
+  const [bigPoster, setBigPoster] = useState<boolean>(() => localStorage.getItem(BIG_KEY) !== '0')
+  const [timelineOpen, setTimelineOpen] = useState(false)
+  const [barSlot, setBarSlot] = useState<HTMLElement | null>(null)
+  const stickyRef = useRef<HTMLDivElement>(null)
   const [items, setItems] = useState<Vod[]>([])
-  const [loaded, setLoaded] = useState(false)
-  const [scan, setScan] = useState({ running: false, done: 0, total: 0, at: 0, offline: false })
+  const [scan, setScan] = useState({ running: false, done: 0, total: 0, at: 0 })
+  /** 首次请求还没回来：这时既没有片也没在「扫」，界面必须自己说一声正在加载 */
+  const [loading, setLoading] = useState(true)
   const [tick, setTick] = useState(0)
   const alive = useRef(true)
   const forceRef = useRef(false)
@@ -79,18 +115,14 @@ export function IpCategory({ owner }: { owner: Owner }): JSX.Element {
         const r = await window.api.ip.feed(owner, force)
         if (!alive.current) return
         setItems(r.items)
-        setScan({
-          running: r.running,
-          done: r.done,
-          total: r.total,
-          at: r.at,
-          offline: Boolean(r.offline)
-        })
-        // 第一次拿到结果才算「载入过」，之前一律按还在加载处理，别误报「没有片」
-        setLoaded(true)
+        setScan({ running: r.running, done: r.done, total: r.total, at: r.at })
+        setLoading(false)
         if (r.running) timer = window.setTimeout(() => void pull(), 250)
       } catch {
-        if (alive.current) setScan((s) => ({ ...s, running: false }))
+        if (alive.current) {
+          setScan((s) => ({ ...s, running: false }))
+          setLoading(false)
+        }
       }
     }
     void pull()
@@ -163,7 +195,7 @@ export function IpCategory({ owner }: { owner: Owner }): JSX.Element {
   const seriesRows = useMemo(() => groups?.filter((g) => g.items.length > 1) ?? null, [groups])
   const singles = useMemo(() => groups?.filter((g) => g.items.length === 1).flatMap((g) => g.items) ?? [], [groups])
 
-  /** 只看某一个系列 */
+  /** 点击系列封面后只看某一个系列 */
   const [focus, setFocus] = useState<string | null>(null)
   const focused = useMemo(() => groups?.find((g) => g.key === focus) ?? null, [groups, focus])
 
@@ -181,10 +213,75 @@ export function IpCategory({ owner }: { owner: Owner }): JSX.Element {
       setKind(localStorage.getItem(KIND_KEY) === 'tv' ? 'tv' : 'movie')
       const saved = localStorage.getItem(SORT_KEY)
       setSort((SORTS.find((s) => s.key === saved)?.key ?? 'series') as IpSort)
+      setView(localStorage.getItem(VIEW_KEY) === 'wall' ? 'wall' : 'chronicle')
+      const savedCk = localStorage.getItem(CHRON_KIND_KEY)
+      setChronKind(savedCk === 'movie' || savedCk === 'tv' ? savedCk : 'all')
+      const savedCs = localStorage.getItem(CHRON_SORT_KEY)
+      setChronSort(savedCs === 'timeline' || savedCs === 'series' ? savedCs : 'release')
+      setBigPoster(localStorage.getItem(BIG_KEY) !== '0')
     }
     window.addEventListener('moviesmx:ipsync', sync)
     return () => window.removeEventListener('moviesmx:ipsync', sync)
   }, [])
+
+  const chronEntries = useMemo(() => buildChronEntries(items), [items])
+  const effectiveChronSort: ChronSort = owner === 'dc' && chronSort === 'timeline' ? 'release' : chronSort
+  const chronKindCount = useMemo(
+    () => chronEntries.filter((e) => chronKind === 'all' || e.kind === chronKind).length,
+    [chronEntries, chronKind]
+  )
+
+  // 顶栏右侧的控件槽位在 Categories 的 cat-bar 里；挂载后再取
+  useLayoutEffect(() => {
+    if (!active || !barReady) {
+      setBarSlot(null)
+      return
+    }
+    setBarSlot(document.getElementById('ip-catbar-slot'))
+  }, [active, barReady])
+
+  // 让顶部磨砂带跟着海报墙吸顶工具条的实际高度走；编年史已无吸顶行，归零
+  useEffect(() => {
+    if (!active) return
+    const root = document.documentElement
+    const el = stickyRef.current
+    if (!el) {
+      root.style.setProperty('--ip-sticky-h', '0px')
+      return
+    }
+    const sync = (): void => {
+      const h = el.offsetHeight
+      if (h > 0) root.style.setProperty('--ip-sticky-h', `${Math.round(h)}px`)
+    }
+    sync()
+    const ro = new ResizeObserver(sync)
+    ro.observe(el)
+    return () => {
+      ro.disconnect()
+      root.style.setProperty('--ip-sticky-h', '0px')
+    }
+  }, [view, owner, active])
+
+  const setViewAndStore = (next: IpView): void => {
+    setView(next)
+    localStorage.setItem(VIEW_KEY, next)
+    window.dispatchEvent(new Event('moviesmx:ipsync'))
+  }
+  const setChronKindAndStore = (next: ChronKind): void => {
+    setChronKind(next)
+    localStorage.setItem(CHRON_KIND_KEY, next)
+    window.dispatchEvent(new Event('moviesmx:ipsync'))
+  }
+  const setChronSortAndStore = (next: ChronSort): void => {
+    setChronSort(next)
+    localStorage.setItem(CHRON_SORT_KEY, next)
+    window.dispatchEvent(new Event('moviesmx:ipsync'))
+  }
+  const setBigAndStore = (next: boolean): void => {
+    setBigPoster(next)
+    localStorage.setItem(BIG_KEY, next ? '1' : '0')
+    window.dispatchEvent(new Event('moviesmx:ipsync'))
+  }
 
   const flat = useMemo(() => {
     if (sort === 'series') return null
@@ -204,136 +301,183 @@ export function IpCategory({ owner }: { owner: Owner }): JSX.Element {
 
   const ratedCount = pool.reduce((n, v) => n + (scoreOf(v, ratings) > 0 ? 1 : 0), 0)
   const label = owner === 'marvel' ? '漫威' : 'DC'
-  const barRef = useRef<HTMLDivElement>(null)
 
-  /** 电影/剧集 + 排序工具条的真实高度 → --ip-bar-h，统一磨砂带跟着加长 */
-  useEffect(() => {
-    const el = barRef.current
-    if (!el) return
-    const push = (): void => {
-      const h = Math.round(el.getBoundingClientRect().height)
-      if (h > 0) document.documentElement.style.setProperty('--ip-bar-h', `${h}px`)
-    }
-    push()
-    const ro = typeof ResizeObserver !== 'undefined' ? new ResizeObserver(push) : null
-    ro?.observe(el)
-    window.addEventListener('resize', push)
-    window.addEventListener('orientationchange', push)
-    return () => {
-      ro?.disconnect()
-      window.removeEventListener('resize', push)
-      window.removeEventListener('orientationchange', push)
-      document.documentElement.style.removeProperty('--ip-bar-h')
-    }
-  }, [])
-
-  return (
-    <div className="ip-wrap">
-      {/* 竖屏两行：电影/剧集+部数+重扫 / 排序铺满；横屏两行并一行 */}
-      <div className="ip-bar" ref={barRef}>
-      <div className="cat-tools ip-tools">
-        <div className="seg seg-sm" role="group" aria-label="子分类">
-          <button
-            type="button"
-            className={kind === 'movie' ? 'on' : ''}
-            onClick={() => {
-              setKind('movie')
-              localStorage.setItem(KIND_KEY, 'movie')
-              window.dispatchEvent(new Event('moviesmx:ipsync'))
-            }}
-          >
-            电影
-          </button>
-          <button
-            type="button"
-            className={kind === 'tv' ? 'on' : ''}
-            onClick={() => {
-              setKind('tv')
-              localStorage.setItem(KIND_KEY, 'tv')
-              window.dispatchEvent(new Event('moviesmx:ipsync'))
-            }}
-          >
-            剧集
-          </button>
-        </div>
-
-        {!loaded ? (
+  /* 顶部工具区（重扫 + 视图切换 + 编年史筛选）统一塞进分类栏右侧的空位，
+   * 不再单独占一整行；左侧品牌名、宇宙筛选胶囊都去掉。 */
+  const barControls = (
+    <div className="ip-catbar-tools">
+      <div className="ip-top-actions">
+        {scan.running ? (
           <span className="cat-count">
-            <span className="spin" /> 正在读取片单…
-          </span>
-        ) : scan.offline ? (
-          // 这批是包里焊着的片单：明说着，别让人以为线上已经有这么多片源
-          <span className="cat-count">
-            {scan.running ? <span className="spin" /> : null} 内置片单 {pool.length} 部
-            <span className="ip-offline-tag">{scan.running ? ' · 正在联网核片' : ' · 联网自动更新'}</span>
-          </span>
-        ) : scan.running ? (
-          <span className="cat-count">
-            <span className="spin" /> 正在扫片源 {scan.done}/{scan.total}
-          </span>
-        ) : pool.length ? (
-          <span className="cat-count">
-            {pool.length} 部{sort === 'rating' ? ` · 已评分 ${ratedCount}` : ''}
+            <span className="spin" /> 正在扫片源 {scan.done}/{scan.total || '—'}
           </span>
         ) : null}
-
-        <button
-          type="button"
-          className="ip-rescan"
-          title={scan.running ? '正在重扫片源' : '重新扫一遍片源'}
-          disabled={scan.running}
-          onClick={() => {
-            forceRef.current = true
-            setScan({ running: true, done: 0, total: 0, at: 0, offline: false })
-            setTick((n) => n + 1)
-          }}
-        >
-          <Icon name="refresh" size={13} />
-        </button>
-      </div>
-
-      <div className="seg seg-sm ip-sorts" role="group" aria-label="排序方式">
-        {SORTS.map((s) => (
+        {!scan.running ? (
           <button
-            key={s.key}
             type="button"
-            title={s.tip}
-            className={sort === s.key ? 'on' : ''}
+            className="btn btn-sm ip-rescan"
+            title="重新扫一遍片源"
             onClick={() => {
-              setSort(s.key)
-              localStorage.setItem(SORT_KEY, s.key)
-              window.dispatchEvent(new Event('moviesmx:ipsync'))
+              forceRef.current = true
+              setScan({ running: true, done: 0, total: 0, at: 0 })
+              setTick((n) => n + 1)
             }}
           >
-            {s.label}
+            <Icon name="refresh" size={12} /> 重扫
           </button>
-        ))}
-      </div>
-      </div>
-
-      {/* 系列筛选：点一个只看那一族，长列表就不用一路往下翻了 */}
-      {groups && groups.length > 2 ? (
-        <div className="ip-filter">
+        ) : null}
+        <button
+          type="button"
+          className="btn btn-sm ipc-tlbtn"
+          title={
+            owner === 'marvel'
+              ? '漫威电影宇宙 · 官方时间线中英对照'
+              : 'DC 宇宙 · 剧情时间线中英对照（粉丝整理版）'
+          }
+          onClick={() => setTimelineOpen(true)}
+        >
+          <Icon name="list" size={12} /> 时间线
+        </button>
+        <div className="seg seg-sm ip-viewseg" role="group" aria-label="视图切换">
           <button
             type="button"
-            className={`ip-chip${focus === null ? ' on' : ''}`}
-            onClick={() => setFocus(null)}
+            className={view === 'chronicle' ? 'on' : ''}
+            onClick={() => setViewAndStore('chronicle')}
           >
-            全部 <span>{pool.length}</span>
+            编年史
           </button>
-          {groups.map((g) => (
-            <button
-              key={g.key}
-              type="button"
-              className={`ip-chip${focus === g.key ? ' on' : ''}`}
-              onClick={() => setFocus(focus === g.key ? null : g.key)}
+          <button
+            type="button"
+            className={view === 'wall' ? 'on' : ''}
+            onClick={() => setViewAndStore('wall')}
+          >
+            海报墙
+          </button>
+        </div>
+      </div>
+
+      {view === 'chronicle' ? (
+        <div className="ipc-actions">
+          <div className="seg seg-sm" role="group" aria-label="类型筛选">
+            {(
+              [
+                ['all', '全部'],
+                ['movie', '仅电影'],
+                ['tv', '仅剧集']
+              ] as const
+            ).map(([k, l]) => (
+              <button
+                key={k}
+                type="button"
+                className={chronKind === k ? 'on' : ''}
+                onClick={() => setChronKindAndStore(k)}
+              >
+                {l}
+              </button>
+            ))}
+          </div>
+          <label className="ipc-sort-wrap">
+            <span>排序</span>
+            <select
+              className="ipc-sort"
+              value={effectiveChronSort}
+              onChange={(e) => setChronSortAndStore(e.target.value as ChronSort)}
             >
-              {g.label} <span>{g.items.length}</span>
-            </button>
-          ))}
+              <option value="release">上映时间（新→旧）</option>
+              {owner === 'marvel' ? <option value="timeline">漫威剧情时间线（倒序）</option> : null}
+              <option value="series">按系列（新→旧）</option>
+            </select>
+          </label>
+          <button
+            type="button"
+            className="btn btn-sm ipc-bigbtn"
+            aria-pressed={bigPoster}
+            title={bigPoster ? '当前大海报 · 点击切到小海报' : '当前小海报 · 点击切到大海报'}
+            onClick={() => setBigAndStore(!bigPoster)}
+          >
+            <Icon name="grid" size={12} /> {bigPoster ? '大海报' : '小海报'}
+          </button>
+          <span className="cat-count">{chronKindCount} 部</span>
+        </div>
+      ) : null}
+    </div>
+  )
+
+  return (
+    <div className={`ip-wrap is-${owner}`}>
+      {active && barSlot ? createPortal(barControls, barSlot) : null}
+
+      {view === 'wall' ? (
+        <div className="ip-sticky" ref={stickyRef}>
+          <div className="cat-tools ip-tools">
+            <div className="seg seg-sm" role="group" aria-label="子分类">
+              <button
+                type="button"
+                className={kind === 'movie' ? 'on' : ''}
+                onClick={() => {
+                  setKind('movie')
+                  localStorage.setItem(KIND_KEY, 'movie')
+                  window.dispatchEvent(new Event('moviesmx:ipsync'))
+                }}
+              >
+                电影
+              </button>
+              <button
+                type="button"
+                className={kind === 'tv' ? 'on' : ''}
+                onClick={() => {
+                  setKind('tv')
+                  localStorage.setItem(KIND_KEY, 'tv')
+                  window.dispatchEvent(new Event('moviesmx:ipsync'))
+                }}
+              >
+                剧集
+              </button>
+            </div>
+
+            <span className="cat-sort-label">排序</span>
+            <div className="seg seg-sm" role="group" aria-label="排序方式">
+              {SORTS.map((s) => (
+                <button
+                  key={s.key}
+                  type="button"
+                  title={s.tip}
+                  className={sort === s.key ? 'on' : ''}
+                  onClick={() => {
+                    setSort(s.key)
+                    localStorage.setItem(SORT_KEY, s.key)
+                    window.dispatchEvent(new Event('moviesmx:ipsync'))
+                  }}
+                >
+                  {s.label}
+                </button>
+              ))}
+            </div>
+
+            {pool.length ? (
+              <span className="cat-count">
+                {pool.length} 部{sort === 'rating' ? ` · 已评分 ${ratedCount}` : ''}
+              </span>
+            ) : null}
+          </div>
         </div>
       ) : null}
 
+      {view === 'chronicle' ? (
+        <IpChronicle
+          owner={owner}
+          entries={chronEntries}
+          kind={chronKind}
+          sort={effectiveChronSort}
+          universe="all"
+          bigPoster={bigPoster}
+          loading={loading}
+          scanRunning={scan.running}
+          scanDone={scan.done}
+          scanTotal={scan.total}
+        />
+      ) : (
+        <>
       {/* 只看一个系列：铺成网格，一屏看全 */}
       {focused ? (
         <section className="ip-group">
@@ -404,26 +548,42 @@ export function IpCategory({ owner }: { owner: Owner }): JSX.Element {
         </div>
       ) : null}
 
-      {!pool.length && (!loaded || scan.running) ? (
-        <div className="home-grid cat-grid">
-          {Array.from({ length: 12 }, (_, i) => (
-            <div className="vod-card" key={i}>
-              <span className="skeleton sk-poster" />
-              <div className="vod-card-body">
-                <span className="skeleton sk-line" />
+      {!pool.length && (loading || scan.running) ? (
+        <>
+          <div className="ip-loading">
+            <span className="spin" />
+            {loading && !scan.running
+              ? `正在加载${label}片单…`
+              : `正在扫片源 ${scan.done}/${scan.total || '—'}…`}
+          </div>
+          <div className="home-grid cat-grid">
+            {Array.from({ length: 12 }, (_, i) => (
+              <div className="vod-card" key={i}>
+                <span className="skeleton sk-poster" />
+                <div className="vod-card-body">
+                  <span className="skeleton sk-line" />
+                </div>
               </div>
-            </div>
-          ))}
-        </div>
+            ))}
+          </div>
+        </>
       ) : null}
 
-      {!pool.length && loaded && !scan.running ? (
+      {!pool.length && !scan.running && !loading ? (
         <div className="cat-empty">
           <Icon name="folder" size={24} />
           <p>
             {label}分类里还没扫到{kind === 'movie' ? '电影' : '剧集'}，片源里可能暂时没有，点「重扫」再试一次
           </p>
         </div>
+      ) : null}
+        </>
+      )}
+      {timelineOpen && owner === 'marvel' ? (
+        <McuTimelineDialog open={timelineOpen} onClose={() => setTimelineOpen(false)} />
+      ) : null}
+      {timelineOpen && owner === 'dc' ? (
+        <DcTimelineDialog open={timelineOpen} onClose={() => setTimelineOpen(false)} />
       ) : null}
     </div>
   )

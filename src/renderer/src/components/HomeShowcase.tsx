@@ -1,11 +1,12 @@
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { createPortal } from 'react-dom'
 import { useNavigate } from 'react-router-dom'
 import type { CatKey, Vod } from '@shared/types'
+import type { RankingEntry } from '@shared/ranking'
 import { Icon } from '@/components/Icon'
 import { Poster } from '@/components/Poster'
+import { CardBackdrop } from '@/components/CardBackdrop'
 import { useLongPress } from '@/components/DoubanMarkMenu'
-import { imgCss } from '@/lib/img'
 import { useLayout } from '@/lib/layout'
 import { metaKeyOf } from '@/lib/rating'
 import { primeRatings, useStore } from '@/store'
@@ -13,8 +14,6 @@ import { primeRatings, useStore } from '@/store'
 const CACHE_KEY = 'moviesmx.homeShowcase.v1'
 const CACHE_TTL = 10 * 60 * 1000
 const FEED_KEYS: CatKey[] = ['movie', 'tv', 'show', 'doc']
-const BACKDROP_MEM = new Map<string, string>()
-type BackdropApi = (name: string, year: string) => Promise<{ url: string } | null>
 
 interface ShowcaseCache {
   at: number
@@ -83,7 +82,7 @@ function sortLatest(items: Vod[]): Vod[] {
     .map((x) => x.v)
 }
 
-function pickDeterministic(list: Vod[], count: number, seed: number): Vod[] {
+function pickDeterministic<T>(list: T[], count: number, seed: number): T[] {
   const pool = list.slice(0, Math.max(count, 30))
   if (pool.length <= count) return pool
   let s = seed % 2147483647
@@ -107,20 +106,57 @@ interface CardDef {
   sub: string
   tone: string
   feed: CatKey
-  mode: 'latest' | 'rated'
+  mode: 'latest' | 'rated' | 'ranking'
 }
 
 const CARDS: CardDef[] = [
-  { id: 'new-movie', title: '近期新片', sub: '院线 / 新上电影', tone: 'blue', feed: 'movie', mode: 'latest' },
-  { id: 'new-tv', title: '近期新剧', sub: '热播剧集更新', tone: 'violet', feed: 'tv', mode: 'latest' },
-  { id: 'new-show', title: '近期新综艺', sub: '每周下饭综艺', tone: 'amber', feed: 'show', mode: 'latest' },
-  { id: 'top-movie', title: '豆瓣高分电影', sub: '口碑电影榜', tone: 'rose', feed: 'movie', mode: 'rated' },
-  { id: 'top-tv', title: '豆瓣高分剧集', sub: '高分好剧榜', tone: 'teal', feed: 'tv', mode: 'rated' },
+  { id: 'hot-movie', title: '近期热门电影', sub: '热门新片 · 近期热度', tone: 'blue', feed: 'movie', mode: 'latest' },
+  { id: 'hot-tv', title: '近期热门剧集', sub: '热门剧集 · 近期热度', tone: 'violet', feed: 'tv', mode: 'latest' },
+  { id: 'bangumi-hot', title: 'Bangumi 热门排行', sub: '近一年热度 · 番剧榜', tone: 'rose', feed: 'anime', mode: 'ranking' },
   { id: 'doc-pick', title: '纪录片精选', sub: '高分纪录片', tone: 'green', feed: 'doc', mode: 'rated' }
 ]
 
-function MiniCard({ v, eager, onOpen }: { v: Vod; eager: boolean; onOpen: () => void }): JSX.Element {
-  const press = useLongPress({ name: v.name, year: v.year, doubanId: (v as Vod & { doubanId?: string }).doubanId })
+/** 首页大卡统一展示项：既可来自站内片源，也可来自 Bangumi 等外部榜单 */
+interface ShowItem {
+  key: string
+  name: string
+  pic: string
+  year: string
+  typeName: string
+  vod?: Vod
+  scoreText?: string
+}
+
+function itemFromVod(v: Vod): ShowItem {
+  return {
+    key: `${v.siteId}-${v.vodId}`,
+    name: v.name,
+    pic: v.pic,
+    year: String(v.year ?? ''),
+    typeName: String(v.typeName || v.remarks || ''),
+    vod: v
+  }
+}
+
+function itemFromRank(e: RankingEntry, vod?: Vod): ShowItem {
+  const score = Number(e.score) || 0
+  return {
+    key: vod ? `${vod.siteId}-${vod.vodId}` : `rank:${e.rank}:${e.title}`,
+    name: vod?.name || e.title,
+    pic: vod?.pic || e.cover || '',
+    year: String(vod?.year || e.year || ''),
+    typeName: String(e.subtitle || vod?.typeName || vod?.remarks || ''),
+    vod,
+    scoreText: score > 0 ? `Bangumi ${score.toFixed(1)}` : undefined
+  }
+}
+
+function MiniCard({ v, eager, onOpen }: { v: ShowItem; eager: boolean; onOpen: () => void }): JSX.Element {
+  const press = useLongPress({
+    name: v.name,
+    year: v.year,
+    doubanId: (v.vod as (Vod & { doubanId?: string }) | undefined)?.doubanId
+  })
   return (
     <button type="button" className="disc-mini" title={v.name} {...press} onClick={onOpen}>
       <Poster
@@ -128,8 +164,8 @@ function MiniCard({ v, eager, onOpen }: { v: Vod; eager: boolean; onOpen: () => 
         src={v.pic}
         name={v.name}
         year={v.year}
-        siteId={v.siteId}
-        vodId={v.vodId}
+        siteId={v.vod?.siteId}
+        vodId={v.vod?.vodId}
         noBadge
         eager={eager}
       />
@@ -139,8 +175,12 @@ function MiniCard({ v, eager, onOpen }: { v: Vod; eager: boolean; onOpen: () => 
   )
 }
 
-function PreviewRow({ v, score, onOpen }: { v: Vod; score: number; onOpen: () => void }): JSX.Element {
-  const press = useLongPress({ name: v.name, year: v.year, doubanId: (v as Vod & { doubanId?: string }).doubanId })
+function PreviewRow({ v, score, onOpen }: { v: ShowItem; score: number; onOpen: () => void }): JSX.Element {
+  const press = useLongPress({
+    name: v.name,
+    year: v.year,
+    doubanId: (v.vod as (Vod & { doubanId?: string }) | undefined)?.doubanId
+  })
   return (
     <button type="button" className="disc-row" {...press} onClick={onOpen}>
       <Poster
@@ -148,16 +188,18 @@ function PreviewRow({ v, score, onOpen }: { v: Vod; score: number; onOpen: () =>
         src={v.pic}
         name={v.name}
         year={v.year}
-        siteId={v.siteId}
-        vodId={v.vodId}
+        siteId={v.vod?.siteId}
+        vodId={v.vod?.vodId}
         noBadge
-        eager
+        eager={false}
       />
       <span className="disc-row-text">
         <span className="disc-row-name">{v.name}</span>
-        <span className="disc-row-meta">{[v.year, v.typeName || v.remarks].filter(Boolean).join(' · ') || '影片'}</span>
+        <span className="disc-row-meta">{[v.year, v.typeName].filter(Boolean).join(' · ') || '影片'}</span>
       </span>
-      {score > 0 ? (
+      {v.scoreText ? (
+        <span className="disc-score">{v.scoreText}</span>
+      ) : score > 0 ? (
         <span className="disc-score">
           <Icon name="star" size={10} /> {score.toFixed(1)}
         </span>
@@ -172,12 +214,16 @@ function RankRow({
   score,
   onOpen
 }: {
-  v: Vod
+  v: ShowItem
   index: number
   score: number
   onOpen: () => void
 }): JSX.Element {
-  const press = useLongPress({ name: v.name, year: v.year, doubanId: (v as Vod & { doubanId?: string }).doubanId })
+  const press = useLongPress({
+    name: v.name,
+    year: v.year,
+    doubanId: (v.vod as (Vod & { doubanId?: string }) | undefined)?.doubanId
+  })
   return (
     <button type="button" className="disc-rank-row" {...press} onClick={onOpen}>
       <span className={`disc-rank-no${index < 3 ? ' top' : ''}`}>{index + 1}</span>
@@ -186,19 +232,57 @@ function RankRow({
         src={v.pic}
         name={v.name}
         year={v.year}
-        siteId={v.siteId}
-        vodId={v.vodId}
+        siteId={v.vod?.siteId}
+        vodId={v.vod?.vodId}
         noBadge
         eager={index < 10}
       />
       <span className="disc-row-text">
         <span className="disc-row-name">{v.name}</span>
-        <span className="disc-row-meta">
-          {[v.year, v.typeName || v.remarks].filter(Boolean).join(' · ') || '暂无年份'}
-        </span>
+        <span className="disc-row-meta">{[v.year, v.typeName].filter(Boolean).join(' · ') || '暂无年份'}</span>
       </span>
-      <span className={`disc-rank-score${score > 0 ? '' : ' muted'}`}>
-        {score > 0 ? `豆瓣 ${score.toFixed(1)}` : '评分加载中'}
+      <span className={`disc-rank-score${v.scoreText || score > 0 ? '' : ' muted'}`}>
+        {v.scoreText || (score > 0 ? `豆瓣 ${score.toFixed(1)}` : '评分加载中')}
+      </span>
+    </button>
+  )
+}
+
+function PosterCard({
+  v,
+  index,
+  score,
+  onOpen
+}: {
+  v: ShowItem
+  index: number
+  score: number
+  onOpen: () => void
+}): JSX.Element {
+  const press = useLongPress({
+    name: v.name,
+    year: v.year,
+    doubanId: (v.vod as (Vod & { doubanId?: string }) | undefined)?.doubanId
+  })
+  const meta = [v.typeName, v.year].filter(Boolean).join(' · ') || '暂无年份'
+  return (
+    <button type="button" className="disc-poster-card" {...press} onClick={onOpen}>
+      <span className="disc-poster-pic">
+        <span className={`disc-poster-no${index < 3 ? ' top' : ''}`}>{index + 1}</span>
+        <Poster
+          src={v.pic}
+          name={v.name}
+          year={v.year}
+          siteId={v.vod?.siteId}
+          vodId={v.vod?.vodId}
+          noBadge
+          eager={index < 18}
+        />
+      </span>
+      <span className="disc-poster-name">{v.name}</span>
+      <span className="disc-poster-meta">{meta}</span>
+      <span className={`disc-poster-score${v.scoreText || score > 0 ? '' : ' muted'}`}>
+        {v.scoreText || (score > 0 ? `豆瓣 ${score.toFixed(1)}` : '评分加载中')}
       </span>
     </button>
   )
@@ -206,31 +290,33 @@ function RankRow({
 
 interface CardView {
   def: CardDef
-  all: Vod[]
-  preview: Vod[]
+  all: ShowItem[]
+  preview: ShowItem[]
   /** 手机端大卡上方的悬浮迷你海报队列 */
-  mini: Vod[]
+  mini: ShowItem[]
   previewScores: Record<string, number>
 }
 
 /**
- * 首页推荐大卡片：
- * - 6 张榜单卡（近新片 / 新剧 / 新综艺 / 豆瓣高分电影 / 高分剧集 / 纪录片）；
+ * 首页推荐大卡片（4 张，顺序固定）：
+ * - 近期热门电影 / 近期热门剧集 / Bangumi 热门排行 / 纪录片精选；
  * - 每张随机展示 3 部，右上角「全部」展开完整排名列表；
  * - 首屏分类数据本地缓存 10 分钟，避免每次回首页都重抓。
  */
-export function HomeShowcase(): JSX.Element | null {
+export function HomeShowcase({ children }: { children?: ReactNode }): JSX.Element | null {
   const navigate = useNavigate()
   const ratings = useStore((s) => s.ratings)
   const lite = useStore((s) => Boolean(s.settings.liteMode || s.settings.ultraLite))
   const layout = useLayout()
+  const isPhone = layout.effective === 'phone'
   /** 精简模式：卡片 6→2（只留近期新片/新剧），迷你海报 8→3，只请求用到的分类 */
   const visibleCards = useMemo(() => (lite ? CARDS.slice(0, 2) : CARDS), [lite])
   const activeFeeds = useMemo(
-    () => Array.from(new Set(visibleCards.map((c) => c.feed))),
+    () => Array.from(new Set(visibleCards.filter((c) => c.mode !== 'ranking').map((c) => c.feed))),
     [visibleCards]
   )
-  const miniCount = lite ? 3 : layout.effective === 'tablet' || layout.width > layout.height ? 6 : 8
+  const wideTablet = layout.effective === 'tablet' && layout.width >= 1100
+  const miniCount = lite ? 3 : wideTablet ? 8 : layout.effective === 'tablet' || layout.width > layout.height ? 6 : 8
   const previewCount = lite ? 2 : 3
   const initialCache = useMemo(() => readCache(), [])
   const [feeds, setFeeds] = useState<Partial<Record<CatKey, Vod[]>>>(() => initialCache?.feeds ?? {})
@@ -239,18 +325,18 @@ export function HomeShowcase(): JSX.Element | null {
   const [loading, setLoading] = useState<boolean>(() => !cacheFresh(initialCache, activeFeeds))
   const [stale, setStale] = useState(false)
   const [refreshTick, setRefreshTick] = useState(0)
+  const [rankItems, setRankItems] = useState<ShowItem[]>([])
+  const [rankLoading, setRankLoading] = useState(false)
+  const [rankErr, setRankErr] = useState(false)
   const [openId, setOpenId] = useState<string>('')
-  const [backdrops, setBackdrops] = useState<Record<string, string>>({})
-  const loadedAt = useRef<number>(initialCache?.at ?? 0)
-  const backdropTried = useRef<Set<string>>(new Set())
-  const mounted = useRef(true)
-
-  useEffect(() => {
-    mounted.current = true
-    return () => {
-      mounted.current = false
+  const [sheetView, setSheetView] = useState<'poster' | 'list'>(() => {
+    try {
+      return localStorage.getItem('moviesmx.discview') === 'list' ? 'list' : 'poster'
+    } catch {
+      return 'poster'
     }
-  }, [])
+  })
+  const loadedAt = useRef<number>(initialCache?.at ?? 0)
 
   useEffect(() => {
     const cached = readCache()
@@ -307,6 +393,57 @@ export function HomeShowcase(): JSX.Element | null {
     }
   }, [refreshTick, activeFeeds])
 
+  /* 首页第 3 张卡：Bangumi 近一年热度榜，同时把前 12 条尽量匹配到站内可播片源 */
+  useEffect(() => {
+    if (!visibleCards.some((c) => c.mode === 'ranking')) {
+      setRankItems([])
+      setRankLoading(false)
+      setRankErr(false)
+      return
+    }
+    let alive = true
+    setRankLoading(true)
+    setRankErr(false)
+    void window.api
+      .ranking('bangumi_anime_recent', refreshTick > 0)
+      .then(async (chart) => {
+        if (!alive) return
+        const entries = (chart?.items ?? []).slice(0, 30)
+        // 先不挂 Bangumi 外链封面：lain.bgm.tv 连不上时会占住图片队列，等站内匹配结果回来直接上本地封面
+        const base = entries.map((e) => itemFromRank({ ...e, cover: '' }))
+        setRankItems(base)
+        setRankLoading(false)
+        const todo = entries.slice(0, 12)
+        if (!todo.length) return
+        try {
+          const list = await window.api.rankingResolve(
+            todo.map((e) => ({
+              names: [e.title, e.originalTitle ?? '', ...(e.aliases ?? [])].filter(Boolean),
+              year: e.year
+            }))
+          )
+          if (!alive || !Array.isArray(list)) return
+          setRankItems(
+            base.map((item, i) => {
+              const v = list[i]
+              return v ? itemFromRank(entries[i], v) : item
+            })
+          )
+        } catch {
+          /* 匹配不到站内片源时保留首字占位，点击去搜索；不再拉 Bangumi 外链封面拖慢队列 */
+        }
+      })
+      .catch(() => {
+        if (!alive) return
+        setRankItems([])
+        setRankLoading(false)
+        setRankErr(true)
+      })
+    return () => {
+      alive = false
+    }
+  }, [visibleCards, refreshTick])
+
   /* 只把非空片单合并进缓存；整批成功才刷新时间戳，失败时保留旧 at，下次启动仍会重试 */
   useEffect(() => {
     if (loading) return
@@ -341,71 +478,36 @@ export function HomeShowcase(): JSX.Element | null {
 
     const cardDefs = visibleCards
     return cardDefs.map((def, idx) => {
-      const raw = normalized[def.feed] ?? []
-      let all: Vod[]
-      if (def.mode === 'latest') {
-        all = latestByFeed[def.feed] ?? []
+      let all: ShowItem[]
+      if (def.mode === 'ranking') {
+        all = rankItems
+      } else if (def.mode === 'latest') {
+        all = (latestByFeed[def.feed] ?? []).map(itemFromVod)
       } else {
+        const raw = normalized[def.feed] ?? []
         const rated = raw
           .filter((v) => (ratings[metaKeyOf(v.name, v.year)]?.douban ?? 0) > 0)
           .sort((a, b) => {
-            const d = (ratings[metaKeyOf(b.name, b.year)]?.douban ?? 0) - (ratings[metaKeyOf(a.name, a.year)]?.douban ?? 0)
+            const d =
+              (ratings[metaKeyOf(b.name, b.year)]?.douban ?? 0) -
+              (ratings[metaKeyOf(a.name, a.year)]?.douban ?? 0)
             return d || yearNum(b) - yearNum(a)
           })
-        all = rated.length ? rated : latestByFeed[def.feed] ?? []
+        all = (rated.length ? rated : latestByFeed[def.feed] ?? []).map(itemFromVod)
       }
       const preview = pickDeterministic(all, previewCount, day * 31 + idx * 97 + 7)
-      const mini = pickDeterministic(all, miniCount, day * 53 + idx * 71 + 11)
+      // 榜单卡只从前 12 名里挑迷你海报：这 12 条都会做站内匹配，能尽快换成可播的本地封面
+      const miniPool = def.mode === 'ranking' ? all.slice(0, 12) : all
+      const mini = pickDeterministic(miniPool, miniCount, day * 53 + idx * 71 + 11)
       const scores: Record<string, number> = {}
       for (const v of preview) {
+        if (v.scoreText) continue
         const score = ratings[metaKeyOf(v.name, v.year)]?.douban ?? 0
-        if (score > 0) scores[`${v.siteId}-${v.vodId}`] = score
+        if (score > 0) scores[v.key] = score
       }
       return { def, all, preview, mini, previewScores: scores }
     })
-  }, [feeds, ratings, day, miniCount, previewCount, visibleCards])
-
-  /* 手机端大卡用 Hero 式横图背景：每张卡取预览首部去抓一张横图 */
-  useEffect(() => {
-    if (lite) return
-    const api = (window.api.meta as unknown as { backdrop?: BackdropApi }).backdrop
-    if (!api) return
-    for (const view of views) {
-      const bg = view.preview[0] ?? view.all[0]
-      if (!bg || !bg.name) continue
-      const key = `${view.def.id}|${bg.name}|${bg.year ?? ''}`
-      if (backdropTried.current.has(key)) continue
-      const cached = BACKDROP_MEM.get(key)
-      if (cached) {
-        backdropTried.current.add(key)
-        setBackdrops((prev) => (prev[view.def.id] === cached ? prev : { ...prev, [view.def.id]: cached }))
-        continue
-      }
-      backdropTried.current.add(key)
-      void api(bg.name, bg.year ?? '')
-        .then((r) => {
-          const url = r?.url
-          if (!url) {
-            backdropTried.current.delete(key)
-            return
-          }
-          const img = new Image()
-          img.onload = () => {
-            BACKDROP_MEM.set(key, url)
-            if (mounted.current) {
-              setBackdrops((prev) => (prev[view.def.id] ? prev : { ...prev, [view.def.id]: url }))
-            }
-          }
-          img.onerror = () => {
-            backdropTried.current.delete(key)
-          }
-          img.src = url
-        })
-        .catch(() => {
-          backdropTried.current.delete(key)
-        })
-    }
-  }, [views, lite])
+  }, [feeds, ratings, day, miniCount, previewCount, visibleCards, rankItems])
 
   /* 让可见的预览行和后端预热评分：有缓存角标立刻亮，没有的交给后台 */
   const primeList = useMemo(
@@ -444,8 +546,17 @@ export function HomeShowcase(): JSX.Element | null {
     }
   }, [openId])
 
-  const hasAnyFeed = FEED_KEYS.some((k) => (feeds[k]?.length ?? 0) > 0)
-  if (!hasAnyFeed && loading) return null
+  const hasAnyFeed = FEED_KEYS.some((k) => (feeds[k]?.length ?? 0) > 0) || rankItems.length > 0
+  const busy = loading || rankLoading
+  const hasChildren = children != null
+  if (!hasAnyFeed && busy) {
+    if (!hasChildren) return null
+    return (
+      <section className="home-showcase" aria-label="热门榜单" aria-busy>
+        <div className="home-showcase-grid is-mosaic is-rank-mosaic">{children}</div>
+      </section>
+    )
+  }
   if (!hasAnyFeed) {
     return (
       <section className="home-showcase" aria-label="热门榜单">
@@ -455,33 +566,45 @@ export function HomeShowcase(): JSX.Element | null {
             重试
           </button>
         </div>
+        {hasChildren ? <div className="home-showcase-grid is-mosaic is-rank-mosaic">{children}</div> : null}
       </section>
     )
   }
 
-  const openDetail = (v: Vod): void => {
-    navigate(`/detail/${encodeURIComponent(v.siteId)}/${encodeURIComponent(v.vodId)}`, { state: v })
+  const openItem = (v: ShowItem): void => {
+    if (v.vod) {
+      navigate(`/detail/${encodeURIComponent(v.vod.siteId)}/${encodeURIComponent(v.vod.vodId)}`, {
+        state: v.vod
+      })
+    } else {
+      navigate(`/search?wd=${encodeURIComponent(v.name)}`)
+    }
   }
 
   return (
     <>
-      <section className="home-showcase" aria-label="热门榜单" aria-busy={loading}>
-        {stale ? (
+      <section className="home-showcase" aria-label="热门榜单" aria-busy={busy}>
+        {stale || rankErr ? (
           <div className="home-showcase-stale" role="status">
-            <span>榜单刷新失败，暂时显示上次内容</span>
+            <span>{stale ? '榜单刷新失败，暂时显示上次内容' : 'Bangumi 排行榜暂时没拉到，可重试'}</span>
             <button type="button" onClick={() => setRefreshTick((n) => n + 1)}>
               重试
             </button>
           </div>
         ) : null}
-        <div className="home-showcase-grid">
+        <div className={`home-showcase-grid${hasChildren ? ' is-mosaic is-rank-mosaic' : ''}`}>
           {views.map(({ def, all, preview, mini, previewScores }) => {
-            const bgUrl = backdrops[def.id] || preview[0]?.pic || ''
-            const hasBg = Boolean(backdrops[def.id])
+            const cardLoading = (loading && def.mode !== 'ranking') || (rankLoading && def.mode === 'ranking')
+            const emptyText =
+              def.mode === 'ranking' && rankErr
+                ? 'Bangumi 榜单暂时没拉到，点重试'
+                : cardLoading
+                  ? '正在加载片单…'
+                  : '暂无片源'
             return (
-            <article className={`disc-card tone-${def.tone}${hasBg ? ' has-backdrop' : ''}`} key={def.id}>
+            <article className={`disc-card tone-${def.tone}`} key={def.id}>
               <div className="disc-card-surface">
-                <div className="disc-card-bg" style={{ backgroundImage: bgUrl ? imgCss(bgUrl) : undefined }} />
+                <CardBackdrop resetKey={mini.map((v) => v.pic || '').join('|')} />
                 <div className="disc-card-blur" />
                 <div className="disc-card-shade" />
                 <header className="disc-card-head">
@@ -505,32 +628,35 @@ export function HomeShowcase(): JSX.Element | null {
                 </header>
                 {mini.length ? (
                   <div className="disc-minis" aria-label={`${def.title}推荐`}>
-                    {mini.map((v, i) => (
-                      <MiniCard key={`mini-${v.siteId}-${v.vodId}`} v={v} eager={i < (lite ? 2 : 4)} onOpen={() => openDetail(v)} />
+                    {mini.map((v) => (
+                      <MiniCard key={`mini-${v.key}`} v={v} eager={false} onOpen={() => openItem(v)} />
                     ))}
                   </div>
                 ) : null}
-                <div className="disc-card-body">
-                  {preview.length ? (
-                    preview.map((v) => {
-                      const score = previewScores[`${v.siteId}-${v.vodId}`] ?? 0
-                      return (
-                        <PreviewRow
-                          key={`${v.siteId}-${v.vodId}`}
-                          v={v}
-                          score={score}
-                          onOpen={() => openDetail(v)}
-                        />
-                      )
-                    })
-                  ) : (
-                    <div className="disc-card-empty">{loading ? '正在加载片单…' : '暂无片源'}</div>
-                  )}
-                </div>
+                {!isPhone ? (
+                  <div className="disc-card-body">
+                    {preview.length ? (
+                      preview.map((v) => {
+                        const score = previewScores[v.key] ?? 0
+                        return (
+                          <PreviewRow
+                            key={v.key}
+                            v={v}
+                            score={score}
+                            onOpen={() => openItem(v)}
+                          />
+                        )
+                      })
+                    ) : (
+                      <div className="disc-card-empty">{emptyText}</div>
+                    )}
+                  </div>
+                ) : null}
               </div>
             </article>
             )
           })}
+          {children}
         </div>
       </section>
 
@@ -545,33 +671,92 @@ export function HomeShowcase(): JSX.Element | null {
                 if (e.target === e.currentTarget) setOpenId('')
               }}
             >
-              <div className="disc-sheet" role="dialog" aria-modal="true" aria-label={`${openView.def.title}榜单`}>
+              <div
+                className={`disc-sheet is-${sheetView}`}
+                role="dialog"
+                aria-modal="true"
+                aria-label={`${openView.def.title}榜单`}
+              >
                 <header className="disc-sheet-head">
                   <div className="disc-sheet-titling">
                     <h3>{openView.def.title}</h3>
-                    <span>{openView.def.sub} · 共 {openView.all.length} 部</span>
+                    <span>
+                      {openView.def.sub} · 共 {openView.all.length} 部
+                    </span>
                   </div>
-                  <button type="button" className="disc-sheet-close" aria-label="关闭" onClick={() => setOpenId('')}>
-                    <Icon name="close" size={18} />
-                  </button>
-                </header>
-                <div className="disc-sheet-list">
-                  {openView.all.slice(0, 80).map((v, i) => {
-                    const score = ratings[metaKeyOf(v.name, v.year)]?.douban ?? 0
-                    return (
-                      <RankRow
-                        key={`${v.siteId}-${v.vodId}`}
-                        v={v}
-                        index={i}
-                        score={score}
-                        onOpen={() => {
-                          setOpenId('')
-                          openDetail(v)
+                  <div className="disc-sheet-actions">
+                    <div className="seg seg-sm disc-sheet-viewseg" role="group" aria-label="展示方式">
+                      <button
+                        type="button"
+                        className={sheetView === 'poster' ? 'on' : ''}
+                        onClick={() => {
+                          setSheetView('poster')
+                          try {
+                            localStorage.setItem('moviesmx.discview', 'poster')
+                          } catch {
+                            /* ignore */
+                          }
                         }}
-                      />
-                    )
-                  })}
-                </div>
+                      >
+                        大海报
+                      </button>
+                      <button
+                        type="button"
+                        className={sheetView === 'list' ? 'on' : ''}
+                        onClick={() => {
+                          setSheetView('list')
+                          try {
+                            localStorage.setItem('moviesmx.discview', 'list')
+                          } catch {
+                            /* ignore */
+                          }
+                        }}
+                      >
+                        列表
+                      </button>
+                    </div>
+                    <button type="button" className="disc-sheet-close" aria-label="关闭" onClick={() => setOpenId('')}>
+                      <Icon name="close" size={18} />
+                    </button>
+                  </div>
+                </header>
+                {sheetView === 'poster' ? (
+                  <div className="disc-poster-grid">
+                    {openView.all.slice(0, 80).map((v, i) => {
+                      const score = v.scoreText ? 0 : ratings[metaKeyOf(v.name, v.year)]?.douban ?? 0
+                      return (
+                        <PosterCard
+                          key={v.key}
+                          v={v}
+                          index={i}
+                          score={score}
+                          onOpen={() => {
+                            setOpenId('')
+                            openItem(v)
+                          }}
+                        />
+                      )
+                    })}
+                  </div>
+                ) : (
+                  <div className="disc-sheet-list">
+                    {openView.all.slice(0, 80).map((v, i) => {
+                      const score = v.scoreText ? 0 : ratings[metaKeyOf(v.name, v.year)]?.douban ?? 0
+                      return (
+                        <RankRow
+                          key={v.key}
+                          v={v}
+                          index={i}
+                          score={score}
+                          onOpen={() => {
+                            setOpenId('')
+                            openItem(v)
+                          }}
+                        />
+                      )
+                    })}
+                  </div>
+                )}
               </div>
             </div>,
             document.body

@@ -233,7 +233,7 @@ textarea {
   border-radius: 11px;
 }
 
-.nav-item span:not(.nav-count) {
+.nav-item .nav-label {
   font-size: 14.5px;
 }
 
@@ -547,10 +547,33 @@ textarea {
   display: flex;
   align-items: center;
   gap: 8px;
-  padding: 9px 12px calc(9px + var(--inset-bottom));
-  background: rgba(12, 13, 16, 0.92);
-  backdrop-filter: blur(18px);
-  border-top: 1px solid var(--line);
+  padding: 14px 12px calc(9px + var(--inset-bottom));
+  background: transparent;
+  border-top: 0;
+}
+
+/* 底栏磨砂渐变：上沿从透明淡入、下沿沉到底色，滚动下来的内容透过磨砂而不是被实心黑条一刀切 */
+.detail-page > .detail-bar::before {
+  content: '';
+  position: absolute;
+  inset: 0;
+  z-index: 0;
+  pointer-events: none;
+  background: linear-gradient(
+    180deg,
+    rgba(12, 13, 16, 0) 0%,
+    rgba(12, 13, 16, 0.4) 38%,
+    rgba(12, 13, 16, 0.86) 100%
+  );
+  -webkit-backdrop-filter: blur(20px) saturate(1.15);
+  backdrop-filter: blur(20px) saturate(1.15);
+  -webkit-mask-image: linear-gradient(180deg, transparent 0%, #000 46%);
+  mask-image: linear-gradient(180deg, transparent 0%, #000 46%);
+}
+
+.detail-page > .detail-bar > * {
+  position: relative;
+  z-index: 1;
 }
 
 .detail-play {
@@ -607,6 +630,13 @@ textarea {
 .source-row,
 .rating-bar {
   flex-wrap: wrap;
+}
+
+/* 豆瓣工具栏按钮多（看过/想看 + 已登录豆瓣 + 刷新），允许收缩换行，别把刷新挤出屏幕 */
+.db-page .cat-tools {
+  flex: 0 1 auto;
+  min-width: 0;
+  max-width: 100%;
 }
 
 /* 手机端去掉 app 级那圈蓝色径向光：它正好横在顶栏下面，看着就是一条浅色横带 */
@@ -741,13 +771,16 @@ textarea {
 
 .ip-rescan {
   margin-left: auto;
-  width: 28px;
+  width: auto;
+  min-width: 28px;
   height: 28px;
-  flex: 0 0 28px;
+  flex: 0 0 auto;
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  padding: 0;
+  gap: 4px;
+  padding: 0 8px;
+  white-space: nowrap;
   border: 1px solid var(--line);
   border-radius: 9px;
   background: rgba(255, 255, 255, 0.04);
@@ -1006,6 +1039,47 @@ textarea {
 
 .player-title .pt-sub {
   font-size: 11px;
+}
+
+/* 实时信息：手机/平板播放页顶部居中，贴边紧凑单行胶囊；窄屏给顶栏按钮让位 */
+.player-stats {
+  top: calc(4px + max(var(--inset-top, 0px), 4px));
+  max-width: calc(100% - 320px);
+}
+
+/* 手机横屏：顶栏更矮，实时信息固定在屏幕物理正中间并贴屏幕上沿，不按挖孔避让后的夹缝居中 */
+@media (orientation: landscape) and (max-height: 560px) {
+  .player-stats {
+    top: 3px;
+    max-width: calc(100% - 340px);
+    padding: 2px 7px;
+    font-size: 9.5px;
+  }
+  .pb-stats-row {
+    gap: 3px;
+  }
+  .pb-stats-row + .pb-stats-row {
+    margin-left: 4px;
+    padding-left: 4px;
+  }
+}
+
+/* 手机竖屏：顶栏左右占满，放到顶栏正下方单行胶囊，左右贴边、少占画面 */
+@media (orientation: portrait) and (max-width: 520px) {
+  .player-stats {
+    top: calc(47px + max(var(--inset-top, 0px), 18px));
+    max-width: calc(100% - 8px);
+    flex-wrap: nowrap;
+    justify-content: flex-start;
+    gap: 0;
+    padding: 2px 7px;
+    border-radius: 999px;
+    line-height: 1.3;
+  }
+  /* 顶部实时信息显示时，弹幕从信息条下方开始，避免第一行弹幕穿过胶囊 */
+  .dm-layer.dm-avoid-stats {
+    top: max(var(--dm-top, 8%), calc(47px + max(var(--inset-top, 0px), 18px) + 27px)) !important;
+  }
 }
 
 /* 底部控制条：左右各留 10px（平板是 30px），按钮间距压到最小但不粘连；
@@ -1472,11 +1546,11 @@ body.mx-idle .player-top {
   }
 
   /* ------------------------------------------------ 详情页 */
-  /* 横屏没法上下铺开，改成两栏：左边海报定住，右边标题、演职员、简介、选集一路往下 */
+  /* 横屏没法上下铺开：只有第一行是「海报 + 标题文案」两栏，下面简介/选集/演员表横向铺满，别整列缩在右边留空 */
   .detail-page {
     display: grid;
-    grid-template-columns: 132px minmax(0, 1fr);
-    column-gap: 16px;
+    grid-template-columns: 116px minmax(0, 1fr);
+    column-gap: 14px;
     align-content: start;
     padding: calc(52px + var(--inset-top)) 16px calc(76px + var(--inset-bottom));
   }
@@ -1488,11 +1562,13 @@ body.mx-idle .player-top {
 
   .poster-detail {
     grid-column: 1;
-    /* 跨两行：不然海报比标题高，中间会空出一大截 */
-    grid-row: 1 / span 2;
+    grid-row: 1;
     justify-self: start;
     width: 116px;
     flex: none;
+    /* display:contents 会收掉 hero 的层级，海报要自己压到背板渐变（::before）上面，否则被压黑 */
+    position: relative;
+    z-index: 2;
   }
 
   .detail-copy {
@@ -1506,19 +1582,17 @@ body.mx-idle .player-top {
   }
 
   .detail-body {
-    grid-column: 2;
+    grid-column: 1 / -1;
     grid-row: 2;
-    padding: 8px 0 0;
-    max-width: 680px;
+    padding: 10px 0 0;
     position: relative;
     z-index: 2;
   }
 
   .detail-page > .section {
-    grid-column: 2;
+    grid-column: 1 / -1;
     padding: 0;
     margin-top: 12px;
-    max-width: 680px;
     position: relative;
     z-index: 2;
   }
@@ -1555,7 +1629,7 @@ body.mx-idle .player-top {
   }
 
   .detail-page > .detail-bar {
-    padding: 6px 18px calc(6px + var(--inset-bottom));
+    padding: 14px 18px calc(6px + var(--inset-bottom));
     gap: 8px;
   }
 
@@ -1605,7 +1679,7 @@ body.mx-idle .player-top {
 
   /* 控制条：横屏宽度富裕，图标放大一点、选集把文字放回来，别一排小图标挤在右边 */
   .art-video-player .art-bottom {
-    padding: 0 16px calc(6px + var(--inset-bottom)) !important;
+    padding: 0 12px calc(6px + var(--inset-bottom)) 4px !important;
   }
 
   .art-video-player .art-controls {
@@ -1646,14 +1720,153 @@ body.mx-idle .player-top {
     font-size: 10.5px;
   }
 
-  /* 选集 / 换片源：横屏收成居中的 520 宽卡片，高度随内容 */
+  /* 选集 / 换片源：横屏改为近全高居中卡片；标题、切换、关闭并排，线路单行横滑，把高度留给集数网格 */
   .drawer {
-    left: calc(50% - 260px);
-    right: auto;
-    width: 520px;
+    left: max(12px + var(--cut-left, 0px), calc(50% - 330px));
+    right: max(12px + var(--cut-right, 0px), calc(50% - 330px));
+    top: 8px;
+    bottom: 8px;
+    width: auto;
     height: auto;
-    max-height: 78vh;
-    padding: 4px 16px calc(12px + var(--inset-bottom));
+    max-height: none;
+    padding: 10px 14px;
+    border: 1px solid rgba(255, 255, 255, 0.09);
+    border-radius: 16px;
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) 172px 32px;
+    grid-template-rows: auto auto auto minmax(0, 1fr);
+    column-gap: 10px;
+    row-gap: 0;
+    align-items: stretch;
+  }
+
+  .drawer .sheet-grab {
+    display: none;
+  }
+
+  .drawer-head {
+    display: contents;
+  }
+
+  .drawer-title {
+    grid-column: 1;
+    grid-row: 1;
+    align-self: center;
+    font-size: 14.5px;
+    line-height: 1.2;
+  }
+
+  .drawer-x {
+    grid-column: 3;
+    grid-row: 1;
+    align-self: center;
+    justify-self: end;
+    width: 30px;
+    height: 30px;
+  }
+
+  .drawer-tabs {
+    grid-column: 2;
+    grid-row: 1;
+    align-self: center;
+    width: 100%;
+    margin: 0;
+    padding: 2px;
+    border-radius: 10px;
+  }
+
+  .drawer-tabs button {
+    height: 28px;
+    border-radius: 8px;
+    font-size: 12px;
+  }
+
+  .drawer-lines {
+    grid-column: 1 / -1;
+    grid-row: 2;
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    min-width: 0;
+    margin-top: 10px;
+  }
+
+  .drawer-lines > .drawer-label {
+    flex: none;
+    margin: 0;
+    font-size: 11.5px;
+  }
+
+  .drawer-line-row {
+    flex: 1 1 auto;
+    min-width: 0;
+    gap: 6px;
+    margin: 0;
+    padding: 0;
+    flex-wrap: nowrap;
+    overflow-x: auto;
+    overflow-y: hidden;
+  }
+
+  .drawer-line-row .chip {
+    flex: none;
+    height: 28px;
+    padding: 0 11px;
+    border-radius: 999px;
+    font-size: 11.5px;
+  }
+
+  .drawer-ep-head {
+    grid-column: 1 / -1;
+    grid-row: 3;
+    margin: 8px 0 6px;
+  }
+
+  .drawer-sort {
+    padding: 2px;
+    border-radius: 8px;
+  }
+
+  .drawer-sort button {
+    height: 24px;
+    padding: 0 10px;
+    font-size: 11px;
+  }
+
+  .drawer-body {
+    grid-column: 1 / -1;
+    grid-row: 4;
+    align-self: stretch;
+    height: auto;
+    min-height: 0;
+    padding: 8px 2px 0 0;
+    overscroll-behavior: contain;
+  }
+
+  .drawer-ep-head + .drawer-body {
+    padding-top: 0;
+  }
+
+  .drawer .episode-grid {
+    grid-template-columns: repeat(8, minmax(0, 1fr));
+    gap: 6px;
+  }
+
+  .drawer .episode {
+    height: 34px;
+    min-height: 34px;
+    padding: 0 4px;
+    border-radius: 9px;
+    font-size: 11.5px;
+  }
+
+  .drawer .ep-group + .ep-group {
+    margin-top: 10px;
+  }
+
+  .drawer .ep-group-label {
+    margin: 0 0 5px 2px;
+    font-size: 10.5px;
   }
 
   /* 弹幕设置：横屏收成贴着右边的窄卡片（344→322），高度吃满，五条滑杆一屏看完 */
@@ -1732,7 +1945,10 @@ body.mx-idle .player-top {
 
   .sl-card {
     width: min(430px, 70vw);
+    max-height: calc(100% - 4px);
     padding: 13px 16px 11px;
+    display: flex;
+    flex-direction: column;
   }
 
   /* 左侧抽屉：369 高塞不下竖屏那套（品牌 62 + 6×46 + 脚注），压缩一档并且脚注让位 */
@@ -1773,7 +1989,7 @@ body.mx-idle .player-top {
     border-radius: 10px;
   }
 
-  .nav-item span:not(.nav-count) {
+  .nav-item .nav-label {
     font-size: 13.5px;
   }
 
@@ -1811,7 +2027,7 @@ body.mx-idle .player-top {
   }
 
   .detail-page > .detail-bar {
-    padding: 6px calc(18px + var(--cut-right)) calc(6px + var(--inset-bottom))
+    padding: 14px calc(18px + var(--cut-right)) calc(6px + var(--inset-bottom))
       calc(18px + var(--cut-left));
   }
 
@@ -1820,9 +2036,13 @@ body.mx-idle .player-top {
     padding-right: calc(12px + var(--cut-right));
   }
 
+  /*
+   * 底栏贴在屏幕最下方，摄像头挖孔在左侧垂直居中，不会压到这一行；
+   * 这里不再叠加 cut-left，否则左下角上一集/播放一列会被顶出 40 多像素空白。
+   */
   .art-video-player .art-controls {
-    padding-left: calc(10px + var(--cut-left)) !important;
-    padding-right: calc(10px + var(--cut-right)) !important;
+    padding-left: 0 !important;
+    padding-right: 0 !important;
   }
 
   /* 抽屉是贴着左边的整块面板，摄像头在左时内容跟着右移 */
@@ -2252,6 +2472,131 @@ body.mx-idle .player-top {
   word-break: normal;
 }
 
+/* ------------------------------------------------ 全部版本：电脑端 / 安卓融合端（对齐 PC） */
+.rel-refresh {
+  margin-left: auto;
+}
+
+.rel-group {
+  border-top: 1px solid var(--line);
+}
+
+.rel-group:first-child {
+  border-top: none;
+}
+
+.rel-head {
+  display: flex;
+  align-items: baseline;
+  flex-wrap: wrap;
+  gap: 8px 10px;
+  padding: 12px 16px 6px;
+}
+
+.rel-name {
+  color: var(--text-1);
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.rel-more.rel-more-inline {
+  display: inline-flex;
+  width: auto;
+  margin-left: 2px;
+  padding: 0;
+  border: none;
+  background: none;
+  color: var(--accent);
+  font-size: 12px;
+  line-height: inherit;
+  cursor: pointer;
+}
+
+.rel-more.rel-more-inline:active {
+  opacity: 0.75;
+}
+
+.rel-item {
+  border-bottom: 1px solid var(--line);
+}
+
+.rel-item:last-child {
+  border-bottom: none;
+}
+
+.rel-row {
+  align-items: flex-start;
+  gap: 10px;
+  padding-top: 8px;
+  padding-bottom: 4px;
+}
+
+.rel-row .kv-key {
+  flex: 0 0 86px;
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.rel-row .kv-value {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px 8px;
+}
+
+.rel-tag {
+  color: var(--text-1);
+  font-size: 12.5px;
+}
+
+.rel-new {
+  padding: 1px 5px;
+  border-radius: 4px;
+  color: var(--accent-text, #8ab4ff);
+  background: rgba(74, 134, 255, 0.16);
+  font-size: 10px;
+  line-height: 1.4;
+}
+
+.rel-dl {
+  font-size: 11.5px;
+  white-space: nowrap;
+}
+
+.rel-size,
+.rel-date {
+  font-size: 11.5px;
+  white-space: nowrap;
+}
+
+.rel-row .btn-sm {
+  height: 28px;
+  padding: 0 9px;
+  font-size: 11.5px;
+  white-space: nowrap;
+}
+
+.rel-notes {
+  margin: 0;
+  padding: 0 16px 10px 96px;
+  color: var(--text-3);
+  font-size: 12px;
+  line-height: 1.6;
+  word-break: break-word;
+  cursor: pointer;
+}
+
+.rel-notes.is-open {
+  white-space: pre-wrap;
+  color: var(--text-2);
+}
+
+.rel-notes:active {
+  color: var(--text-2);
+}
+
 /* 扫码弹层：二维码放白底上，别用深色菜单底，扫不出来 */
 .qr-mask {
   position: fixed;
@@ -2282,6 +2627,25 @@ body.mx-idle .player-top {
   font-size: 13.5px;
   font-weight: 600;
   color: var(--text-1);
+  text-align: center;
+  line-height: 1.4;
+}
+
+.qr-title .muted {
+  margin-left: 4px;
+  font-size: 11.5px;
+  font-weight: 400;
+  color: var(--text-3);
+}
+
+.qr-seg {
+  width: 100%;
+  justify-content: center;
+}
+
+.qr-seg button {
+  flex: 1;
+  justify-content: center;
 }
 
 .qr-img {
@@ -2303,12 +2667,24 @@ body.mx-idle .player-top {
 .qr-url {
   width: 100%;
   font-size: 10.5px;
-  line-height: 1.4;
+  line-height: 1.5;
   color: var(--text-3);
   text-align: center;
   word-break: break-all;
-  max-height: 44px;
+  max-height: 60px;
   overflow: hidden;
+}
+
+.qr-url-tag {
+  display: inline-block;
+  margin-right: 6px;
+  padding: 0 5px;
+  border-radius: 4px;
+  background: rgba(59, 130, 246, 0.16);
+  color: #9dc0ff;
+  font-size: 10px;
+  letter-spacing: 0.2px;
+  vertical-align: 1px;
 }
 
 .qr-actions {
@@ -3553,18 +3929,24 @@ body.mx-idle .player-top {
   padding-bottom: calc(var(--inset-bottom) + 24px);
 }
 
-/* ------------------------------------------------ 详情页返回键吸顶时的实底条，避免文字从返回键底下透出来 */
+/* ------------------------------------------------ 详情页返回键吸顶时的磨砂渐变条，滚动内容柔和淡出而不是被实心黑条盖住 */
 .app-detail .detail-page > .detail-topbar {
   position: fixed;
   top: 0;
   left: 0;
   right: 0;
   z-index: 3;
-  height: calc(var(--inset-top) + 50px);
-  background: rgba(9, 10, 13, 0.9);
-  -webkit-backdrop-filter: blur(16px);
-  backdrop-filter: blur(16px);
-  border-bottom: 1px solid rgba(255, 255, 255, 0.06);
+  height: calc(var(--inset-top) + 64px);
+  background: linear-gradient(
+    180deg,
+    rgba(9, 10, 13, 0.86) 0%,
+    rgba(9, 10, 13, 0.58) 46%,
+    rgba(9, 10, 13, 0) 100%
+  );
+  -webkit-backdrop-filter: blur(16px) saturate(1.1);
+  backdrop-filter: blur(16px) saturate(1.1);
+  -webkit-mask-image: linear-gradient(180deg, #000 0%, #000 48%, transparent 100%);
+  mask-image: linear-gradient(180deg, #000 0%, #000 48%, transparent 100%);
   opacity: 0;
   pointer-events: none;
   transition: opacity 160ms var(--ease);
@@ -4003,6 +4385,13 @@ body.mx-idle .player-gear-btn:not(.open) {
   opacity: 0;
   pointer-events: none;
 }
+.player-gear-mask {
+  position: absolute;
+  inset: 0;
+  z-index: 85;
+  background: transparent;
+  touch-action: manipulation;
+}
 .player-gear-panel {
   position: absolute;
   right: 12px;
@@ -4263,11 +4652,11 @@ body.mx-idle .player-gear-btn:not(.open) {
   width: 46px;
   height: 46px;
   z-index: 80;
-  opacity: 1;
-  border: 1.5px solid rgba(147, 197, 253, 0.82);
+  opacity: 0.5;
+  border: none;
   background: rgba(24, 32, 48, 0.82);
   color: #ffffff;
-  box-shadow: 0 6px 20px rgba(0, 0, 0, 0.45), 0 0 0 3px rgba(59, 130, 246, 0.16);
+  box-shadow: 0 6px 20px rgba(0, 0, 0, 0.45);
   backdrop-filter: blur(12px);
   -webkit-backdrop-filter: blur(12px);
   touch-action: manipulation;
@@ -4276,23 +4665,23 @@ body.mx-idle .player-gear-btn:not(.open) {
   -webkit-user-select: none;
 }
 .player-gear-btn.open {
-  opacity: 1;
+  opacity: 0.9;
   background: rgba(37, 99, 235, 0.85);
-  border-color: rgba(147, 197, 253, 0.85);
+  border-color: transparent;
   color: #fff;
   transform: none;
-  box-shadow: 0 8px 24px rgba(37, 99, 235, 0.4), 0 0 0 3px rgba(59, 130, 246, 0.2);
+  box-shadow: 0 8px 24px rgba(37, 99, 235, 0.4);
 }
 .player-gear-btn.dragging {
-  opacity: 1;
+  opacity: 0.9;
   cursor: grabbing;
   transform: scale(1.12);
   background: rgba(37, 99, 235, 0.9);
-  border-color: rgba(191, 219, 254, 0.95);
-  box-shadow: 0 10px 28px rgba(0, 0, 0, 0.5), 0 0 0 5px rgba(59, 130, 246, 0.28);
+  border-color: transparent;
+  box-shadow: 0 10px 28px rgba(0, 0, 0, 0.5);
 }
 .player-gear-btn:active {
-  opacity: 1;
+  opacity: 0.75;
 }
 body.mx-idle .player-gear-btn:not(.open):not(.dragging) {
   opacity: 0;
@@ -4433,14 +4822,32 @@ body.mx-idle .player-gear-btn:not(.open):not(.dragging) {
   box-shadow: 0 12px 32px rgba(0, 0, 0, 0.58), 0 0 0 3px rgba(59, 130, 246, 0.14);
   pointer-events: none;
 }
+.player-seek-preview.is-off {
+  display: none;
+}
 .pspv-thumb {
+  position: relative;
   aspect-ratio: 16 / 9;
   background: #000;
 }
-.pspv-thumb canvas {
+.pspv-thumb video {
   display: block;
   width: 100%;
   height: 100%;
+  object-fit: contain;
+  background: #000;
+}
+.pspv-thumb-tip {
+  position: absolute;
+  inset: 0;
+  display: grid;
+  place-items: center;
+  padding: 0 8px;
+  text-align: center;
+  font-size: 11px;
+  line-height: 1.4;
+  color: rgba(255, 255, 255, 0.66);
+  background: rgba(0, 0, 0, 0.55);
 }
 .pspv-body {
   padding: 7px 9px 8px;
@@ -4471,11 +4878,18 @@ body.mx-idle .player-gear-btn:not(.open):not(.dragging) {
 }
 .pspv-foot {
   display: flex;
-  align-items: baseline;
-  gap: 5px;
+  flex-direction: column;
+  gap: 2px;
   color: #fff;
   white-space: nowrap;
   font-variant-numeric: tabular-nums;
+}
+.pspv-row {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 6px;
+  min-width: 0;
 }
 .pspv-delta {
   font-size: 11px;
@@ -4496,4 +4910,394 @@ body.mx-idle .player-gear-btn:not(.open):not(.dragging) {
     bottom: calc(64px + max(var(--inset-bottom), var(--nav-inset-bottom, 0px), env(safe-area-inset-bottom, 0px)));
     width: min(190px, 34vw);
   }
+}
+
+
+/* ==========================================================================
+ * 2026-12-23 手机端适配：顶栏紧凑搜索 / 个性化图标按钮 / 开关 / 筛选 / 漫威 / 榜单
+ * ========================================================================== */
+.topbar .search-wrap {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+.topbar .search-wrap .search-box {
+  width: 100%;
+  max-width: none;
+  min-width: 0;
+}
+.topbar .search-wrap .search-box input {
+  height: 34px;
+  padding: 0 46px 0 32px;
+  font-size: 12.5px;
+}
+@media (orientation: portrait) {
+  html[data-layout='phone'] .topbar .search-wrap .search-box {
+    width: 168px;
+    max-width: 168px;
+  }
+}
+.topbar .search-submit {
+  top: 4px;
+  right: 3px;
+  height: 26px;
+  padding: 0 8px;
+  font-size: 11.5px;
+}
+.topbar .search-icon {
+  left: 11px;
+}
+html[data-layout='phone'] .topbar .look-btn {
+  width: 32px;
+  height: 28px;
+  min-width: 32px;
+  max-width: 32px;
+  flex: 0 0 32px !important;
+  padding: 0;
+  margin-left: auto;
+}
+.topbar .upd-chip {
+  margin-left: 0;
+}
+
+.switch.on {
+  background: color-mix(in srgb, var(--accent) 42%, #080a0d) !important;
+  box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.08), 0 0 0 1px rgba(0, 0, 0, 0.2) !important;
+}
+
+.cf-pop {
+  right: -4px;
+  width: calc(100vw - 24px);
+  max-height: 70dvh;
+  padding: 10px 12px 8px;
+  border-radius: 13px;
+}
+.cf-row {
+  gap: 8px;
+  padding: 8px 0;
+}
+.cf-label {
+  width: 34px;
+  font-size: 11.5px;
+}
+.cf-opt {
+  height: 30px;
+  padding: 0 11px;
+  line-height: 28px;
+}
+
+.catbar-host .cat-tools.ip-cat-tools {
+  flex: 1 1 100%;
+  margin-left: 0;
+  justify-content: flex-start;
+}
+.ip-catbar-slot {
+  width: 100%;
+}
+html[data-layout='phone'] .ip-catbar-tools {
+  width: 100%;
+  justify-content: flex-start;
+  align-items: center;
+  gap: 5px;
+  row-gap: 6px;
+  white-space: normal;
+}
+html[data-layout='phone'] .ip-catbar-tools .ip-top-actions,
+html[data-layout='phone'] .ip-catbar-tools .ipc-actions {
+  display: contents;
+}
+html[data-layout='phone'] .ip-catbar-tools .ip-rescan {
+  order: 1;
+  margin-left: 0;
+  gap: 4px;
+  padding: 0 6px;
+}
+html[data-layout='phone'] .ip-catbar-tools .ipc-tlbtn {
+  order: 2;
+  gap: 4px;
+  padding: 0 7px;
+}
+html[data-layout='phone'] .ip-catbar-tools .ip-viewseg {
+  order: 3;
+}
+html[data-layout='phone'] .ip-catbar-tools .ipc-bigbtn {
+  order: 4;
+  gap: 4px;
+  padding: 0 7px;
+}
+html[data-layout='phone'] .ip-catbar-tools .ipc-actions > .cat-count {
+  order: 5;
+  margin-left: 0;
+}
+html[data-layout='phone'] .ip-catbar-tools .ip-top-actions > .cat-count {
+  order: 0;
+  margin-left: 0;
+}
+html[data-layout='phone'] .ip-catbar-tools .ipc-actions > .seg {
+  order: 6;
+}
+html[data-layout='phone'] .ip-catbar-tools .ipc-actions .ipc-sort-wrap {
+  order: 7;
+  flex: 1 1 0;
+  min-width: 140px;
+  min-height: 0;
+}
+html[data-layout='phone'] .ip-catbar-tools .seg.seg-sm button {
+  height: 27px;
+  padding: 0 6px;
+  font-size: 11px;
+}
+html[data-layout='phone'] .ip-catbar-tools .ipc-actions .ipc-sort {
+  width: 100%;
+  max-width: none;
+  height: 27px;
+  font-size: 11px;
+}
+html[data-layout='phone'] .ip-catbar-tools .cat-count {
+  font-size: 11px;
+  white-space: nowrap;
+}
+
+.ipc-lane-sub {
+  white-space: normal;
+  line-height: 1.4;
+}
+.ipc-body.is-big .ipc-card {
+  flex-basis: 106px;
+  width: 106px;
+}
+.ipc-body.is-big .ipc-thumb {
+  width: 106px;
+  height: 159px;
+}
+.ipc-body.is-big .ipc-track-inner {
+  gap: 12px;
+}
+.ipc-body.is-big .ipc-card .ipc-card-name {
+  font-size: 12px;
+}
+
+.disc-sheet.is-poster {
+  width: 100%;
+  max-height: 88dvh;
+  border-radius: 16px;
+}
+.disc-sheet-head {
+  padding: 12px 10px 10px 14px;
+  gap: 8px;
+}
+.disc-sheet-titling h3 {
+  font-size: 15px;
+}
+.disc-sheet-actions {
+  gap: 6px;
+}
+.disc-sheet-viewseg button {
+  height: 27px;
+  padding: 0 8px;
+  font-size: 11px;
+}
+.disc-poster-grid {
+  grid-template-columns: repeat(auto-fill, minmax(92px, 1fr));
+  gap: 12px 9px;
+  padding: 12px 12px calc(16px + env(safe-area-inset-bottom, 0px));
+}
+.disc-poster-card {
+  gap: 4px;
+}
+.disc-poster-name {
+  font-size: 11.5px;
+}
+.disc-poster-meta,
+.disc-poster-score {
+  font-size: 10px;
+}
+.disc-poster-no {
+  top: 4px;
+  left: 4px;
+  min-width: 18px;
+  height: 18px;
+  font-size: 10px;
+}
+
+.tag-kind {
+  color: var(--accent);
+  border-color: color-mix(in srgb, var(--accent) 40%, transparent);
+  background: color-mix(in srgb, var(--accent) 12%, transparent);
+}
+
+@media (orientation: landscape) and (max-height: 560px) {
+  .topbar .search-wrap .search-box {
+    width: 200px;
+    max-width: 200px;
+  }
+  .topbar .search-wrap .search-box input {
+    height: 28px;
+  }
+  .topbar .search-submit {
+    top: 3px;
+    height: 22px;
+    padding: 0 7px;
+    font-size: 11px;
+  }
+  html[data-layout='phone'] .topbar .look-btn {
+    height: 26px;
+  }
+  .cf-pop {
+    right: -8px;
+    width: min(560px, calc(100vw - 32px));
+    max-height: 78dvh;
+  }
+}
+
+/* ---------- 悬浮齿轮面板：底栏按钮 + 实时信息 分区统一滚动 ---------- */
+.player-gear-panel {
+  max-height: min(76vh, 600px);
+}
+.pgp-scroll {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  -webkit-overflow-scrolling: touch;
+  padding-right: 2px;
+}
+.pgp-scroll .pgp-list,
+.pgp-scroll .pgp-list.pgp-grid {
+  flex: none;
+  overflow: visible;
+  padding-right: 0;
+}
+.pgp-section-title-buf {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px;
+  margin-top: 12px;
+}
+.pgp-buf-grid {
+  display: grid;
+  grid-template-columns: repeat(5, minmax(0, 1fr));
+  gap: 5px;
+}
+.pgp-buf-grid .pgp-chip {
+  height: 30px;
+  padding: 0 2px;
+  font-size: 10.5px;
+}
+.pgp-buf-desc {
+  margin-top: 4px;
+  font-size: 10.5px;
+  line-height: 1.45;
+  color: rgba(226, 232, 240, 0.56);
+}
+.pgp-section-title-stats {
+  display: flex;
+  align-items: baseline;
+  gap: 6px;
+  margin-top: 12px;
+}
+.pgp-count {
+  font-size: 10.5px;
+  font-weight: 500;
+  letter-spacing: 0;
+  color: rgba(226, 232, 240, 0.55);
+}
+/* 实时信息：8 个独立胶囊按钮，每行 4 个共两行；样式与 PC「画面缩放」一致 */
+.pgp-chip-grid {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 6px;
+}
+.pgp-chip {
+  height: 30px;
+  padding: 0 4px;
+  border-radius: 8px;
+  border: 1px solid rgba(255, 255, 255, 0.1);
+  background: rgba(255, 255, 255, 0.045);
+  color: rgba(226, 232, 240, 0.72);
+  font-size: 11px;
+  font-weight: 500;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.pgp-chip.on {
+  color: #dbe9ff;
+  background: var(--accent-dim);
+  border-color: rgba(96, 165, 250, 0.45);
+  font-weight: 600;
+}
+.pgp-opacity {
+  margin-top: 10px;
+  padding: 0;
+}
+.pgp-opacity-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 11px;
+  color: rgba(226, 232, 240, 0.78);
+}
+/* 自绘滑轨：去掉原生 range 两端的内部留白，轨道铺满整行，滑块能拖到 10% / 100% 两个端点 */
+.pgp-opacity-range {
+  -webkit-appearance: none;
+  appearance: none;
+  display: block;
+  width: 100%;
+  height: 22px;
+  margin: 4px 0 0;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  accent-color: #60a5fa;
+  cursor: pointer;
+}
+.pgp-opacity-range:focus {
+  outline: none;
+}
+.pgp-opacity-range::-webkit-slider-runnable-track {
+  width: 100%;
+  height: 4px;
+  border-radius: 999px;
+  background: linear-gradient(
+    to right,
+    #60a5fa 0%,
+    #60a5fa var(--pct, 100%),
+    rgba(255, 255, 255, 0.16) var(--pct, 100%),
+    rgba(255, 255, 255, 0.16) 100%
+  );
+}
+.pgp-opacity-range::-webkit-slider-thumb {
+  -webkit-appearance: none;
+  appearance: none;
+  width: 16px;
+  height: 16px;
+  margin-top: -6px;
+  border-radius: 50%;
+  border: 2px solid #eff6ff;
+  background: #60a5fa;
+  box-shadow: 0 1px 4px rgba(0, 0, 0, 0.45);
+}
+.pgp-opacity-range::-moz-range-track {
+  width: 100%;
+  height: 4px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.16);
+}
+.pgp-opacity-range::-moz-range-progress {
+  height: 4px;
+  border-radius: 999px;
+  background: #60a5fa;
+}
+.pgp-opacity-range::-moz-range-thumb {
+  width: 16px;
+  height: 16px;
+  border-radius: 50%;
+  border: 2px solid #eff6ff;
+  background: #60a5fa;
+  box-shadow: 0 1px 4px rgba(0, 0, 0, 0.45);
 }

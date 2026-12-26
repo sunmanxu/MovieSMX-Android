@@ -1,5 +1,7 @@
+import type { CatFilter } from '@shared/catfilter'
 import type { AppSettings, CatKey, DoubanCardRef, DoubanStatus, FavoriteItem, HistoryItem, Vod, VodBundle } from '@shared/types'
 import * as svc from './service'
+import { saf } from './saf'
 import { appInfo, getSettings, setSettings, settingsStore, subsStore } from './stores'
 import {
   addFollow,
@@ -18,16 +20,39 @@ import {
 import { resolvePlayUrl } from './resolve'
 import { checkMedia } from './mediaCheck'
 import { pickPlayable, probeSource } from './pickSource'
-import { checkUpdate } from './update'
+import { probeLine } from './lineProbe'
+import { checkUpdate, listClientReleases } from './update'
 import { openInBrowser } from './appUpdate'
 import { doubanWebLogin } from './shell'
 import { consumeLaunchIntent, networkStatus, setWidgetData } from './shell'
 import { doubanCardMark, doubanCardStatus, doubanInterests } from './douban'
+import {
+  bangumiCardMark,
+  bangumiCardStatus,
+  bangumiList,
+  bangumiState,
+  bangumiSyncNow,
+  logoutBangumi,
+  onBangumiEvent,
+  saveBangumiToken,
+  setBangumiEnabled,
+  setBangumiPriority
+} from './bangumi'
 import { metaActor, metaComments, metaCredits, metaDetail } from './meta'
 import { ipFeed } from './ipfeed'
+import { getRanking } from './ranking'
 import { danmakuBase, danmakuBases, fetchDanmaku, fetchDanmakuFrom, forgetPick, probeDanmakuBase, searchDanmaku, setDanmakuBase, setDanmakuBases, setDanmakuOnlyDandan } from './danmaku'
 import { APP_VERSION } from './version'
 import * as cloud from './cloudSync'
+import {
+  notifyLocalProgressChange,
+  onProgressSyncEvent,
+  progressSyncNow,
+  progressSyncStatus,
+  setProgressSyncConfig,
+  startProgressSync,
+  triggerProgressSync
+} from './progressSync'
 import * as backup from './backup'
 import * as privacy from './privacy'
 import * as localMedia from './localMedia'
@@ -35,6 +60,7 @@ import * as downloads from './downloads'
 import * as ai from './ai'
 import * as nas from './nas'
 import * as diag from './diagnostics'
+import * as sourceHealth from './sourceHealth'
 import * as lan from './lan'
 import * as media from './media'
 import { listReleases } from './update'
@@ -72,6 +98,23 @@ function buildApi(): Window['api'] {
     doubanCardStatus: async (ref: DoubanCardRef) => doubanCardStatus(ref),
     doubanCardMark: async (ref: DoubanCardRef, status: DoubanStatus | 'none') => doubanCardMark(ref, status),
 
+    // Bangumi 追番：账号 / 同步偏好 / 本地列表 / 双向同步 / 卡片长按标记
+    bangumi: {
+      status: async () => bangumiState(),
+      saveToken: async (token: string) => saveBangumiToken(token),
+      setEnabled: async (enabled: boolean) => setBangumiEnabled(enabled),
+      setPriority: async (priority: unknown) => setBangumiPriority(priority),
+      logout: async () => logoutBangumi(),
+      list: async () => bangumiList(),
+      syncNow: async () => bangumiSyncNow(),
+      cardStatus: async (ref: Parameters<typeof bangumiCardStatus>[0]) => bangumiCardStatus(ref),
+      cardMark: async (
+        ref: Parameters<typeof bangumiCardMark>[0],
+        status: Parameters<typeof bangumiCardMark>[1]
+      ) => bangumiCardMark(ref, status),
+      onEvent: (fn: Parameters<typeof onBangumiEvent>[0]) => onBangumiEvent(fn)
+    },
+
     subs: {
       list: async () => svc.listSubs(),
       all: async () => subsStore.get(),
@@ -79,7 +122,20 @@ function buildApi(): Window['api'] {
       remove: async (id: string) => svc.removeSub(id),
       toggle: async (id: string, enabled: boolean) => svc.toggleSub(id, enabled),
       sync: async (id: string) => svc.syncSub(id),
-      syncAll: async () => svc.syncAll()
+      syncAll: async () => svc.syncAll(),
+      configUrl: async (id: string) => svc.subConfigUrl(id),
+      health: async () => sourceHealth.listSourceHealth(),
+      checkHealth: async (
+        onProgress?: (done: number, total: number, current: import('@shared/types').SiteHealth) => void
+      ) => diag.siteHealth(onProgress),
+      resetHealth: async (id: string) => sourceHealth.clearAutoHidden(id),
+      reportPlay: async (siteId: string, ok: boolean, error?: string, ms?: number) =>
+        sourceHealth.recordPlayResult(siteId, ok, error, ms),
+      pickFile: async () => {
+        const r = await saf.pickFile({ mime: '*/*' })
+        if (!r.ok || !r.uri) throw new Error(r.error || '没有选择文件')
+        return svc.addSubFromUri(r.uri, r.name || '本地订阅.json')
+      }
     },
 
     home: async () => svc.home(),
@@ -89,15 +145,22 @@ function buildApi(): Window['api'] {
     categoryFeed: async (
       bucket: CatKey,
       page: number,
-      onPartial?: (feed: { items: Vod[]; hasMore: boolean }) => void
-    ) => svc.categoryFeed(bucket, page, onPartial),
+      onPartial?: (feed: { items: Vod[]; hasMore: boolean }) => void,
+      filter?: Partial<CatFilter>
+    ) => svc.categoryFeed(bucket, page, onPartial, filter),
     curatedMix: async (n: number, salt: number, onPartial?: (list: Vod[]) => void) =>
       svc.curatedMixPicks(n, salt, onPartial),
+    /** 分类页外部榜单（豆瓣 / Bangumi / AniList），失败回退旧缓存 */
+    ranking: async (id: string, force?: boolean) => getRanking(id, Boolean(force)),
+    /** 外部榜单前几条片名快速匹配本地可播片源 */
+    rankingResolve: async (queries: { names: string[]; year?: string; translate?: boolean }[]) =>
+      svc.resolveRankingTitles(queries),
 
     search: async (wd: string, streamId?: string) =>
       svc.search(wd, (bundles) => {
         for (const fn of searchListeners) fn(streamId ?? '', bundles)
       }),
+    suggest: async (wd: string) => svc.suggest(wd),
     onSearchChunk: (fn: (streamId: string, bundles: VodBundle[]) => void) => {
       searchListeners.add(fn)
       return () => searchListeners.delete(fn)
@@ -105,8 +168,12 @@ function buildApi(): Window['api'] {
 
     detail: async (siteId: string, vodId: string) => svc.detail(siteId, vodId),
     play: async (siteId: string, vodId: string, name?: string) => svc.playPayload(siteId, vodId, name ?? ''),
-    others: async (siteId: string, vodId: string, name: string) =>
-      svc.otherSources(siteId, vodId, name),
+    others: async (
+      siteId: string,
+      vodId: string,
+      name: string,
+      onPartial?: (list: Vod[]) => void
+    ) => svc.otherSources(siteId, vodId, name, onPartial),
 
     danmaku: async (name: string, epLabel: string, epIndex: number) =>
       fetchDanmaku(name, epLabel, epIndex),
@@ -136,6 +203,9 @@ function buildApi(): Window['api'] {
       pickPlayable(cands, lineIndex, epIndex),
     probeSource: async (vod: Vod, lineIndex: number, epIndex: number) =>
       probeSource(vod, lineIndex, epIndex),
+    // 单条线路实时可播性探测：详情页「其它片源」与起播浮层排序用
+    probeLine: async (siteId: string, vodId: string, lineIndex = 0) =>
+      probeLine(siteId, vodId, lineIndex),
 
     meta: {
       detail: async (name: string, year: string) => metaDetail(name, year),
@@ -178,11 +248,28 @@ function buildApi(): Window['api'] {
       openSettings: async () => openNotificationSettings()
     },
 
+    // 跨设备进度同步（播放历史 / 继续观看 / 追剧），与 PC 端共用同步服务
+    progressSync: {
+      status: async () => progressSyncStatus(),
+      set: async (patch: { url?: string; user?: string; code?: string; on?: boolean }) =>
+        setProgressSyncConfig(patch),
+      now: async () => progressSyncNow(true),
+      notify: async () => {
+        notifyLocalProgressChange()
+      },
+      start: async () => {
+        startProgressSync()
+      },
+      trigger: async () => triggerProgressSync(),
+      onEvent: (fn: Parameters<typeof onProgressSyncEvent>[0]) => onProgressSyncEvent(fn)
+    },
+
     live: async (refresh?: boolean) => svc.live(Boolean(refresh)),
 
     update: {
       // 查 GitHub 最新 Release / tag，跟本地版本比（应用内不下载安装，平板装 APK 交给系统）
       check: async () => checkUpdate(APP_VERSION),
+      releases: async (which: 'pc' | 'phone', force?: boolean) => listClientReleases(which, force),
       download: async () => ({ ok: false, error: '平板端请到 GitHub Release 下载 APK' }),
       install: async () => ({ ok: false, error: '平板端请到 GitHub Release 下载 APK' }),
       onProgress: unsub
@@ -287,7 +374,9 @@ function buildApi(): Window['api'] {
     },
 
     diagnostics: {
-      siteHealth: async () => diag.siteHealth(),
+      siteHealth: async (
+        onProgress?: (done: number, total: number, current: import('@shared/types').SiteHealth) => void
+      ) => diag.siteHealth(onProgress),
       cacheInfo: async () => diag.cacheInfo(),
       clearCaches: async () => diag.clearAppCaches(),
       crashList: async () => diag.listCrashLog(),
@@ -346,3 +435,4 @@ function buildApi(): Window['api'] {
 }
 
 export { buildApi }
+

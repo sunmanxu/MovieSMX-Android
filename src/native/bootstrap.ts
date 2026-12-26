@@ -2,7 +2,7 @@ import { Capacitor } from '@capacitor/core'
 import { StatusBar, Style } from '@capacitor/status-bar'
 import { App as CapApp } from '@capacitor/app'
 import { bootStores, getSettings } from './stores'
-import { seedPreset } from './service'
+import { ensureInternalCatPaw, seedPreset } from './service'
 import { buildApi } from './api'
 import { setImmersive } from './shell'
 import { bootSync } from './cloudSync'
@@ -12,6 +12,7 @@ import { bootDownloads } from './downloads'
 import { bootNas } from './nas'
 import { setDanmakuBases, setDanmakuOnlyDandan } from './danmaku'
 import { installCrashLogging } from './diagnostics'
+import { bootSourceHealth } from './sourceHealth'
 
 let booted = false
 
@@ -81,9 +82,11 @@ export async function bootstrap(): Promise<void> {
     bootLocal(),
     bootDownloads(),
     bootNas(),
+    bootSourceHealth(),
     installCrashLogging()
   ])
   seedPreset()
+  void ensureInternalCatPaw()
   setDanmakuBases(getSettings().danmakuBases || [])
   setDanmakuOnlyDandan(getSettings().danmakuOnlyDandan === true)
   ;(window as unknown as { api: Window['api'] }).api = buildApi()

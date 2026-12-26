@@ -313,6 +313,39 @@ function pruneBackdrops(all: BackdropStore): void {
     .forEach((k) => delete all[k])
 }
 
+const retiredBackdropUrls = new Set<string>()
+let backdropRetireTimer: ReturnType<typeof setTimeout> | null = null
+
+/** 被挤出内存缓存的横幅 blob 仍可能挂在 Hero 的内联 background-image 上，等 DOM 不再引用再回收 */
+function scheduleBackdropRetire(delay = 30_000): void {
+  if (backdropRetireTimer) return
+  backdropRetireTimer = setTimeout(() => {
+    backdropRetireTimer = null
+    const live = new Set<string>()
+    for (const el of Array.from(document.querySelectorAll<HTMLElement>('[style*="blob:"]'))) {
+      const style = el.getAttribute('style') || ''
+      const found = style.match(/blob:[^"')]+/g)
+      if (found) for (const u of found) live.add(u)
+    }
+    for (const url of Array.from(retiredBackdropUrls)) {
+      if (live.has(url)) continue
+      retiredBackdropUrls.delete(url)
+      try {
+        URL.revokeObjectURL(url)
+      } catch {
+        /* ignore */
+      }
+    }
+    if (retiredBackdropUrls.size) scheduleBackdropRetire()
+  }, delay)
+}
+
+function retireBackdropBlob(url: string): void {
+  if (!url.startsWith('blob:')) return
+  retiredBackdropUrls.add(url)
+  scheduleBackdropRetire()
+}
+
 function keepBackdropBlob(key: string, url: string, overview?: string): void {
   backdropMem.delete(key)
   backdropMem.set(key, { at: Date.now(), url, overview })
@@ -320,13 +353,7 @@ function keepBackdropBlob(key: string, url: string, overview?: string): void {
   const oldest = backdropMem.keys().next().value
   if (oldest === undefined) return
   const old = backdropMem.get(oldest)
-  if (old?.url.startsWith('blob:')) {
-    try {
-      URL.revokeObjectURL(old.url)
-    } catch {
-      /* ignore */
-    }
-  }
+  if (old?.url) retireBackdropBlob(old.url)
   backdropMem.delete(oldest)
 }
 

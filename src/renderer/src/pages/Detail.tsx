@@ -19,6 +19,16 @@ function countText(n: number): string {
   return `${n} 人评价`
 }
 
+type OtherProbe = { status: 'checking' | 'ok' | 'fail'; reason?: string }
+
+function otherProbeKey(o: { siteId: string; vodId: string }): string {
+  return `${o.siteId}|${o.vodId}`
+}
+
+/** 其它片源只硬测前这么多个，后面的不探、显示灰点未检测 */
+const OTHER_PROBE_MAX = 12
+const OTHER_PROBE_LANES = 3
+
 export function Detail(): JSX.Element {
   const { siteId = '', vodId = '' } = useParams()
   const navigate = useNavigate()
@@ -26,6 +36,8 @@ export function Detail(): JSX.Element {
   const [payload, setPayload] = useState<PlayPayload | null>(null)
   const [others, setOthers] = useState<Vod[]>([])
   const [othersLoading, setOthersLoading] = useState(false)
+  /** 其它片源实时可播性：key = siteId|vodId，没出现在表里 = 未检测 */
+  const [otherProbes, setOtherProbes] = useState<Record<string, OtherProbe>>({})
   const [loading, setLoading] = useState(true)
   const [reload, setReload] = useState(0)
   const [lineIndex, setLineIndex] = useState(0)
@@ -60,6 +72,7 @@ export function Detail(): JSX.Element {
     setLoading(true)
     setPayload(null)
     setOthers([])
+    setOtherProbes({})
     setLineIndex(0)
     setShowFull(false)
     setMeta(null)
@@ -130,6 +143,66 @@ export function Detail(): JSX.Element {
     sc.addEventListener('scroll', onScroll, { passive: true })
     return () => sc.removeEventListener('scroll', onScroll)
   }, [siteId, vodId])
+
+  // 其它片源实时可播性探测：只探前 12 个（去重、并发 3），路由切换清空并重新探测
+  useEffect(() => {
+    const probe = typeof window.api.probeLine === 'function' ? window.api.probeLine.bind(window.api) : null
+    if (!others.length || !probe) {
+      setOtherProbes({})
+      return
+    }
+    const targets: { key: string; siteId: string; vodId: string }[] = []
+    const seen = new Set<string>()
+    for (const o of others.slice(0, OTHER_PROBE_MAX)) {
+      const key = otherProbeKey(o)
+      if (seen.has(key)) continue
+      seen.add(key)
+      targets.push({ key, siteId: o.siteId, vodId: o.vodId })
+    }
+    const initial: Record<string, OtherProbe> = {}
+    for (const t of targets) initial[t.key] = { status: 'checking' }
+    setOtherProbes(initial)
+    let alive = true
+    let cursor = 0
+    const worker = async (): Promise<void> => {
+      for (;;) {
+        if (!alive) return
+        const t = targets[cursor]
+        cursor += 1
+        if (!t) return
+        let res: { ok: boolean; reason?: string }
+        try {
+          res = await probe(t.siteId, t.vodId, 0)
+        } catch (e) {
+          res = { ok: false, reason: String((e as Error)?.message ?? e) }
+        }
+        if (!alive) return
+        const info: OtherProbe = res.ok
+          ? { status: 'ok' }
+          : { status: 'fail', reason: res.reason || '不可播' }
+        setOtherProbes((prev) => ({ ...prev, [t.key]: info }))
+      }
+    }
+    void Promise.all(
+      Array.from({ length: Math.min(OTHER_PROBE_LANES, targets.length) }, () => worker())
+    )
+    return () => {
+      alive = false
+    }
+  }, [others, siteId, vodId])
+
+  // 排序：可播 → 检测中/未检测 → 不可播，同档保持原来的顺序
+  const orderedOthers = useMemo(() => {
+    const rankOf = (o: Vod): number => {
+      const p = otherProbes[otherProbeKey(o)]
+      if (p?.status === 'ok') return 0
+      if (p?.status === 'fail') return 2
+      return 1
+    }
+    return others
+      .map((o, i) => ({ o, i, rank: rankOf(o) }))
+      .sort((a, b) => a.rank - b.rank || a.i - b.i)
+  }, [others, otherProbes])
 
   const db = meta?.douban
   // 当前源没选集时服务端可能已兜底到另一个站点，播放/收藏/续播都以实际返回的源为准
@@ -759,22 +832,43 @@ export function Detail(): JSX.Element {
               <span className="source-name">{detail.siteName}</span>
               <span className="source-sub">当前</span>
             </div>
-            {others.map((other) => (
-              <button
-                type="button"
-                className="source-chip"
-                key={`${other.siteId}-${other.vodId}`}
-                onClick={() => {
-                  const q = detail?.name ? `?n=${encodeURIComponent(detail.name)}` : ''
-                  navigate(
-                    `/play/${encodeURIComponent(other.siteId)}/${encodeURIComponent(other.vodId)}/0/0${q}`
-                  )
-                }}
-              >
-                <span className="source-name">{other.siteName}</span>
-                <span className="source-sub">{other.remarks || '换这个源'}</span>
-              </button>
-            ))}
+            {orderedOthers.map(({ o: other, i: idx }) => {
+              const probe = otherProbes[otherProbeKey(other)]
+              const status = probe?.status ?? 'idle'
+              const baseSub = other.remarks || '换这个源'
+              const sub =
+                status === 'fail'
+                  ? `不可播${probe?.reason ? ` · ${probe.reason}` : ''}`
+                  : baseSub
+              const tip =
+                status === 'ok'
+                  ? '当前可播'
+                  : status === 'fail'
+                    ? `不可播：${probe?.reason || '线路不可用'}`
+                    : status === 'checking'
+                      ? '正在检测这条线路能否播放'
+                      : '未检测，点击直接换源'
+              return (
+                <button
+                  type="button"
+                  className={`source-chip${status === 'fail' ? ' is-fail' : ''}`}
+                  key={`${other.siteId}-${other.vodId}-${idx}`}
+                  title={`${other.siteName} · ${tip}`}
+                  onClick={() => {
+                    const q = detail?.name ? `?n=${encodeURIComponent(detail.name)}` : ''
+                    navigate(
+                      `/play/${encodeURIComponent(other.siteId)}/${encodeURIComponent(other.vodId)}/0/0${q}`
+                    )
+                  }}
+                >
+                  <span className="source-title">
+                    <i className={`source-dot is-${status}`} aria-hidden="true" />
+                    <span className="source-name">{other.siteName}</span>
+                  </span>
+                  <span className="source-sub">{sub}</span>
+                </button>
+              )
+            })}
           </div>
         </section>
       ) : null}

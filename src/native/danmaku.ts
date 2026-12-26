@@ -15,7 +15,7 @@
  */
 
 import type { DanmakuHit, DanmakuItem, DanmakuResult } from '@shared/types'
-import { fetchDandanByTitle, fetchDandanFromAnime, searchDandanHits } from './dandan'
+import { fetchDandanByTitle, fetchDandanFromAnime, searchDandanHits, titleMatches } from './dandan'
 
 const LOCAL_BASE = 'http://127.0.0.1:9421/87654321'
 const LAN_BASE = 'http://192.168.31.144:9322'
@@ -28,8 +28,8 @@ const TIMEOUT = 25000
 const MIN_COUNT = 500
 /** 最多同时问几个候选条目 */
 const MAX_SRC = 8
-/** 补源时的单源超时：别让一个慢站拖住整集 */
-const SRC_TIMEOUT = 8000
+/** 补源时的单源超时：别让一个慢站拖住整集；热门长篇首次拉评论可能超过 8 秒 */
+const SRC_TIMEOUT = 12000
 
 /** 默认融合模式下，本地聚合弹幕数达到这个阈值就直接用本地，不再等弹弹 play */
 const FUSE_THRESHOLD = 1500
@@ -604,14 +604,11 @@ async function localAuto(name: string, epLabel: string, epIndex: number): Promis
     )
     const target = normalTitle(title)
     const list = search.animes ?? []
+    // 弹幕聚合接口是模糊搜索，搜不到同名会塞回一堆无关条目，不能拿第一条硬映射
+    const matched = list.filter((a) => a?.animeTitle && titleMatches(title, a.animeTitle))
     const best =
-      list.find((a) => normalTitle(a.animeTitle) === target) ??
-      list.find(
-        (a) =>
-          normalTitle(a.animeTitle).includes(target) || target.includes(normalTitle(a.animeTitle))
-      ) ??
-      list[0]
-    if (!best) return { ok: false, count: 0, comments: [], error: '弹幕库里没有这部' }
+      matched.find((a) => normalTitle(a.animeTitle) === target) ?? matched[0]
+    if (!best) return { ok: false, count: 0, comments: [], error: '弹幕库里没有能匹配上的条目' }
 
     const eps = await getJson<{ animes?: (AnimeHit & { episodes?: EpisodeHit[] })[] }>(
       `/api/v2/search/episodes?anime=${encodeURIComponent(normalTitle(best.animeTitle))}&episode=${epNo}`

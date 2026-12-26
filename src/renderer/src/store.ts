@@ -207,8 +207,8 @@ export async function toggleFavorite(item: Omit<FavoriteItem, 'addedAt'>): Promi
   toast(exists ? '已取消收藏' : '已收藏')
 }
 
-export function updateSettings(patch: Partial<AppSettings>): void {
-  void window.api.settings.set(patch).then((settings) => {
+export function updateSettings(patch: Partial<AppSettings>): Promise<void> {
+  return window.api.settings.set(patch).then((settings) => {
     set({ settings })
     if ('followNotify' in patch || 'followInterval' in patch) void window.api.follow.sync()
   })

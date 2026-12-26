@@ -1,4 +1,4 @@
-import type { BackupPayload, FavoriteItem, FollowItem, HistoryItem, Subscription } from '@shared/types'
+import type { AppSettings, BackupPayload, FavoriteItem, FollowItem, HistoryItem, Subscription } from '@shared/types'
 import { APP_VERSION } from './version'
 import { followsStore, getSettings, libStore, setSettings, settingsStore, subsStore } from './stores'
 import { exportDanmakuPicks, mergeDanmakuPicks, setDanmakuOnlyDandan } from './danmaku'
@@ -9,11 +9,15 @@ import { saf } from './saf'
 
 export function buildBackup(): BackupPayload {
   const lib = libStore.get()
+  const settings = { ...getSettings() }
+  // Bangumi Token 只留在本机设置，不跟随备份文件导出
+  delete settings.bangumiAccessToken
+  delete settings.bangumiUsername
   return {
     app: 'MovieSMX-Android-融合版',
     version: APP_VERSION,
     at: Date.now(),
-    settings: getSettings(),
+    settings,
     subs: subsStore.get(),
     library: { history: lib.history || [], favorites: lib.favorites || [] },
     follows: followsStore.get(),
@@ -60,7 +64,10 @@ export async function importBackup(): Promise<{ ok: boolean; message: string }> 
     let histCount = 0
     let followCount = 0
     if (p.settings && typeof p.settings === 'object') {
-      setSettings(p.settings)
+      const patch = { ...(p.settings as unknown as Record<string, unknown>) }
+      delete patch.bangumiAccessToken
+      delete patch.bangumiUsername
+      setSettings(patch as unknown as Partial<AppSettings>)
       await settingsStore.flush()
       setDanmakuOnlyDandan(p.settings.danmakuOnlyDandan === true)
     }

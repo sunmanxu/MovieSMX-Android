@@ -5,6 +5,7 @@ import Artplayer from 'artplayer'
 import Hls from 'hls.js'
 import { ScreenOrientation } from '@capacitor/screen-orientation'
 import type { DanmakuHit, DanmakuResult, PlayPayload, Vod } from '@shared/types'
+import { classifyPlayFailure, parsePlayFailure } from '@shared/playError'
 import { Icon } from '@/components/Icon'
 import { Danmaku } from '@/components/Danmaku'
 import { SubtitleLayer } from '@/components/SubtitleLayer'
@@ -42,6 +43,12 @@ interface ExtraApi {
     lineIndex: number,
     epIndex: number
   ) => Promise<{ ok: boolean; ms?: number; error?: string; blocked?: boolean }>
+  /** 安卓端：单条线路实时可播性探测 */
+  probeLine?: (
+    siteId: string,
+    vodId: string,
+    lineIndex: number
+  ) => Promise<{ ok: boolean; reason?: string }>
 }
 
 function extraApi(): ExtraApi {
@@ -58,6 +65,22 @@ type SwitchCarry = { position: number; at: number }
 
 type SourceProbeInfo = { status: 'loading' | 'ok' | 'fail'; ms?: number; error?: string }
 
+/** 起播浮层「不想等就换一个」的候选源 */
+interface QuickSourceCandidate {
+  key: string
+  name: string
+  sub: string
+  go: () => void
+  siteId: string
+  vodId: string
+  lineIndex: number
+  /** 探测 key：siteId|vodId|lineIndex */
+  probeKey: string
+  /** 候选的原始序号，用于稳定排序和唯一 key */
+  order: number
+}
+type QuickSourceDraft = Omit<QuickSourceCandidate, 'probeKey' | 'order'>
+
 function sourceProbeKey(
   siteId: string,
   vodId: string,
@@ -70,6 +93,8 @@ function sourceProbeKey(
 
 /** 换线路 / 换片源后组件可能重建，用模块级变量把播放位置带过去 */
 let pendingSwitchCarry: SwitchCarry | null = null
+/** 起播浮层自动切到可播线路后，给新页面的标题带一句提示 */
+let pendingQuickPickNote = ''
 
 const BRIGHT_KEY = 'smx.brightness'
 const PLAYER_CTRL_KEY = 'smx.playerControls.v1'
@@ -104,6 +129,158 @@ function saveHiddenCtrls(hidden: Set<string>): void {
     /* ignore */
   }
 }
+
+/* ---------------- 播放实时信息（8 项独立开关，顶部单行 HUD） ---------------- */
+type StatKey =
+  | 'fps'
+  | 'bitrate'
+  | 'resolution'
+  | 'buffer'
+  | 'speed'
+  | 'quality'
+  | 'dropped'
+  | 'live'
+type StatPrefs = Record<StatKey, boolean>
+
+const STAT_PREFS_KEY = 'smx.stats.v2'
+const STAT_OPACITY_KEY = 'smx.stats.opacity'
+
+const STAT_KEYS: StatKey[] = [
+  'fps',
+  'bitrate',
+  'resolution',
+  'buffer',
+  'speed',
+  'quality',
+  'dropped',
+  'live'
+]
+
+const DEFAULT_STAT_PREFS: StatPrefs = {
+  fps: true,
+  bitrate: true,
+  resolution: true,
+  buffer: true,
+  speed: true,
+  quality: false,
+  dropped: false,
+  live: false
+}
+
+const STAT_OPTIONS: { key: StatKey; label: string; desc: string }[] = [
+  { key: 'fps', label: '帧数', desc: '实时 FPS 帧率' },
+  { key: 'bitrate', label: '码率', desc: '当前清晰度档位的实时码率' },
+  { key: 'resolution', label: '分辨率', desc: '当前画面分辨率（宽×高）' },
+  { key: 'buffer', label: '缓冲', desc: '已缓冲余量秒数' },
+  { key: 'speed', label: '网速', desc: 'hls.js 当前带宽估算值' },
+  { key: 'quality', label: '档位', desc: 'HLS 多档清晰度的当前档位序号' },
+  { key: 'dropped', label: '掉帧', desc: '累计掉帧数' },
+  { key: 'live', label: '直播延迟', desc: '仅直播流生效，点播不显示' }
+]
+
+/** HLS 前向缓冲档位，播放设置面板与设置页共用 settings.bufferSec */
+const BUF_OPTIONS: { sec: number; label: string; desc: string }[] = [
+  { sec: 30, label: '30 秒', desc: '标准，日常播放默认' },
+  { sec: 60, label: '60 秒', desc: '大缓冲，适合高码率 4K 容易卡的情况' },
+  { sec: 120, label: '120 秒', desc: '超大缓冲，网络稳定时更抗抖动' },
+  { sec: 240, label: '240 秒', desc: '超长缓冲，适合长时间网络波动或高码率片源' },
+  { sec: 360, label: '360 秒', desc: '极限缓冲，提前预取更多内容，占用更多内存和带宽' }
+]
+
+interface StatData {
+  fps: number | null
+  kbps: number | null
+  width: number
+  height: number
+  levelIdx: number
+  levelCount: number
+  levelHeight: number
+  buffer: number
+  dropped: number
+  speedKbps: number | null
+  latency: number | null
+}
+
+const EMPTY_STAT_DATA: StatData = {
+  fps: null,
+  kbps: null,
+  width: 0,
+  height: 0,
+  levelIdx: 0,
+  levelCount: 0,
+  levelHeight: 0,
+  buffer: 0,
+  dropped: 0,
+  speedKbps: null,
+  latency: null
+}
+
+function readStatPrefs(): StatPrefs {
+  const prefs: StatPrefs = { ...DEFAULT_STAT_PREFS }
+  try {
+    const raw = localStorage.getItem(STAT_PREFS_KEY)
+    // 新 key 不存在时按默认值初始化；旧 smx.stats 组合项配置不迁移
+    if (!raw) {
+      localStorage.setItem(STAT_PREFS_KEY, JSON.stringify(prefs))
+      return prefs
+    }
+    const obj = JSON.parse(raw) as Record<string, unknown> | null
+    if (obj && typeof obj === 'object') {
+      for (const key of STAT_KEYS) {
+        if (typeof obj[key] === 'boolean') prefs[key] = obj[key] as boolean
+      }
+    }
+    const cleaned = JSON.stringify(prefs)
+    if (cleaned !== raw) localStorage.setItem(STAT_PREFS_KEY, cleaned)
+  } catch {
+    try {
+      localStorage.setItem(STAT_PREFS_KEY, JSON.stringify(DEFAULT_STAT_PREFS))
+    } catch {
+      /* ignore */
+    }
+    return { ...DEFAULT_STAT_PREFS }
+  }
+  return prefs
+}
+
+function readStatOpacity(): number {
+  try {
+    const raw = localStorage.getItem(STAT_OPACITY_KEY)
+    if (raw != null && raw !== '') {
+      const n = Number(raw)
+      if (Number.isFinite(n)) return clampStatOpacity(Math.round(n / 5) * 5)
+    }
+  } catch {
+    /* ignore */
+  }
+  return 30
+}
+
+function clampStatOpacity(v: number): number {
+  return Math.min(100, Math.max(10, v))
+}
+
+function fmtStatKbps(v: number | null): string {
+  if (v == null || !Number.isFinite(v)) return '—'
+  if (v >= 1000) return `${(v / 1000).toFixed(2)} Mbps`
+  return `${Math.max(0, Math.round(v))} kbps`
+}
+
+/** 其它片源分批追加：只增不删，避免后续批次/最终收口把已有候选冲掉 */
+function mergeOtherSources(prev: Vod[], next: Vod[]): Vod[] {
+  if (!next.length) return prev
+  const seen = new Set(prev.map((o) => `${o.siteId}\u0000${o.vodId}`))
+  let out: Vod[] | null = null
+  for (const o of next) {
+    const key = `${o.siteId}\u0000${o.vodId}`
+    if (seen.has(key)) continue
+    if (!out) out = [...prev]
+    seen.add(key)
+    out.push(o)
+  }
+  return out ?? prev
+}
+
 const clampNum = (v: number, lo: number, hi: number): number => Math.min(hi, Math.max(lo, v))
 function readStoredBrightness(): number {
   try {
@@ -132,19 +309,23 @@ function hlsLoader(
       else art.notice.show = '这个环境不支持 HLS'
       return
     }
-    const bufSec = Math.max(20, Math.min(180, Number(opts?.bufferSec) || 30))
+    const bufSec = Math.max(20, Math.min(360, Number(opts?.bufferSec) || 30))
     const local = Boolean(opts?.local)
     const soft = opts?.decodeMode === 'sw'
     const hls = new Hls({
       maxBufferLength: bufSec,
       maxMaxBufferLength: Math.max(bufSec * 2, 60),
       backBufferLength: Math.min(30, bufSec),
-      // 进来之前已经实测过分片，能播就快；播不动就少重试、赶紧换源，别让用户干等
-      manifestLoadingTimeOut: 12000,
-      manifestLoadingMaxRetry: 1,
-      levelLoadingMaxRetry: 1,
-      fragLoadingMaxRetry: 2,
-      abrEwmaDefaultEstimate: 4_000_000,
+      // 分片给足容错时间；慢源先重试补上，别一超时就掉片
+      manifestLoadingTimeOut: 15000,
+      manifestLoadingMaxRetry: 2,
+      levelLoadingMaxRetry: 2,
+      fragLoadingTimeOut: 30000,
+      fragLoadingMaxRetry: 4,
+      fragLoadingRetryDelay: 600,
+      startFragPrefetch: true,
+      // 手机/平板网络通常只有几 Mbps，开局先按偏低网速估算，靠真实加载耗时自适应升档
+      abrEwmaDefaultEstimate: 1_500_000,
       // 兼容软解：关掉 Worker 多线程与激进预取，个别老设备/奇怪编码更稳
       enableWorker: !soft,
       maxStarvationDelay: soft ? 2 : 4,
@@ -165,19 +346,22 @@ function hlsLoader(
     hls.attachMedia(video)
     host.__hls = hls
 
-    // 多档清晰度直接挑最高的那档起播
+    // 多档清晰度不再直接钉死最高档：手机上 4K 档动辄 10Mbps 以上，免费源根本喂不满。
+    // 交给 ABR 按真实网速升降，并把自动选档上限压到 1080p（如果有更低档就选不高于 1080p 的最高档）。
     hls.on(Hls.Events.MANIFEST_PARSED, (_e, data) => {
       if (data.levels.length < 2) return
-      let best = 0
+      let cap = 0
       let score = -1
       data.levels.forEach((lv, i) => {
-        const s = (lv.height ?? 0) * 1e6 + (lv.bitrate ?? 0)
+        const h = lv.height ?? 0
+        if (h > 1080) return
+        const s = h * 1e6 + (lv.bitrate ?? 0)
         if (s > score) {
           score = s
-          best = i
+          cap = i
         }
       })
-      hls.nextLevel = best
+      hls.autoLevelCapping = cap
     })
 
     let recovered = 0
@@ -202,6 +386,270 @@ function hlsLoader(
 
     art.on('destroy', () => hls.destroy())
   }
+}
+
+/**
+ * 横滑 / 拖动进度条时的目标帧预览：用同一条播放地址另起一个静音 video，
+ * 暂停后跳到目标时间点直接显示该帧，不抓主画面当前帧，也不画 canvas 避免跨域污染。
+ * HLS 走第二个 hls.js 实例，并复用安卓原生 HTTP loader 绕过 CORS / 防盗链。
+ * 进入播放页就先预拉清单（不加载分片），首次拖动时直接从手指位置起播分片，缩短首帧等待。
+ */
+function SeekFramePreview(props: {
+  url: string
+  referer?: string
+  active: boolean
+  time: number
+}): JSX.Element {
+  const { url, referer, active, time } = props
+  const videoRef = useRef<HTMLVideoElement | null>(null)
+  const hlsRef = useRef<Hls | null>(null)
+  const startedRef = useRef(false)
+  const manifestReadyRef = useRef(false)
+  const loadStartedRef = useRef(false)
+  const wantLoadRef = useRef(false)
+  const readyRef = useRef(false)
+  const seekingRef = useRef(false)
+  const activeRef = useRef(active)
+  activeRef.current = active
+  const wasActiveRef = useRef(false)
+  const timerRef = useRef<number | null>(null)
+  const desiredRef = useRef(time)
+  desiredRef.current = time
+  const [ready, setReady] = useState(false)
+  const [frameReady, setFrameReady] = useState(false)
+  const [failed, setFailed] = useState(false)
+
+  const clampTarget = (v: HTMLVideoElement, t: number): number => {
+    const d = v.duration
+    if (Number.isFinite(d) && d > 0) return clampNum(t, 0, Math.max(0, d - 0.05))
+    return Math.max(0, Number.isFinite(t) ? t : 0)
+  }
+
+  // 预拉清单后先不下载分片；真正开始拖动时再从手指所在位置启动 HLS 分片加载。
+  const ensureLoad = useCallback((): void => {
+    wantLoadRef.current = true
+    const hls = hlsRef.current
+    if (!hls || loadStartedRef.current || !manifestReadyRef.current) return
+    loadStartedRef.current = true
+    const target = Math.max(0, Number.isFinite(desiredRef.current) ? desiredRef.current : 0)
+    try {
+      hls.startLoad(target)
+    } catch {
+      loadStartedRef.current = false
+    }
+  }, [])
+
+  // 单次跳转串行执行：seek 进行中只记录最新目标，等上一次 seeked 后再追最新目标，
+  // 避免手指连续滑动时每 90ms 重开一次 HLS 分片请求、每次都把上一次请求打断。
+  const seekTo = useCallback((t: number): void => {
+    const v = videoRef.current
+    if (!v || !readyRef.current || !Number.isFinite(t)) return
+    const target = clampTarget(v, t)
+    if (Math.abs(v.currentTime - target) < 0.3) {
+      // 刻度已经落在目标附近时不要再设一次 currentTime：
+      // 首次起播时 loadedmetadata 阶段 readyState 还不到 2，重复 seek 会白等一轮分片。
+      seekingRef.current = false
+      if (v.readyState >= 2) setFrameReady(true)
+      return
+    }
+    if (seekingRef.current) return
+    seekingRef.current = true
+    try {
+      v.pause()
+      v.currentTime = target
+    } catch {
+      seekingRef.current = false
+    }
+  }, [])
+
+  const chaseLatest = useCallback((fromSeeked: boolean): void => {
+    const v = videoRef.current
+    if (!v) return
+    if (fromSeeked) seekingRef.current = false
+    if (!activeRef.current) return
+    const target = clampTarget(v, desiredRef.current)
+    // 只要能确认已经到达过真实目标分片（不是片头 0 秒假帧），就先展示这帧，
+    // 连续拖动时不必等手指停下或精确追平当前 HUD 才出图。
+    if (fromSeeked && v.readyState >= 2 && (v.currentTime > 0.5 || target <= 1)) {
+      setFrameReady(true)
+    }
+    if (v.readyState >= 2 && Math.abs(v.currentTime - target) < 0.4) {
+      setFrameReady(true)
+      return
+    }
+    if (!seekingRef.current) seekTo(desiredRef.current)
+  }, [seekTo])
+
+  // 换集 / 换源时销毁旧预览实例
+  useEffect(() => {
+    return () => {
+      const hls = hlsRef.current
+      hlsRef.current = null
+      if (hls) {
+        try {
+          hls.destroy()
+        } catch {
+          /* ignore */
+        }
+      }
+      const v = videoRef.current
+      if (v) {
+        try {
+          v.pause()
+          v.removeAttribute('src')
+          v.load()
+        } catch {
+          /* ignore */
+        }
+      }
+      startedRef.current = false
+      manifestReadyRef.current = false
+      loadStartedRef.current = false
+      wantLoadRef.current = false
+      readyRef.current = false
+      seekingRef.current = false
+      if (timerRef.current != null) {
+        window.clearTimeout(timerRef.current)
+        timerRef.current = null
+      }
+      setReady(false)
+      setFrameReady(false)
+      setFailed(false)
+    }
+  }, [url, referer])
+
+  useEffect(() => {
+    return () => {
+      if (timerRef.current != null) {
+        window.clearTimeout(timerRef.current)
+        timerRef.current = null
+      }
+    }
+  }, [])
+
+  useEffect(() => {
+    if (!url || startedRef.current) return
+    startedRef.current = true
+    readyRef.current = false
+    seekingRef.current = false
+    manifestReadyRef.current = false
+    loadStartedRef.current = false
+    wantLoadRef.current = false
+    setReady(false)
+    setFrameReady(false)
+    setFailed(false)
+    const v = videoRef.current
+    if (!v) return
+    const isHls = /\.m3u8(\?|$)/i.test(url)
+    const localNode = /^https?:\/\/localhost\/_capacitor_(file|content)_\//i.test(url)
+    if (!isHls) {
+      v.preload = 'metadata'
+      v.src = url
+      v.load()
+      return
+    }
+    if (Hls.isSupported()) {
+      const hls = new Hls({
+        // 进入播放页只预拉清单，不拉分片；首次拖动时再调用 startLoad(手指位置)
+        autoStartLoad: false,
+        // 预览图优先用最低清晰度分片，体积小、seek 更快
+        startLevel: 0,
+        maxBufferLength: 2,
+        maxMaxBufferLength: 4,
+        backBufferLength: 0,
+        manifestLoadingTimeOut: 12000,
+        manifestLoadingMaxRetry: 2,
+        levelLoadingMaxRetry: 2,
+        fragLoadingTimeOut: 22000,
+        fragLoadingMaxRetry: 3,
+        fragLoadingRetryDelay: 500,
+        abrEwmaDefaultEstimate: 1_500_000,
+        loader: localNode ? undefined : makeNativeLoader(referer),
+        xhrSetup:
+          referer && !localNode
+            ? (xhr): void => {
+                try {
+                  xhr.setRequestHeader('Referer', referer)
+                } catch {
+                  /* ignore */
+                }
+              }
+            : undefined
+      })
+      hlsRef.current = hls
+      hls.on(Hls.Events.MANIFEST_PARSED, () => {
+        manifestReadyRef.current = true
+        if (wantLoadRef.current || activeRef.current) ensureLoad()
+      })
+      hls.on(Hls.Events.ERROR, (_e, data) => {
+        if (data.fatal) setFailed(true)
+      })
+      hls.loadSource(url)
+      hls.attachMedia(v)
+    } else if (v.canPlayType('application/vnd.apple.mpegurl')) {
+      v.src = url
+      v.load()
+    } else {
+      setFailed(true)
+    }
+  }, [url, referer, ensureLoad])
+
+  // 目标时间变化时节流跳转，拖动过程中持续同步到手指所在位置。
+  // 注意不能用会被每次 time 更新重置的 debounce，否则连续滑动时永远等不到定时器触发。
+  useEffect(() => {
+    const v = videoRef.current
+    if (!active) {
+      wasActiveRef.current = false
+      if (timerRef.current != null) {
+        window.clearTimeout(timerRef.current)
+        timerRef.current = null
+      }
+      v?.pause()
+      return
+    }
+    if (!wasActiveRef.current) {
+      wasActiveRef.current = true
+      setFrameReady(false)
+    }
+    ensureLoad()
+    if (!readyRef.current) return
+    if (timerRef.current != null) return
+    timerRef.current = window.setTimeout(() => {
+      timerRef.current = null
+      if (activeRef.current) seekTo(desiredRef.current)
+    }, 90)
+  }, [active, time, ready, seekTo, ensureLoad])
+
+  const onReady = (): void => {
+    if (!readyRef.current) {
+      readyRef.current = true
+      setReady(true)
+    }
+    if (activeRef.current) chaseLatest(false)
+  }
+
+  const onSeeked = (): void => {
+    chaseLatest(true)
+  }
+
+  return (
+    <div className="pspv-thumb">
+      <video
+        ref={videoRef}
+        muted
+        playsInline
+        preload="auto"
+        style={{ opacity: frameReady ? 1 : 0 }}
+        onLoadedMetadata={onReady}
+        onLoadedData={onReady}
+        onCanPlay={onReady}
+        onSeeked={onSeeked}
+        onError={() => setFailed(true)}
+      />
+      {!frameReady && !failed ? <span className="pspv-thumb-tip">正在获取画面…</span> : null}
+      {failed ? <span className="pspv-thumb-tip">当前片源取不到预览画面</span> : null}
+    </div>
+  )
 }
 
 /** 控制条图标：走统一图标库（sprite 已内联进 index.html，id = i-<槽位名>） */
@@ -267,7 +715,7 @@ function dmCtlHtml(kind: 'switch' | 'gear', on: boolean): string {
   const mark =
     kind === 'gear'
       ? `<em class="mx-dm-flag gear"><svg viewBox="0 0 24 24" width="12.5" height="12.5" fill="currentColor" stroke="none"><path d="${GEAR}"/></svg></em>`
-      : `<em class="mx-dm-flag switch">${on ? dmFlagSvg() : ''}</em>`
+      : `<em class="mx-dm-flag dm-on">${on ? dmFlagSvg() : ''}</em>`
   return `<span class="mx-ctl"><span class="mx-dm-ic${on && kind === 'switch' ? ' on' : ''}${
     kind === 'gear' ? ' gear' : ''
   }"><i>弹</i>${mark}</span></span>`
@@ -387,6 +835,19 @@ export function Player(): JSX.Element {
   const [sourceProbes, setSourceProbes] = useState<Record<string, SourceProbeInfo>>({})
   const sourceProbeCacheRef = useRef<Map<string, { at: number; info: SourceProbeInfo }>>(new Map())
   const [sourceProbeTick, setSourceProbeTick] = useState(0)
+  /** 起播浮层备选源的可播性探测结果，key = siteId|vodId|lineIndex */
+  const [quickProbes, setQuickProbes] = useState<Record<string, SourceProbeInfo>>({})
+  const quickProbeCacheRef = useRef<Map<string, { at: number; info: SourceProbeInfo }>>(new Map())
+  /** 当前 payload 属于哪次路由请求，避免换站点时拿上一站的探测结果误切 */
+  const payloadRouteRef = useRef('')
+  /** 起播浮层的自动切换状态：同一集最多自动切 3 次，已试过的候选不再选 */
+  const quickAutoRef = useRef<{
+    titleSig: string
+    prepKey: string
+    startAt: number
+    count: number
+    tried: Set<string>
+  }>({ titleSig: '', prepKey: '', startAt: 0, count: 0, tried: new Set() })
   const [art, setArt] = useState<Artplayer | null>(null)
   const [dm, setDm] = useState<DanmakuResult | null>(null)
   const [error, setError] = useState('')
@@ -450,6 +911,22 @@ export function Player(): JSX.Element {
   const [hiddenCtrls, setHiddenCtrls] = useState<Set<string>>(() => readHiddenCtrls())
   const hiddenCtrlsRef = useRef(hiddenCtrls)
   hiddenCtrlsRef.current = hiddenCtrls
+  /** 实时信息八项独立开关（全局记忆，跨剧沿用） */
+  const [statPrefs, setStatPrefs] = useState<StatPrefs>(readStatPrefs)
+  const [statOpacity, setStatOpacity] = useState<number>(readStatOpacity)
+  const [statData, setStatData] = useState<StatData>(EMPTY_STAT_DATA)
+  const statsRef = useRef<HTMLDivElement | null>(null)
+  const anyStat = Object.values(statPrefs).some(Boolean)
+  const showStats =
+    anyStat &&
+    (statPrefs.fps ||
+      statPrefs.bitrate ||
+      statPrefs.resolution ||
+      statPrefs.buffer ||
+      statPrefs.speed ||
+      statPrefs.quality ||
+      statPrefs.dropped ||
+      (statPrefs.live && statData.latency != null))
   /** 外挂字幕 */
   const [subCues, setSubCues] = useState<SubtitleCue[]>([])
   const [subName, setSubName] = useState('')
@@ -466,14 +943,204 @@ export function Player(): JSX.Element {
   })
   const rateRef = useRef(rate)
   rateRef.current = rate
+
+  /* 缓冲档位改动同步到当前正在播的 Hls 实例，立即生效 */
+  useEffect(() => {
+    const sec = Math.max(20, Math.min(360, Number(settings.bufferSec) || 30))
+    const hls = (art as unknown as { __hls?: Hls } | null)?.__hls
+    if (hls) {
+      try {
+        hls.config.maxBufferLength = sec
+        hls.config.maxMaxBufferLength = Math.max(sec * 2, 60)
+        hls.config.backBufferLength = Math.min(30, sec)
+      } catch {
+        /* 播放器销毁中，忽略 */
+      }
+    }
+  }, [settings.bufferSec, art])
+
+  /* 实时信息：每秒采一次 */
+  useEffect(() => {
+    if (!art || !anyStat) {
+      setStatData(EMPTY_STAT_DATA)
+      return
+    }
+    let alive = true
+    let lastTs = performance.now()
+    let lastFrames: number | null = null
+    const sample = (): void => {
+      if (!alive) return
+      try {
+        const v = art.video
+        if (!v) return
+        const now = performance.now()
+        const dt = (now - lastTs) / 1000
+        lastTs = now
+        const q = typeof v.getVideoPlaybackQuality === 'function' ? v.getVideoPlaybackQuality() : null
+        const frames = q ? q.totalVideoFrames : null
+        let fps: number | null = null
+        if (!art.playing) {
+          fps = 0
+          lastFrames = frames
+        } else if (frames != null) {
+          if (lastFrames != null && dt > 0.2) {
+            fps = Math.max(0, (frames - lastFrames) / dt)
+          }
+          lastFrames = frames
+        }
+        let buf = 0
+        try {
+          const ranges = v.buffered
+          for (let i = 0; i < ranges.length; i++) {
+            if (ranges.start(i) <= v.currentTime + 0.25 && ranges.end(i) >= v.currentTime) {
+              buf = Math.max(0, ranges.end(i) - v.currentTime)
+              break
+            }
+          }
+        } catch {
+          /* ignore */
+        }
+        const hls = (art as unknown as { __hls?: Hls }).__hls
+        let kbps: number | null = null
+        let levelIdx = 0
+        let levelCount = 0
+        let levelHeight = 0
+        let speedKbps: number | null = null
+        let latency: number | null = null
+        if (hls) {
+          const idx =
+            hls.currentLevel >= 0
+              ? hls.currentLevel
+              : hls.loadLevel >= 0
+                ? hls.loadLevel
+                : hls.nextLevel
+          levelCount = hls.levels?.length ?? 0
+          const lv = idx >= 0 ? hls.levels?.[idx] : undefined
+          if (lv) {
+            levelIdx = idx + 1
+            levelHeight = lv.height || 0
+            if (lv.bitrate > 0) kbps = lv.bitrate / 1000
+          }
+          if (kbps == null) {
+            const br = hls.levels?.[idx]?.bitrate || hls.bandwidthEstimate || 0
+            if (br > 0) kbps = br / 1000
+          }
+          if (hls.bandwidthEstimate > 0) speedKbps = hls.bandwidthEstimate / 1000
+          try {
+            if (hls.levels?.[0]?.details?.live && Number.isFinite(hls.latency)) {
+              latency = Math.max(0, hls.latency)
+            }
+          } catch {
+            /* ignore */
+          }
+        }
+        setStatData({
+          fps,
+          kbps,
+          width: v.videoWidth || 0,
+          height: v.videoHeight || 0,
+          levelIdx,
+          levelCount,
+          levelHeight,
+          buffer: buf,
+          dropped: q?.droppedVideoFrames ?? 0,
+          speedKbps,
+          latency
+        })
+      } catch {
+        /* 播放器销毁中，忽略 */
+      }
+    }
+    sample()
+    const timer = window.setInterval(sample, 1000)
+    return () => {
+      alive = false
+      window.clearInterval(timer)
+    }
+  }, [art, anyStat])
+
+  const toggleStat = (key: StatKey): void => {
+    setStatPrefs((prev) => {
+      const next = { ...prev, [key]: !prev[key] }
+      try {
+        localStorage.setItem(STAT_PREFS_KEY, JSON.stringify(next))
+      } catch {
+        /* 存不了就本次生效 */
+      }
+      return next
+    })
+  }
+
+  const changeStatOpacity = (v: number): void => {
+    const next = clampStatOpacity(Math.round(v / 5) * 5)
+    setStatOpacity(next)
+    try {
+      localStorage.setItem(STAT_OPACITY_KEY, String(next))
+    } catch {
+      /* 存不了就本次生效 */
+    }
+  }
+
   /** 手势 HUD：横滑进度 / 左半屏亮度 / 右半屏音量 */
   const [gestureHud, setGestureHud] = useState<GestureHud | null>(null)
-  /** 横滑 / 拖动进度条时的缩略图进度悬浮窗画布 */
-  const seekPreviewCanvasRef = useRef<HTMLCanvasElement | null>(null)
+  /** 当前正在播放的直链，给横滑 / 进度条目标帧预览用 */
+  const [playUrl, setPlayUrl] = useState('')
   /** 当前是否横屏：横屏和竖屏的手势灵敏度、横屏按钮文案分开处理 */
   const [landscape, setLandscape] = useState<boolean>(() => window.innerWidth > window.innerHeight)
   const landscapeRef = useRef(landscape)
   landscapeRef.current = landscape
+
+  /** 顶部实时信息胶囊：居中夹在片名与右侧按钮之间，避免窄屏横屏压住标题；手机竖屏交给 CSS 放到顶栏下方 */
+  useEffect(() => {
+    const hud = statsRef.current
+    if (!hud) return
+    const page = hud.closest('.player-page') as HTMLElement | null
+    const top = page?.querySelector('.player-top') as HTMLElement | null
+    const title = page?.querySelector('.player-title') as HTMLElement | null
+    const rightBtn = page?.querySelector('.player-refresh-btn') as HTMLElement | null
+    if (!page || !top || !title || !rightBtn) return
+    const portraitPhone = window.matchMedia('(orientation: portrait) and (max-width: 520px)')
+    /** 手机横屏：固定在屏幕物理正中间，不按片名/按钮夹缝居中（左侧挖孔避让会把夹缝中心推右） */
+    const landscapePhone = window.matchMedia('(orientation: landscape) and (max-height: 560px)')
+    let raf = 0
+    const update = (): void => {
+      cancelAnimationFrame(raf)
+      raf = requestAnimationFrame(() => {
+        if (portraitPhone.matches || landscapePhone.matches) {
+          hud.style.removeProperty('left')
+          hud.style.removeProperty('max-width')
+          return
+        }
+        const pr = page.getBoundingClientRect()
+        const tr = title.getBoundingClientRect()
+        const rr = rightBtn.getBoundingClientRect()
+        const gap = 10
+        const left = tr.right + gap
+        const right = rr.left - gap
+        if (right - left < 80) return
+        hud.style.left = `${Math.round((left + right) / 2 - pr.left)}px`
+        hud.style.maxWidth = `${Math.max(0, Math.floor(right - left))}px`
+      })
+    }
+    update()
+    const ro = typeof ResizeObserver !== 'undefined' ? new ResizeObserver(update) : null
+    ro?.observe(top)
+    ro?.observe(title)
+    ro?.observe(rightBtn)
+    window.addEventListener('resize', update)
+    window.addEventListener('orientationchange', update)
+    portraitPhone.addEventListener?.('change', update)
+    landscapePhone.addEventListener?.('change', update)
+    return () => {
+      cancelAnimationFrame(raf)
+      ro?.disconnect()
+      window.removeEventListener('resize', update)
+      window.removeEventListener('orientationchange', update)
+      portraitPhone.removeEventListener?.('change', update)
+      landscapePhone.removeEventListener?.('change', update)
+    }
+  }, [showStats, statPrefs, landscape])
+
   const rotateLockedRef = useRef(false)
   const rotateBusyRef = useRef(false)
   const toggleLandscape = useCallback((): void => {
@@ -597,35 +1264,17 @@ export function Player(): JSX.Element {
   /** 注入到 Artplayer 控制条里的四个按钮 */
   const ctlRef = useRef<Record<string, HTMLElement | undefined>>({})
 
-  /** 横滑 / 拖动进度条时，把当前画面抓成缩略图供统一进度悬浮窗展示 */
-  const seeking = gestureHud?.kind === 'seek'
-  useEffect(() => {
-    if (!seeking) return
-    const draw = (): void => {
-      const canvas = seekPreviewCanvasRef.current
-      const source = artRef.current?.video
-      if (!canvas || !source || !source.videoWidth || !source.videoHeight) return
-      const ctx = canvas.getContext('2d')
-      if (!ctx) return
-      try {
-        const cw = canvas.width
-        const ch = canvas.height
-        const vw = source.videoWidth
-        const vh = source.videoHeight
-        const scale = Math.min(cw / vw, ch / vh)
-        const dw = Math.round(vw * scale)
-        const dh = Math.round(vh * scale)
-        ctx.fillStyle = '#000'
-        ctx.fillRect(0, 0, cw, ch)
-        ctx.drawImage(source, Math.round((cw - dw) / 2), Math.round((ch - dh) / 2), dw, dh)
-      } catch {
-        /* 跨域视频可能污染画布，抓帧失败时只保留时间/进度条 */
-      }
+  /** 横滑 / 拖动进度条时显示目标帧进度悬浮窗 */
+  const seekHud = gestureHud?.kind === 'seek' ? gestureHud : null
+  const seeking = Boolean(seekHud)
+  const seekPreviewReferer = useMemo(() => {
+    const api = payload?.siteApi ?? ''
+    try {
+      return api ? `${new URL(api).origin}/` : undefined
+    } catch {
+      return undefined
     }
-    draw()
-    const timer = window.setInterval(draw, 360)
-    return () => window.clearInterval(timer)
-  }, [seeking])
+  }, [payload?.siteApi])
 
   const detail = payload?.detail ?? null
   const lines = detail?.lines ?? []
@@ -640,8 +1289,31 @@ export function Player(): JSX.Element {
   }, [])
   const resSiteId = detail?.siteId || siteId
   const resVodId = detail?.vodId || vodId
+  /** 把真实起播预检结果回写片源健康，用于命中率统计；同一集同一结果只记一次，失败后成功会各记一次 */
+  const healthReportsRef = useRef<Set<string>>(new Set())
+  const reportSourcePlay = useCallback(
+    (ok: boolean, raw?: string, ms?: number): void => {
+      if (!resSiteId || /^local/i.test(resSiteId) || resSiteId === 'direct') return
+      const key = `${resSiteId}|${resVodId}|${lineIndex}|${epIndex}|${ok ? 'ok' : 'fail'}`
+      if (healthReportsRef.current.has(key)) return
+      healthReportsRef.current.add(key)
+      if (healthReportsRef.current.size > 300) healthReportsRef.current.clear()
+      try {
+        void window.api.subs?.reportPlay?.(resSiteId, ok, raw, ms)
+      } catch {
+        /* 健康统计失败不影响播放 */
+      }
+    },
+    [resSiteId, resVodId, lineIndex, epIndex]
+  )
   const currentLine = lines[lineIndex]
   const episode = currentLine?.episodes[epIndex]
+  /*
+   * 起播到出第一帧之前都算准备中：包括详情还在加载、站点失效后正在自动找可播线路
+   * （这时 payload 已有但还没有 episode）、以及解析/预检阶段。只要还没报错就盖着浮层，
+   * 别让用户对着纯黑屏干等自动换源。
+   */
+  const preparing = !started && !error
   const prev = epIndex > 0 ? epIndex - 1 : -1
   const next = currentLine && epIndex < currentLine.episodes.length - 1 ? epIndex + 1 : -1
   const episodeGroups = useMemo(() => {
@@ -956,6 +1628,8 @@ export function Player(): JSX.Element {
    */
   const triedRef = useRef<Set<string>>(new Set())
   const swapLock = useRef(false)
+  /** 自动换源代次：起播浮层先挑到可播源后，作废还在慢速探测的 tryAutoSwap */
+  const autoSwapAbortRef = useRef(0)
   /** 自动换源导致的跳转要保留 triedRef，手动换片才清空 */
   const autoSwapNavRef = useRef(false)
   /** 换源前记下播到第几秒，新源接着播 */
@@ -1034,6 +1708,18 @@ export function Player(): JSX.Element {
       </span>
     )
   }
+  // 换片源排序：可播 → 检测中/未检测 → 不可播，同档保持原来的顺序，探测结果回来自动往前挪
+  const orderedOthers = useMemo(() => {
+    const rankOf = (o: Vod): number => {
+      const info = sourceProbes[sourceProbeKey(siteId, vodId, lineIndex, epIndex, o)]
+      if (info?.status === 'ok') return 0
+      if (info?.status === 'fail') return 2
+      return 1
+    }
+    return others
+      .map((o, i) => ({ o, i, rank: rankOf(o) }))
+      .sort((a, b) => a.rank - b.rank || a.i - b.i)
+  }, [others, sourceProbes, siteId, vodId, lineIndex, epIndex])
   const swapMeta = useRef({
     others: [] as Vod[],
     siteId,
@@ -1062,6 +1748,7 @@ export function Player(): JSX.Element {
   const tryAutoSwap = async (reason: string): Promise<boolean> => {
     if (swapLock.current) return false
     const m = swapMeta.current
+    const gen = autoSwapAbortRef.current
     swapLock.current = true
     triedRef.current.add(m.siteId)
     try {
@@ -1075,6 +1762,7 @@ export function Player(): JSX.Element {
           list = []
         }
       }
+      if (gen !== autoSwapAbortRef.current) return false
       const pool = list.filter((o) => !triedRef.current.has(o.siteId))
       if (!pool.length) return false
       pool.forEach((o) => triedRef.current.add(o.siteId))
@@ -1085,6 +1773,7 @@ export function Player(): JSX.Element {
       const picker = extraApi().pick
       if (picker) {
         const picked = await picker(pool.slice(0, 12), m.lineIndex, m.epIndex)
+        if (gen !== autoSwapAbortRef.current) return false
         if (!picked) {
           setSwapNote('')
           return false
@@ -1118,10 +1807,24 @@ export function Player(): JSX.Element {
   /* 取详情 + 同名片源 */
   useEffect(() => {
     let alive = true
+    let othersSeq = 0
+    payloadRouteRef.current = ''
     setPayload(null)
     setOthers([])
     setDm(null)
     setError('')
+    /* 从历史/继续观看进来时 URL 里已经带片名，先并行查同名片源，别等详情回来才搜；首批结果到了就展示 */
+    if (nameFromUrl) {
+      const seq = ++othersSeq
+      const apply = (list: Vod[]): void => {
+        if (!alive || seq !== othersSeq) return
+        setOthers((prev) => mergeOtherSources(prev, list))
+      }
+      void window.api
+        .others(siteId, vodId, nameFromUrl, apply)
+        .catch(() => [])
+        .then(apply)
+    }
     // 主进程那边有 8 秒超时，这里再兜一层：万一 IPC 卡住，页面也别一直转圈
     const guard = new Promise<never>((_, reject) => {
       window.setTimeout(() => reject(new Error('片源久久没响应，换个片源试试')), 12000)
@@ -1129,29 +1832,41 @@ export function Player(): JSX.Element {
     Promise.race([window.api.play(siteId, vodId, nameFromUrl || ''), guard])
       .then((p) => {
         if (!alive) return
+        payloadRouteRef.current = `${siteId}|${vodId}|${retryTick}`
         setPayload(p)
         if (p.error) {
-          void tryAutoSwap(p.error).then((swapped) => {
-            if (!swapped && alive) setError(p.error ?? '片源没响应')
+          const info = classifyPlayFailure('api', p.error)
+          reportSourcePlay(false, `${info.label}：${info.detail}`)
+          void tryAutoSwap(info.label).then((swapped) => {
+            if (!swapped && alive) setError(info.message)
           })
         } else if (p.detail && !p.detail.lines?.some((l) => l.episodes?.length)) {
-          void tryAutoSwap('片源没返回选集').then((swapped) => {
-            if (!swapped && alive) setError('片源暂时没返回选集，换个片源试试')
+          const info = classifyPlayFailure('resolve', '片源没返回选集')
+          reportSourcePlay(false, `${info.label}：${info.detail}`)
+          void tryAutoSwap(info.label).then((swapped) => {
+            if (!swapped && alive) setError(info.message)
           })
         }
         if (p.detail?.name) {
           const srcSite = p.detail.siteId || siteId
           const srcVod = p.detail.vodId || vodId
-          void window.api.others(srcSite, srcVod, p.detail.name).then((list) => {
-            if (alive) setOthers(list)
-          })
+          const seq = ++othersSeq
+          const apply = (list: Vod[]): void => {
+            if (!alive || seq !== othersSeq) return
+            setOthers((prev) => mergeOtherSources(prev, list))
+          }
+          void window.api
+            .others(srcSite, srcVod, p.detail.name, apply)
+            .catch(() => [])
+            .then(apply)
         }
       })
       .catch((e: Error) => {
         if (!alive) return
-        const msg = e.message || '片源没响应'
-        void tryAutoSwap(msg).then((swapped) => {
-          if (!swapped && alive) setError(msg)
+        const info = classifyPlayFailure('api', e.message || '片源没响应')
+        reportSourcePlay(false, `${info.label}：${info.detail}`)
+        void tryAutoSwap(info.label).then((swapped) => {
+          if (!swapped && alive) setError(info.message)
         })
       })
     return () => {
@@ -1727,10 +2442,10 @@ export function Player(): JSX.Element {
     []
   )
 
-  /* 起播计时：只是给浮层写一句「已等 N 秒」，画面一出来就归零 */
+  /* 起播计时：只是给浮层写一句「已等 N 秒」，详情还没回来/自动换源时也照常计时 */
   useEffect(() => {
     setWaited(0)
-    if (started || error || !episode) return
+    if (started || error) return
     const t = window.setInterval(() => setWaited((n) => n + 1), 1000)
     return () => window.clearInterval(t)
   }, [started, error, episode?.url])
@@ -1738,29 +2453,166 @@ export function Player(): JSX.Element {
   /*
    * 起播浮层上的备选源：同站别的线路 + 别的站点。
    * 用户不用退出去重新搜片，在这儿点一下就地换。
+   * 候选先取前 8 个（去重）并发探测能不能播，可播的排前面，列表最多显示 5 条。
    */
-  const quickSources = ((): { key: string; name: string; sub: string; go: () => void }[] => {
-    const arr: { key: string; name: string; sub: string; go: () => void }[] = []
+  const quickCandidates = ((): QuickSourceCandidate[] => {
+    const arr: QuickSourceCandidate[] = []
+    const seen = new Set<string>()
+    const push = (draft: QuickSourceDraft): void => {
+      const probeKey = `${draft.siteId}|${draft.vodId}|${draft.lineIndex}`
+      if (seen.has(probeKey)) return
+      seen.add(probeKey)
+      arr.push({ ...draft, probeKey, order: arr.length })
+    }
     lines.forEach((l, i) => {
-      if (i === lineIndex || !l.episodes.length) return
+      if (i === lineIndex || !l.episodes?.length) return
       const ei = Math.min(epIndex, Math.max(0, l.episodes.length - 1))
-      arr.push({
+      push({
         key: `l${i}`,
         name: lineLabel(l.name, i),
         sub: `同一站点 · 第 ${ei + 1} 集`,
-        go: () => switchLine(i)
+        go: () => switchLine(i),
+        siteId: resSiteId,
+        vodId: resVodId,
+        lineIndex: i
       })
     })
     others.forEach((o) => {
-      arr.push({
-        key: `s${o.siteId}`,
+      if (
+        (o.siteId === siteId && o.vodId === vodId) ||
+        (o.siteId === resSiteId && o.vodId === resVodId)
+      ) {
+        return
+      }
+      push({
+        key: `s${o.siteId}-${o.vodId}`,
         name: o.siteName || o.siteId,
         sub: o.remarks || '换这个站点',
-        go: () => switchOtherSite(o)
+        go: () => switchOtherSite(o),
+        siteId: o.siteId,
+        vodId: o.vodId,
+        lineIndex: 0
       })
     })
-    return arr.slice(0, 5)
+    return arr
   })()
+  const quickProbeSig = quickCandidates
+    .slice(0, 8)
+    .map((c) => c.probeKey)
+    .join(',')
+
+  /* 起播准备态才探测；离开准备态、换集、切线路、换站点都会清理未完成的探测 */
+  useEffect(() => {
+    if (!preparing) {
+      setQuickProbes((prev) => (Object.keys(prev).length ? {} : prev))
+      return
+    }
+    const probe = extraApi().probeLine
+    if (typeof probe !== 'function' || !quickProbeSig) return
+    const cache = quickProbeCacheRef.current
+    if (cache.size > 200) cache.clear()
+    const now = Date.now()
+    const initial: Record<string, SourceProbeInfo> = {}
+    const pending: QuickSourceCandidate[] = []
+    for (const t of quickCandidates.slice(0, 8)) {
+      const hit = cache.get(t.probeKey)
+      if (hit && now - hit.at < 90_000) {
+        initial[t.probeKey] = hit.info
+      } else {
+        initial[t.probeKey] = { status: 'loading' }
+        pending.push(t)
+      }
+    }
+    setQuickProbes(initial)
+    if (!pending.length) return
+    let alive = true
+    let cursor = 0
+    const worker = async (): Promise<void> => {
+      for (;;) {
+        if (!alive) return
+        const t = pending[cursor]
+        cursor += 1
+        if (!t) return
+        let res: { ok: boolean; reason?: string }
+        try {
+          res = await probe(t.siteId, t.vodId, t.lineIndex)
+        } catch (e) {
+          res = { ok: false, reason: String((e as Error)?.message ?? e) }
+        }
+        if (!alive) return
+        const info: SourceProbeInfo = res.ok
+          ? { status: 'ok' }
+          : { status: 'fail', error: res.reason || '不可播' }
+        cache.set(t.probeKey, { at: Date.now(), info })
+        setQuickProbes((prev) => ({ ...prev, [t.probeKey]: info }))
+      }
+    }
+    void Promise.all(Array.from({ length: Math.min(3, pending.length) }, () => worker()))
+    return () => {
+      alive = false
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [preparing, quickProbeSig, siteId, vodId, lineIndex, epIndex])
+
+  /* 可播(0) → 检测中/未探测(1) → 不可播(2)，同档按原顺序，最多显示 5 条 */
+  const quickSources = quickCandidates
+    .map((c) => {
+      const info = quickProbes[c.probeKey]
+      const rank = info?.status === 'ok' ? 0 : info?.status === 'fail' ? 2 : 1
+      return { c, info, rank }
+    })
+    .sort((a, b) => a.rank - b.rank || a.c.order - b.c.order)
+    .slice(0, 5)
+
+  const quickPrepKey = `${siteId}|${vodId}|${lineIndex}|${epIndex}|${episode?.url ?? ''}`
+  const quickRouteKey = `${siteId}|${vodId}|${retryTick}`
+  const payloadFresh = Boolean(payload) && payloadRouteRef.current === quickRouteKey
+
+  /* 进入错误页或手动重试后，重新给这一集自动挑源的次数 */
+  useEffect(() => {
+    if (!error) return
+    const st = quickAutoRef.current
+    st.count = 0
+    st.tried = new Set()
+    st.prepKey = ''
+  }, [error])
+
+  /*
+   * 起播浮层自动挑源：当前源 4 秒还没出画面，而其它线路/站点已经探到可播的，
+   * 就直接切到排在最前面的可播源，不用等 12 秒 watchdog 或手动点列表。
+   * 同一集最多连切 3 次；换集/换片后重新计数，手动点选也会把它当正常切换。
+   */
+  useEffect(() => {
+    if (!preparing || started || error) return
+    const st = quickAutoRef.current
+    const titleSig = `${titleKeyNorm}|${epIndex}`
+    if (st.titleSig !== titleSig) {
+      st.titleSig = titleSig
+      st.tried = new Set()
+      st.count = 0
+      st.prepKey = ''
+      st.startAt = Date.now()
+    }
+    if (st.prepKey !== quickPrepKey) {
+      st.prepKey = quickPrepKey
+      st.startAt = Date.now()
+    }
+    if (payloadRouteRef.current !== quickRouteKey) return
+    if (st.count >= 3) return
+    if (Date.now() - st.startAt < 4000) return
+    const pick = quickSources.find(
+      ({ c, info }) => info?.status === 'ok' && !st.tried.has(c.probeKey)
+    )
+    if (!pick) return
+    st.tried.add(pick.c.probeKey)
+    st.count += 1
+    autoSwapAbortRef.current += 1
+    autoSwapNavRef.current = true
+    triedRef.current.add(siteId)
+    pendingQuickPickNote = `已自动切到可播线路「${pick.c.name}」`
+    pick.c.go()
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [preparing, started, error, quickSources, quickPrepKey, quickRouteKey, titleKeyNorm, epIndex, siteId, waited])
 
   /* 控制条按钮的开关态：首/末集变暗，选集开着时高亮，弹幕开关换角标 */
   useEffect(() => {
@@ -1860,6 +2712,9 @@ export function Player(): JSX.Element {
     seekedRef.current = false
     triedRef.current.clear()
     swapLock.current = false
+    quickAutoRef.current.count = 0
+    quickAutoRef.current.tried = new Set()
+    quickAutoRef.current.prepKey = ''
     setError('')
     setSwapNote('')
     setRefreshing(true)
@@ -1962,8 +2817,18 @@ export function Player(): JSX.Element {
     let watchdogGrace = false
     setError('')
     setHint('')
-    setSwapNote('')
+    const autoPickNote = pendingQuickPickNote
+    pendingQuickPickNote = ''
+    if (autoPickNote) {
+      setSwapNote(autoPickNote)
+      window.setTimeout(() => {
+        if (alive) setSwapNote((cur) => (cur === autoPickNote ? '' : cur))
+      }, 2600)
+    } else {
+      setSwapNote('')
+    }
     setStarted(false)
+    setPlayUrl('')
 
     const referer = (() => {
       const api = payload?.siteApi ?? ''
@@ -2000,6 +2865,7 @@ export function Player(): JSX.Element {
     }
 
     const mount = (url: string): void => {
+      setPlayUrl(url)
       const isHls = /\.m3u8(\?|$)/i.test(url)
       const localNode = /^https?:\/\/localhost\/_capacitor_(file|content)_\//i.test(url)
       art = new Artplayer({
@@ -2012,7 +2878,11 @@ export function Player(): JSX.Element {
                 m3u8: hlsLoader(
                   referer,
                   (reason) => {
-                    void tryAutoSwap(reason)
+                    const info = classifyPlayFailure('player', reason)
+                    reportSourcePlay(false, `${info.label}：${info.detail}`)
+                    void tryAutoSwap(info.label).then((swapped) => {
+                      if (!swapped && alive) setError(info.message)
+                    })
                   },
                   { bufferSec: settingsRef.current.bufferSec, local: localNode, decodeMode: settingsRef.current.decodeMode ?? 'hw' }
                 )
@@ -2246,8 +3116,17 @@ export function Player(): JSX.Element {
       art.on('video:timeupdate', () => save())
       art.on('video:pause', () => save(true))
       art.on('video:error', () => {
-        void tryAutoSwap('本集视频加载失败').then((swapped) => {
-          if (!swapped) setError('视频加载失败：地址可能失效、需要 Referer，或者需要解析接口')
+        const code = art?.video?.error?.code
+        const decodeFail = code === 3 || code === 4
+        const raw = decodeFail
+          ? code === 4
+            ? 'MEDIA_ERR_SRC_NOT_SUPPORTED（播放器不支持该编码）'
+            : 'MEDIA_ERR_DECODE（播放器解码失败）'
+          : `视频加载失败${code ? `（错误码 ${code}）` : ''}：地址可能失效、需要 Referer 或 CDN 拒绝`
+        const info = classifyPlayFailure(decodeFail ? 'decode' : 'player', raw)
+        reportSourcePlay(false, `${info.label}：${info.detail}`)
+        void tryAutoSwap(info.label).then((swapped) => {
+          if (!swapped) setError(info.message)
         })
       })
       art.on('volumeChange', () => {
@@ -2295,8 +3174,10 @@ export function Player(): JSX.Element {
             armWatchdog()
             return
           }
-          void tryAutoSwap('片源一直转圈出不来画面').then((swapped) => {
-            if (!swapped && alive) setError('这个源一直加载不出画面，换个片源试试')
+          const info = classifyPlayFailure('timeout', '12 秒未出画面')
+          reportSourcePlay(false, `${info.label}：${info.detail}`)
+          void tryAutoSwap(info.label).then((swapped) => {
+            if (!swapped && alive) setError(info.message)
           })
         }, 12000)
       }
@@ -2333,6 +3214,7 @@ export function Player(): JSX.Element {
         setStarted(true)
         setRefreshing(false)
         clearPlaybackError()
+        reportSourcePlay(true)
       })
       art.on('video:waiting', markBuffering)
       art.on('video:stalled', markBuffering)
@@ -2348,6 +3230,7 @@ export function Player(): JSX.Element {
         if ((art?.video.readyState ?? 0) >= 3) {
           setStarted(true)
           clearPlaybackError()
+          reportSourcePlay(true)
         }
       })
       art.on('video:pause', () => {
@@ -2362,9 +3245,10 @@ export function Player(): JSX.Element {
       .then(async (r) => {
         if (!alive) return
         if (!r.ok || !r.url) {
-          const msg = r.error ?? '这个地址没能解析出可播地址'
-          void tryAutoSwap(msg).then((swapped) => {
-            if (!swapped && alive) setError(msg)
+          const info = classifyPlayFailure('resolve', r.error ?? '这个地址没能解析出可播地址')
+          reportSourcePlay(false, `${info.label}：${info.detail}`)
+          void tryAutoSwap(info.label).then((swapped) => {
+            if (!swapped && alive) setError(info.message)
           })
           return
         }
@@ -2374,11 +3258,13 @@ export function Player(): JSX.Element {
           const c = await check(r.url, referer)
           if (!alive) return
           if (!c.ok) {
-            const msg = c.blocked
-              ? '这条线路在本机网络下被封了（换片源可解决）'
-              : `这条线路连不上（${c.error ?? '网络异常'}）`
-            void tryAutoSwap(msg).then((swapped) => {
-              if (!swapped && alive) setError(msg)
+            const raw = c.blocked
+              ? `m3u8 403：CDN 拒绝本机 IP（${c.error || '连接被重置'}）`
+              : c.error || '这条线路连不上（网络异常）'
+            const info = classifyPlayFailure('preflight', raw)
+            reportSourcePlay(false, `${info.label}：${info.detail}`)
+            void tryAutoSwap(info.label).then((swapped) => {
+              if (!swapped && alive) setError(info.message)
             })
             return
           }
@@ -2387,8 +3273,10 @@ export function Player(): JSX.Element {
       })
       .catch((err: Error) => {
         if (!alive) return
-        void tryAutoSwap(err.message || '播放地址解析失败').then((swapped) => {
-          if (!swapped && alive) setError(err.message)
+        const info = classifyPlayFailure('resolve', err.message || '播放地址解析失败')
+        reportSourcePlay(false, `${info.label}：${info.detail}`)
+        void tryAutoSwap(info.label).then((swapped) => {
+          if (!swapped && alive) setError(info.message)
         })
       })
 
@@ -2414,26 +3302,29 @@ export function Player(): JSX.Element {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [episode?.url, reloadTick])
 
-  /*
-   * 还在等详情（从继续观看点进来就是这条路）也照样是播放页的样子，
-   * 只在中间摆一张小卡片；不再整页丢一句「正在准备播放…」。
-   */
-  const preparing = !started && !error && (!payload || Boolean(episode))
+  const quickFirstOk = quickSources.find(({ info }) => info?.status === 'ok')?.c
+  const quickLabel = quickFirstOk
+    ? '已找到可播线路，当前源太久会自动切换：'
+    : '正在检测其它线路，可播的排前面：'
+  const quickFoot = quickFirstOk
+    ? `已找到可播线路「${quickFirstOk.name}」，当前源 4 秒不出画面会自动切过去`
+    : '太久没画面会自动切到可播线路，不用退出去重新找片'
   const loadTitle =
     swapNote ||
     (refreshing
       ? '正在刷新片源，重新连接…'
-      : payload
+      : payloadFresh
         ? '正在加载此片源…'
         : '正在准备播放…')
   const loadSub = [
-    detail?.siteName,
+    payloadFresh ? detail?.siteName : '',
     episode?.name,
-    !payload ? nameFromUrl : '',
+    !detail ? nameFromUrl : '',
     waited >= 3 ? `已等 ${waited} 秒` : ''
   ]
     .filter(Boolean)
     .join(' · ')
+  const errInfo = error ? parsePlayFailure(error) : null
 
   /* 手动搜弹幕：先按名字搜候选，用户挑一个就直接用它的弹幕，并把选择记住 */
   const doFind = useCallback(async (): Promise<void> => {
@@ -2656,18 +3547,56 @@ export function Player(): JSX.Element {
             </div>
             {quickSources.length ? (
               <>
-                <div className="sl-label">不想等就换一个：</div>
+                <div className="sl-label">{quickLabel}</div>
                 <div className="sl-list">
-                  {quickSources.map((q) => (
-                    <button type="button" key={q.key} className="sl-item" onClick={q.go} title={q.sub}>
-                      <span className="sl-item-name">{q.name}</span>
-                      <span className="sl-item-sub">{q.sub}</span>
-                    </button>
-                  ))}
+                  {quickSources.map(({ c, info }) => {
+                    const state =
+                      info?.status === 'ok'
+                        ? 'ok'
+                        : info?.status === 'fail'
+                          ? 'fail'
+                          : info?.status === 'loading'
+                            ? 'checking'
+                            : 'idle'
+                    const sub =
+                      state === 'ok'
+                        ? `可播 · ${c.sub}`
+                        : state === 'fail'
+                          ? `不可播 · ${c.sub}`
+                          : c.sub
+                    const tip =
+                      state === 'ok'
+                        ? '当前可播'
+                        : state === 'fail'
+                          ? `不可播：${info?.error || '线路不可用'}`
+                          : state === 'checking'
+                            ? '正在检测能否播放'
+                            : '未检测'
+                    return (
+                      <button
+                        type="button"
+                        key={`${c.order}|${c.key}|${c.siteId}|${c.vodId}|${c.lineIndex}`}
+                        className={`sl-item${state === 'fail' ? ' is-fail' : ''}`}
+                        onClick={() => {
+                          quickAutoRef.current.count = 0
+                          quickAutoRef.current.tried = new Set()
+                          quickAutoRef.current.prepKey = ''
+                          c.go()
+                        }}
+                        title={`${c.name} · ${sub} · ${tip}`}
+                      >
+                        <span className="sl-item-main">
+                          <i className={`sl-dot is-${state}`} aria-hidden="true" />
+                          <span className="sl-item-name">{c.name}</span>
+                        </span>
+                        <span className="sl-item-sub">{sub}</span>
+                      </button>
+                    )
+                  })}
                 </div>
               </>
             ) : null}
-            {payload ? <div className="sl-foot">太久没画面会自动换源，不用退出去重新找片</div> : null}
+            {payloadFresh ? <div className="sl-foot">{quickFoot}</div> : null}
           </div>
         </div>
       ) : null}
@@ -2683,16 +3612,24 @@ export function Player(): JSX.Element {
         speed={settings.danmakuSpeed ?? 150}
         noOverlap={settings.danmakuNoOverlap ?? true}
         maxOnScreen={settings.danmakuMaxOnScreen ?? 0}
+        avoidStats={showStats}
       />
 
       <div className="player-top">
         <button type="button" className="player-back" title="返回（Esc）" onClick={() => navigate(-1)}>
           <Icon name="left" size={20} />
         </button>
-        <div className="player-title">
+        <button
+          type="button"
+          className="player-title"
+          title="查看影片详情"
+          aria-label="查看影片详情"
+          onClick={() => navigate(`/detail/${encodeURIComponent(siteId)}/${encodeURIComponent(vodId)}`)}
+        >
           <span className="pt-name">{detail?.name ?? nameFromUrl ?? (error ? '加载失败' : '加载中')}</span>
           <span className="pt-sub">{episode?.name ?? ''}</span>
-        </div>
+          <Icon name="chevron-right" size={14} className="pt-arrow" />
+        </button>
         <button
           type="button"
           className={`player-mini-btn player-refresh-btn${refreshing ? ' refreshing' : ''}`}
@@ -2722,6 +3659,86 @@ export function Player(): JSX.Element {
           后台播放
         </button>
       </div>
+
+      {showStats ? (
+        <div
+          className="player-stats"
+          ref={statsRef}
+          style={{ opacity: statOpacity / 100 }}
+          aria-label="实时信息"
+        >
+          {statPrefs.fps ? (
+            <div className="pb-stats-row">
+              <span>
+                帧数{' '}
+                <b>
+                  {statData.fps == null
+                    ? '—'
+                    : statData.fps >= 10
+                      ? String(Math.round(statData.fps))
+                      : statData.fps.toFixed(1)}
+                </b>
+              </span>
+            </div>
+          ) : null}
+          {statPrefs.bitrate ? (
+            <div className="pb-stats-row">
+              <span>
+                码率 <b>{fmtStatKbps(statData.kbps)}</b>
+              </span>
+            </div>
+          ) : null}
+          {statPrefs.resolution ? (
+            <div className="pb-stats-row">
+              <span>
+                分辨率 <b>{statData.width > 0 && statData.height > 0 ? `${statData.width}×${statData.height}` : '—'}</b>
+              </span>
+            </div>
+          ) : null}
+          {statPrefs.buffer ? (
+            <div className="pb-stats-row">
+              <span>
+                缓冲 <b>{statData.buffer.toFixed(1)}s</b>
+              </span>
+            </div>
+          ) : null}
+          {statPrefs.speed ? (
+            <div className="pb-stats-row">
+              <span>
+                网速 <b>{fmtStatKbps(statData.speedKbps)}</b>
+              </span>
+            </div>
+          ) : null}
+          {statPrefs.quality ? (
+            <div className="pb-stats-row">
+              <span>
+                档位{' '}
+                <b>
+                  {statData.levelCount > 1 && statData.levelIdx > 0
+                    ? `${statData.levelIdx}/${statData.levelCount}${
+                        statData.levelHeight ? ` · ${statData.levelHeight}P` : ''
+                      }`
+                    : '—'}
+                </b>
+              </span>
+            </div>
+          ) : null}
+          {statPrefs.dropped ? (
+            <div className="pb-stats-row">
+              <span>
+                掉帧 <b>{statData.dropped}</b>
+              </span>
+            </div>
+          ) : null}
+          {statPrefs.live && statData.latency != null ? (
+            <div className="pb-stats-row">
+              <span>
+                直播延迟 <b>{statData.latency.toFixed(1)}s</b>
+              </span>
+            </div>
+          ) : null}
+        </div>
+      ) : null}
 
       {skipMenu ? (
         <div
@@ -3178,12 +4195,26 @@ export function Player(): JSX.Element {
         </div>
       ) : null}
 
+      {/* 点播放设置面板外的任意位置关闭，且不把这次点击传给播放器 */}
+      {gearOpen ? (
+        <div
+          className="player-gear-mask"
+          aria-hidden="true"
+          onPointerDown={(e) => e.stopPropagation()}
+          onClick={(e) => {
+            e.preventDefault()
+            e.stopPropagation()
+            setGearOpen(false)
+          }}
+        />
+      ) : null}
+
       {/* 悬浮齿轮：随播放 UI 显隐；固定在右下角，不响应拖动 */}
       <button
         type="button"
         className={`player-gear-btn${gearOpen ? ' open' : ''}`}
-        aria-label="播放按钮设置"
-        title="播放按钮设置"
+        aria-label="播放设置"
+        title="播放设置"
         onClick={(e) => {
           e.stopPropagation()
           setGearOpen((v) => !v)
@@ -3198,35 +4229,104 @@ export function Player(): JSX.Element {
           className="player-gear-panel"
           onClick={(e) => e.stopPropagation()}
           role="dialog"
-          aria-label="播放按钮设置"
+          aria-label="播放设置"
         >
           <div className="pgp-head">
-            <span>播放按钮设置</span>
+            <span>播放设置</span>
             <button type="button" className="dms-x" onClick={() => setGearOpen(false)} aria-label="关闭">
               <Icon name="close" size={13} />
             </button>
           </div>
-          <div className="pgp-sub">点一下勾选/取消，控制底部控制条是否显示；播放、上一集、下一集固定保留。</div>
-          <div className="pgp-section-title">底栏按钮</div>
-          <div className="pgp-list pgp-grid">
-            {PLAYER_CTRL_ITEMS.map((it) => {
-              const on = !hiddenCtrls.has(it.name)
-              return (
-                <button
-                  type="button"
-                  key={it.name}
-                  className={`pgp-item${on ? ' on' : ''}`}
-                  title={it.desc || it.label}
-                  onClick={() => toggleCtrl(it.name)}
-                  aria-pressed={on}
-                >
-                  <span className="pgp-check">{on ? <Icon name="check" size={12} /> : null}</span>
-                  <span className="pgp-text">
-                    <b>{it.label}</b>
-                  </span>
-                </button>
-              )
-            })}
+          <div className="pgp-sub">底栏按钮与实时信息可勾选/取消，缓冲时间点选即生效；播放、上一集、下一集固定保留。</div>
+          <div className="pgp-scroll">
+            <div className="pgp-section-title">底栏按钮</div>
+            <div className="pgp-list pgp-grid">
+              {PLAYER_CTRL_ITEMS.map((it) => {
+                const on = !hiddenCtrls.has(it.name)
+                return (
+                  <button
+                    type="button"
+                    key={it.name}
+                    className={`pgp-item${on ? ' on' : ''}`}
+                    title={it.desc || it.label}
+                    onClick={() => toggleCtrl(it.name)}
+                    aria-pressed={on}
+                  >
+                    <span className="pgp-check">{on ? <Icon name="check" size={12} /> : null}</span>
+                    <span className="pgp-text">
+                      <b>{it.label}</b>
+                    </span>
+                  </button>
+                )
+              })}
+            </div>
+            <div className="pgp-section-title pgp-section-title-buf">
+              <span>缓冲时间</span>
+              <span className="pgp-count">{settings.bufferSec ?? 30} 秒</span>
+            </div>
+            <div className="pgp-buf-grid">
+              {BUF_OPTIONS.map((o) => {
+                const on = (settings.bufferSec ?? 30) === o.sec
+                return (
+                  <button
+                    type="button"
+                    key={o.sec}
+                    className={`pgp-chip${on ? ' on' : ''}`}
+                    title={o.desc}
+                    onClick={() => updateSettings({ bufferSec: o.sec })}
+                    aria-pressed={on}
+                  >
+                    {o.label}
+                  </button>
+                )
+              })}
+            </div>
+            <div className="pgp-buf-desc">
+              分片流（m3u8）向前预缓冲的秒数，改动后立即生效；4K 高码率卡顿可调大，网络不稳时别选太大
+            </div>
+            <div className="pgp-section-title pgp-section-title-stats">
+              实时信息{' '}
+              <span className="pgp-count">
+                {Object.values(statPrefs).filter(Boolean).length
+                  ? `已开启 ${Object.values(statPrefs).filter(Boolean).length} 项`
+                  : '全部关闭'}
+              </span>
+            </div>
+            <div className="pgp-chip-grid">
+              {STAT_OPTIONS.map((opt) => {
+                const on = statPrefs[opt.key]
+                return (
+                  <button
+                    type="button"
+                    key={opt.key}
+                    className={`pgp-chip${on ? ' on' : ''}`}
+                    title={opt.desc}
+                    onClick={() => toggleStat(opt.key)}
+                    aria-pressed={on}
+                  >
+                    {opt.label}
+                  </button>
+                )
+              })}
+            </div>
+            <div className="pgp-opacity">
+              <div className="pgp-opacity-head">
+                <span>不透明度</span>
+                <span className="pgp-count">{statOpacity}%</span>
+              </div>
+              <input
+                type="range"
+                className="pgp-opacity-range"
+                min={10}
+                max={100}
+                step={5}
+                value={statOpacity}
+                style={{ '--pct': `${((statOpacity - 10) / 90) * 100}%` } as CSSProperties}
+                onChange={(e) => changeStatOpacity(Number(e.currentTarget.value))}
+                aria-label="实时信息不透明度"
+                title={`实时信息不透明度 ${statOpacity}%`}
+              />
+            </div>
           </div>
           <div className="pgp-extra">
             <button
@@ -3365,35 +4465,40 @@ export function Player(): JSX.Element {
         </div>
       ) : null}
 
-      {/* 横滑 / 拖动进度条：统一的缩略图进度悬浮窗 */}
-      {gestureHud?.kind === 'seek' ? (
-        <div className="player-seek-preview" aria-hidden="true">
-          <div className="pspv-thumb">
-            <canvas ref={seekPreviewCanvasRef} width={320} height={180} />
+      {/* 横滑 / 拖动进度条：统一的缩略图进度悬浮窗，画面跟随目标时间点 */}
+      <div className={`player-seek-preview${seeking ? '' : ' is-off'}`} aria-hidden="true">
+        <SeekFramePreview
+          url={playUrl}
+          referer={seekPreviewReferer}
+          active={seeking}
+          time={seekHud?.target ?? 0}
+        />
+        <div className="pspv-body">
+          <div className="pspv-bar">
+            <span
+              style={{
+                width: `${seekHud && seekHud.total > 0 ? clampNum((seekHud.target / seekHud.total) * 100, 0, 100) : 0}%`
+              }}
+            />
+            <i
+              style={{
+                left: `${seekHud && seekHud.total > 0 ? clampNum((seekHud.target / seekHud.total) * 100, 0, 100) : 0}%`
+              }}
+            />
           </div>
-          <div className="pspv-body">
-            <div className="pspv-bar">
-              <span
-                style={{
-                  width: `${gestureHud.total > 0 ? clampNum((gestureHud.target / gestureHud.total) * 100, 0, 100) : 0}%`
-                }}
-              />
-              <i
-                style={{
-                  left: `${gestureHud.total > 0 ? clampNum((gestureHud.target / gestureHud.total) * 100, 0, 100) : 0}%`
-                }}
-              />
+          <div className="pspv-foot">
+            <div className="pspv-row">
+              <b className="pspv-time">{fmtTime(seekHud?.target ?? 0)}</b>
+              {seekHud && seekHud.total > 0 ? <span className="pspv-total">/ {fmtTime(seekHud.total)}</span> : null}
             </div>
-            <div className="pspv-foot">
+            <div className="pspv-row">
               <span className="pspv-delta">
-                {gestureHud.delta >= 0 ? '快进' : '快退'} {fmtTime(Math.abs(gestureHud.delta))}
+                {seekHud ? `${seekHud.delta >= 0 ? '快进' : '快退'} ${fmtTime(Math.abs(seekHud.delta))}` : ''}
               </span>
-              <b className="pspv-time">{fmtTime(gestureHud.target)}</b>
-              {gestureHud.total > 0 ? <span className="pspv-total">/ {fmtTime(gestureHud.total)}</span> : null}
             </div>
           </div>
         </div>
-      ) : null}
+      </div>
 
       {gestureHud && gestureHud.kind !== 'seek' ? (
         <div className={`player-gesture-hud pgh-${gestureHud.kind}`} aria-live="polite">
@@ -3411,16 +4516,22 @@ export function Player(): JSX.Element {
         </div>
       ) : null}
       {hint ? <div className="player-hint">{hint}</div> : null}
-      {error ? (
+      {error && errInfo ? (
         <div className="player-error">
+          <div className="pe-reason">
+            <span className="pe-kind">{errInfo.label}</span>
+            <span className="pe-detail">{errInfo.detail}</span>
+          </div>
+          {errInfo.hint ? <div className="pe-hint">{errInfo.hint}</div> : null}
           <span className="pe-row">
-            <span>{error}</span>
             <button
               type="button"
               className="pe-retry"
               onClick={() => {
                 // 手动重试等于把自动换源的次数重新算一遍
                 triedRef.current.clear()
+                healthReportsRef.current.clear()
+                setError('')
                 setRetryTick((n) => n + 1)
               }}
             >
@@ -3552,7 +4663,7 @@ export function Player(): JSX.Element {
                 </div>
                 <Icon name="check" size={15} />
               </div>
-              {others.map((o) => (
+              {orderedOthers.map(({ o }) => (
                 <button
                   type="button"
                   className="source-item"

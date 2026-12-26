@@ -1,28 +1,32 @@
-import { useEffect, useLayoutEffect, useRef, useState } from 'react'
-import { NavLink, useLocation } from 'react-router-dom'
-import { useStore } from '@/store'
+import { useEffect, useLayoutEffect, useRef, useState, type ComponentProps } from 'react'
+import { NavLink, useLocation, useNavigate } from 'react-router-dom'
+import { toast, updateSettings, useStore } from '@/store'
 import { useSwipeDismiss } from '@/lib/swipe'
 import { Icon } from './Icon'
 import logo64 from '@/assets/logo-64.png'
 import logo128 from '@/assets/logo-128.png'
 
-const NAV = [
-  { to: '/', label: '首页', icon: 'home' as const, end: true },
-  { to: '/continue', label: '继续观看', icon: 'continue' as const },
-  { to: '/follows', label: '追剧', icon: 'bell' as const },
-  { to: '/downloads', label: '我的下载', icon: 'download' as const },
-  { to: '/live', label: '电视直播', icon: 'live' as const },
-  { to: '/ai', label: 'AI 找片', icon: 'sparkle' as const },
-  { to: '/local', label: '本地视频', icon: 'folder' as const },
-  { to: '/nas', label: 'NAS 片库', icon: 'globe' as const },
-  { to: '/privacy', label: '隐私空间', icon: 'lock' as const },
-  { to: '/library', label: '收藏', icon: 'star' as const },
-  { to: '/douban', label: '豆瓣', icon: 'douban' as const },
-  { to: '/settings', label: '设置', icon: 'settings' as const }
+type NavIcon = ComponentProps<typeof Icon>['name']
+
+const NAV: { to: string; label: string; icon?: NavIcon; glyph?: string; end?: boolean }[] = [
+  { to: '/', label: '首页', icon: 'home', end: true },
+  { to: '/continue', label: '继续观看', icon: 'continue' },
+  { to: '/bangumi', label: 'Bangumi', glyph: 'B' },
+  { to: '/downloads', label: '我的下载', icon: 'download' },
+  { to: '/live', label: '电视直播', icon: 'live' },
+  { to: '/ai', label: 'AI 找片', icon: 'sparkle' },
+  { to: '/local', label: '本地视频', icon: 'folder' },
+  { to: '/nas', label: 'NAS 片库', glyph: 'NAS' },
+  { to: '/privacy', label: '隐私空间', icon: 'lock' },
+  { to: '/douban', label: '豆瓣', icon: 'douban' },
+  { to: '/settings', label: '设置', icon: 'settings' }
 ]
 
 /** 详情页、搜索结果算「首页」那一路，导航别丢了选中态 */
-const AS_HOME = [/^\/detail\//, /^\/search/, /^\/play\//, /^\/categories/]
+const AS_HOME = [/^\/detail\//, /^\/search/, /^\/play\//, /^\/categories/, /^\/library/]
+
+/** 空壳模式侧栏只保留自有片库相关入口，与 PC 端一致 */
+const LIBRARY_TABS = new Set(['/', '/continue', '/local', '/nas', '/privacy', '/settings'])
 
 const REPO = 'https://github.com/sunmanxu/MovieSMX-Android'
 const SIDEBAR_KEY = 'moviesmx.sidebarExpanded'
@@ -42,8 +46,15 @@ interface Props {
  */
 export function Sidebar({ open, onClose, persistent = false }: Props): JSX.Element {
   const subs = useStore((s) => s.subs)
-  const favorites = useStore((s) => s.favorites)
+  const settings = useStore((s) => s.settings)
   const follows = useStore((s) => s.follows)
+  const libraryMode = settings.libraryMode === true
+  const navigate = useNavigate()
+  const nav = libraryMode
+    ? NAV.filter((item) => LIBRARY_TABS.has(item.to)).map((item) =>
+        item.to === '/' ? { ...item, label: '我的片库' } : item
+      )
+    : NAV
   const followUnread = follows.filter((f) => !f.muted && f.latestCount > (f.readCount ?? 0)).length
   const path = useLocation().pathname
   const siteCount = subs.filter((s) => s.enabled).reduce((n, s) => n + s.sites.length, 0)
@@ -108,6 +119,17 @@ export function Sidebar({ open, onClose, persistent = false }: Props): JSX.Eleme
     setExpanded(next)
   }
 
+  async function exitLibraryMode(): Promise<void> {
+    try {
+      await updateSettings({ libraryMode: false })
+      toast('已退出空壳模式，恢复在线找片')
+      navigate('/')
+      onClose()
+    } catch {
+      toast('退出失败，请重试')
+    }
+  }
+
   // 抽屉往左滑回去：跟手、松手按距离+速度决定收起还是回弹；平板常驻侧栏不启用
   useSwipeDismiss(asideRef, onClose, { axis: 'x', active: !persistent })
 
@@ -133,45 +155,67 @@ export function Sidebar({ open, onClose, persistent = false }: Props): JSX.Eleme
           </button>
           <div className="brand-text">
             <div className="brand-name">MovieSMX</div>
-            <div className="brand-sub">{siteCount} 个站点在线</div>
+            <div className="brand-sub">
+              {libraryMode ? '空壳模式' : `${siteCount} 个站点在线`}
+            </div>
           </div>
         </div>
 
         <nav className="sidebar-nav">
-          {NAV.map((item) => (
+          {nav.map((item) => (
             <NavLink
               key={item.to}
               to={item.to}
               end={item.end}
+              title={item.label}
+              aria-label={item.label}
               onClick={onClose}
               className={({ isActive }) => {
                 const hit = isActive || (item.to === '/' && AS_HOME.some((re) => re.test(path)))
                 return `nav-item${hit ? ' active' : ''}`
               }}
             >
-              <Icon name={item.icon} size={18} />
+              {item.glyph ? (
+                <span className={`nav-glyph${item.glyph.length > 2 ? ' is-tri' : ''}`}>{item.glyph}</span>
+              ) : (
+                <Icon name={item.icon ?? 'home'} size={18} />
+              )}
               <span className="nav-label">{item.label}</span>
-              {item.to === '/follows' && followUnread ? (
-                <span className="nav-count alert">{followUnread}</span>
-              ) : item.to === '/library' && favorites.length ? (
-                <span className="nav-count">{favorites.length}</span>
+              {item.to === '/continue' && followUnread && !libraryMode ? (
+                <span className="nav-count alert" title={`${followUnread} 部追剧有更新`}>
+                  {followUnread}
+                </span>
               ) : null}
             </NavLink>
           ))}
         </nav>
-        {persistent ? (
+        {persistent || libraryMode ? (
           <div className="sidebar-foot">
-            <button
-              type="button"
-              className="sidebar-toggle"
-              title={expanded ? '收起侧栏' : '展开侧栏'}
-              aria-label={expanded ? '收起侧栏' : '展开侧栏'}
-              aria-expanded={expanded}
-              onClick={toggleExpanded}
-            >
-              <Icon name={expanded ? 'chevron-left' : 'chevron-right'} size={17} />
-              <span className="nav-label">收起侧栏</span>
-            </button>
+            {libraryMode ? (
+              <button
+                type="button"
+                className="sidebar-toggle sidebar-mode-exit"
+                title="退出空壳模式，恢复在线找片"
+                aria-label="退出空壳模式"
+                onClick={() => void exitLibraryMode()}
+              >
+                <Icon name="layers" size={17} />
+                <span className="nav-label">退出空壳模式</span>
+              </button>
+            ) : null}
+            {persistent ? (
+              <button
+                type="button"
+                className="sidebar-toggle"
+                title={expanded ? '收起侧栏' : '展开侧栏'}
+                aria-label={expanded ? '收起侧栏' : '展开侧栏'}
+                aria-expanded={expanded}
+                onClick={toggleExpanded}
+              >
+                <Icon name={expanded ? 'chevron-left' : 'chevron-right'} size={17} />
+                <span className="nav-label">收起侧栏</span>
+              </button>
+            ) : null}
           </div>
         ) : null}
       </aside>

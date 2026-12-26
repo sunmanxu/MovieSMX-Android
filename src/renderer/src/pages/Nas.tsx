@@ -4,6 +4,7 @@ import { Icon } from '@/components/Icon'
 import { fmtBytes } from '@/lib/format'
 import { parseMediaName } from '@/lib/mediaParse'
 import { toast } from '@/store'
+import { LibraryModeDialogs, useLibraryModeControl } from '@/components/LibraryModeControl'
 import { setDirectPayload } from './DirectPlayer'
 
 type NasType = 'jellyfin' | 'emby' | 'plex' | 'webdav'
@@ -32,6 +33,7 @@ interface NasScrape {
 }
 
 export function Nas(): JSX.Element {
+  const libraryMode = useLibraryModeControl()
   const [cfg, setCfg] = useState<Cfg>({ type: 'jellyfin', url: '', username: '', password: '', token: '' })
   const [loaded, setLoaded] = useState(false)
   const [showCfg, setShowCfg] = useState(false)
@@ -229,9 +231,31 @@ export function Nas(): JSX.Element {
           <h1>NAS 片库</h1>
           <div className="page-sub">连接家里的 Jellyfin / Emby / Plex / WebDAV，直接浏览和在线播放，不占手机空间</div>
         </div>
-        <button type="button" className="btn" onClick={() => setShowCfg((v) => !v)}>
-          <Icon name="settings" size={15} /> {showCfg ? '收起设置' : '连接设置'}
-        </button>
+        <div className="head-actions">
+          <button
+            type="button"
+            className={`btn${libraryMode.on ? ' nas-mode-on' : ''}`}
+            title={
+              libraryMode.on
+                ? '退出空壳模式，恢复在线找片'
+                : '开启空壳模式：首页只显示本地视频和 NAS 片库'
+            }
+            onClick={() => {
+              if (libraryMode.on) void libraryMode.exitLibraryMode()
+              else libraryMode.setStage(1)
+            }}
+          >
+            <Icon name={libraryMode.on ? 'home' : 'layers'} size={14} />{' '}
+            {libraryMode.on ? '退出空壳模式' : '空壳模式'}
+          </button>
+          <button
+            type="button"
+            className={`btn${showCfg ? '' : ' btn-primary'}`}
+            onClick={() => setShowCfg((v) => !v)}
+          >
+            <Icon name={showCfg ? 'settings' : 'plus'} size={15} /> {showCfg ? '收起设置' : '添加连接'}
+          </button>
+        </div>
       </div>
 
       {showCfg ? (
@@ -365,7 +389,7 @@ export function Nas(): JSX.Element {
         <div className="empty-panel">
           <Icon name="folder" size={32} />
           <div className="empty-title">这个目录是空的</div>
-          <div className="empty-sub">{cfg.url ? '换个目录看看，或者检查 NAS 上是否有这个媒体库' : '点右上角「连接设置」填写 NAS 地址'}</div>
+          <div className="empty-sub">{cfg.url ? '换个目录看看，或者检查 NAS 上是否有这个媒体库' : '点右上角「添加连接」填写 NAS 地址'}</div>
         </div>
       ) : (
         <div className="nas-list">
@@ -401,6 +425,14 @@ export function Nas(): JSX.Element {
         </div>
       )}
       {connected && !loading ? <div className="nas-foot muted">已连接：{cfg.type.toUpperCase()} · {cfg.url}</div> : null}
+      <LibraryModeDialogs
+        stage={libraryMode.stage}
+        busy={libraryMode.busy}
+        onCancel={() => libraryMode.setStage(0)}
+        onBack={() => libraryMode.setStage(1)}
+        onNext={() => libraryMode.setStage(2)}
+        onConfirm={() => void libraryMode.enterLibraryMode()}
+      />
     </div>
   )
 }

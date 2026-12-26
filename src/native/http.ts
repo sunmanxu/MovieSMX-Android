@@ -1,4 +1,4 @@
-import { Capacitor, CapacitorHttp } from '@capacitor/core'
+import { Capacitor, CapacitorHttp, registerPlugin } from '@capacitor/core'
 
 /**
  * 安卓端网络层：所有抓取都走 CapacitorHttp（原生 OkHttp），
@@ -10,6 +10,19 @@ export const UA =
   'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36'
 
 const native = Capacitor.isNativePlatform()
+
+interface NativeHttpApi {
+  request(o: {
+    url: string
+    method: string
+    headers?: Record<string, string>
+    body?: string
+    timeout?: number
+  }): Promise<{ status: number; data?: string; headers?: Record<string, string> }>
+}
+
+/** 原生 OkHttp 通道：支持 PROPFIND 等 CapacitorHttp 白名单外的自定义方法 */
+const NativeHttp = registerPlugin<NativeHttpApi>('NativeHttp')
 
 export interface HttpOpts {
   /** 部分采集站的接口要带来源页 */
@@ -73,6 +86,23 @@ async function request(
     return { status: res.status, data }
   } finally {
     clearTimeout(timer)
+  }
+}
+
+/** 取原始字节（脚本 / 猫源包校验 MD5 必须基于原始字节，避免文本解码改动内容） */
+export async function httpBytes(url: string, o: HttpOpts = {}): Promise<Uint8Array> {
+  try {
+    const res = await request(url, 'arraybuffer', o)
+    if (res.status < 200 || res.status >= 300) throw new Error(`HTTP ${res.status}`)
+    return new Uint8Array(toArrayBuffer(res.data))
+  } catch (err) {
+    const msg = String((err as Error)?.message ?? '')
+    const left = o.retries ?? 1
+    if (left > 0 && /network|timeout|timed out|failed|ECONN|aborted|reset/i.test(msg)) {
+      await new Promise((r) => setTimeout(r, 350))
+      return httpBytes(url, { ...o, retries: left - 1 })
+    }
+    throw err
   }
 }
 
@@ -163,10 +193,37 @@ export async function httpRequestText(
 ): Promise<{ status: number; text: string; headers: Record<string, string> }> {
   const timeout = o.timeout ?? 15000
   if (native) {
+    const headers = baseHeaders(o)
+    try {
+      const payload: {
+        url: string
+        method: string
+        headers: Record<string, string>
+        body?: string
+        timeout: number
+      } = { url, method, headers, timeout }
+      if (o.body !== undefined) payload.body = o.body
+      const res = await NativeHttp.request(payload)
+      return {
+        status: Number(res.status ?? 0),
+        text: res.data == null ? '' : String(res.data),
+        headers: (res.headers ?? {}) as Record<string, string>
+      }
+    } catch (err) {
+      const msg = String((err as Error)?.message ?? err ?? '')
+      const missingPlugin = /not implemented|not available|plugin/i.test(msg)
+      const standard = /^(GET|POST|PUT|PATCH|DELETE|HEAD|OPTIONS)$/i.test(method)
+      // 旧原生壳没有 NativeHttp 插件时才退回 CapacitorHttp；PROPFIND 等方法直接抛错
+      if (!standard) {
+        if (missingPlugin) throw new Error('当前客户端缺少 WebDAV 原生网络组件，请更新到最新版本')
+        throw err
+      }
+      if (!missingPlugin) throw err
+    }
     const res = await CapacitorHttp.request({
       url,
       method,
-      headers: baseHeaders(o),
+      headers,
       data: o.body,
       responseType: 'text',
       connectTimeout: timeout,
