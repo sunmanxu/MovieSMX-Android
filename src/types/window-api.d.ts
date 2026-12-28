@@ -14,7 +14,9 @@ import type {
   BangumiTokenResult,
   BackupPayload,
   Credit,
+  DanmakuFetchOptions,
   DanmakuHit,
+  DanmakuResult,
   DownloadTask,
   LocalVideoItem,
   NasEntry,
@@ -23,8 +25,6 @@ import type {
   ReleaseList,
   ReleaseRepo,
   SiteHealth,
-  DanmakuHit,
-  DanmakuResult,
   DoubanComment,
   DoubanCardRef,
   DoubanCardStatusResult,
@@ -93,6 +93,12 @@ declare global {
         configUrl: (id: string) => Promise<string>
         /** 已持久化的片源健康状态 */
         health: () => Promise<SiteHealth[]>
+        /** Java / JS / HTML 运行时探测结果 */
+        runtime: () => Promise<{
+          java: { ok: boolean; path?: string; version?: string; error?: string }
+          node: { ok: boolean; version?: string; error?: string }
+          html: { ok: boolean; version?: string; error?: string }
+        }>
         /** 一键批量测源：接口测活 + 采样播放预检，带进度回调 */
         checkHealth: (
           onProgress?: (done: number, total: number, current: SiteHealth) => void
@@ -145,7 +151,12 @@ declare global {
         name: string,
         onPartial?: (list: Vod[]) => void
       ) => Promise<Vod[]>
-      danmaku: (name: string, epLabel: string, epIndex: number) => Promise<DanmakuResult>
+      danmaku: (
+        name: string,
+        epLabel: string,
+        epIndex: number,
+        options?: DanmakuFetchOptions
+      ) => Promise<DanmakuResult>
       danmakuSearch: (keyword: string) => Promise<DanmakuHit[]>
       danmakuPick: (
         animeId: number,
@@ -171,7 +182,7 @@ declare global {
         siteId: string,
         vodId: string,
         lineIndex: number
-      ) => Promise<{ ok: boolean; reason?: string }>
+      ) => Promise<{ ok: boolean; reason?: string; width?: number; height?: number }>
       meta: {
         detail: (name: string, year: string) => Promise<FilmMeta | null>
         comments: (name: string, year: string) => Promise<DoubanComment[]>
@@ -426,7 +437,13 @@ declare global {
         setBackgroundPlay?: (enabled: boolean) => Promise<void>
         background?: () => Promise<boolean>
         getScreenBrightness?: () => Promise<number | null>
-        setScreenBrightness?: (value: number) => Promise<void>
+        setScreenBrightness?: (value: number) => Promise<{
+          ok: boolean
+          synced: boolean
+          canWrite: boolean
+          value?: number
+        }>
+        openWriteSettings?: () => Promise<boolean>
         resetScreenBrightness?: () => Promise<void>
       }
       win: {

@@ -13,8 +13,14 @@ interface MediaPluginApi {
   enterPip(o: { width: number; height: number }): Promise<{ ok: boolean; error?: string; already?: boolean }>
   setBackgroundPlay(o: { enabled: boolean }): Promise<void>
   background(): Promise<{ ok: boolean }>
-  getScreenBrightness(): Promise<{ value: number }>
-  setScreenBrightness(o: { value: number }): Promise<{ ok: boolean }>
+  getScreenBrightness(): Promise<{ value: number; canWrite?: boolean }>
+  setScreenBrightness(o: { value: number }): Promise<{
+    ok: boolean
+    synced?: boolean
+    canWrite?: boolean
+    value?: number
+  }>
+  openWriteSettings(): Promise<{ ok: boolean }>
   resetScreenBrightness(): Promise<{ ok: boolean }>
 }
 
@@ -84,12 +90,30 @@ export async function getScreenBrightness(): Promise<number | null> {
   }
 }
 
-export async function setScreenBrightness(value: number): Promise<void> {
-  if (!Capacitor.isNativePlatform()) return
+export async function setScreenBrightness(
+  value: number
+): Promise<{ ok: boolean; synced: boolean; canWrite: boolean; value?: number }> {
+  if (!Capacitor.isNativePlatform()) return { ok: false, synced: false, canWrite: false }
   try {
-    await Media.setScreenBrightness({ value })
+    const r = await Media.setScreenBrightness({ value })
+    return {
+      ok: Boolean(r?.ok),
+      synced: Boolean(r?.synced),
+      canWrite: r?.canWrite !== false,
+      value: typeof r?.value === 'number' ? r.value : undefined
+    }
   } catch {
-    /* ignore */
+    return { ok: false, synced: false, canWrite: false }
+  }
+}
+
+export async function openWriteSettings(): Promise<boolean> {
+  if (!Capacitor.isNativePlatform()) return false
+  try {
+    const r = await Media.openWriteSettings()
+    return Boolean(r?.ok)
+  } catch {
+    return false
   }
 }
 

@@ -14,31 +14,175 @@
  * 这里的网络请求都带独立超时；外层再套总超时，弹弹 play 挂掉不会把播放器拖死。
  */
 
-import type { DanmakuHit, DanmakuItem, DanmakuResult } from '@shared/types'
-import { httpJson, httpText } from './http'
+import type { DanmakuFetchOptions, DanmakuHit, DanmakuItem, DanmakuResult } from '@shared/types'
+import { httpBytes, httpJson, httpPostJson, httpText } from './http'
+import { bangumiLocalItems } from './bangumi'
+import { bangumiMapStore, type BangumiMapEntry } from './stores'
 
 const MIRROR = 'https://api.danmaku.weeblify.app/ddp/v1?path='
-const BGM_UA = 'MovieSMX/1.2.7 (https://sunmanxu.cn)'
+/**
+ * 弹弹play 官方 v2 接口优先，镜像只做兜底。
+ * 官方需要客户端签名（X-AppId / X-Timestamp / X-Signature），withRelated=true 时会
+ * 302 到 cas2.dandanplay.net 合并关联弹幕；镜像没有这层关联，会出现官方有上千条、
+ * 镜像 0 条的情况。客户端凭据从本机 .env.local 构建注入，不写进仓库。
+ */
+const DANDAN_OFFICIAL_BASE = 'https://api.dandanplay.net/api'
+const DANDAN_CLIENT_ID = String(import.meta.env.VITE_SMX_DANDAN_APPID ?? '').trim()
+const DANDAN_CLIENT_KEY = String(import.meta.env.VITE_SMX_DANDAN_KEY ?? '').trim()
+const BGM_API_BASES = ['https://api.agm.lat', 'https://api.bgm.tv']
+const BGM_UA = 'MovieSMX/1.3.5 (https://sunmanxu.cn)'
 const SEARCH_TIMEOUT = 5000
 const DETAIL_TIMEOUT = 5000
-const COMMENT_TIMEOUT = 10000
-const TOTAL_TIMEOUT = 20000
+const MAP_TIMEOUT = 5000
+const COMMENT_TIMEOUT = 12000
+const TOTAL_TIMEOUT = 45000
+const BGM_SEARCH_TIMEOUT = 6000
 
 function ddpUrl(apiPath: string): string {
   return `${MIRROR}${encodeURIComponent(apiPath)}`
 }
 
-async function ddpGet<T>(apiPath: string, timeout: number): Promise<T> {
-  const data = await httpJson<T>(ddpUrl(apiPath), {
-    timeout,
-    retries: 0,
-    headers: { Accept: 'application/json' }
-  })
+function ddpOfficialUrl(apiPath: string): string {
+  return `${DANDAN_OFFICIAL_BASE}${apiPath}`
+}
+
+function rotr(x: number, n: number): number {
+  return (x >>> n) | (x << (32 - n))
+}
+
+/** WebView / 浏览器通用的纯 JS SHA-256，输入 UTF-8，输出 Base64 */
+function sha256Base64(input: string): string {
+  const K = [
+    0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5, 0x3956c25b, 0x59f111f1, 0x923f82a4, 0xab1c5ed5,
+    0xd807aa98, 0x12835b01, 0x243185be, 0x550c7dc3, 0x72be5d74, 0x80deb1fe, 0x9bdc06a7, 0xc19bf174,
+    0xe49b69c1, 0xefbe4786, 0x0fc19dc6, 0x240ca1cc, 0x2de92c6f, 0x4a7484aa, 0x5cb0a9dc, 0x76f988da,
+    0x983e5152, 0xa831c66d, 0xb00327c8, 0xbf597fc7, 0xc6e00bf3, 0xd5a79147, 0x06ca6351, 0x14292967,
+    0x27b70a85, 0x2e1b2138, 0x4d2c6dfc, 0x53380d13, 0x650a7354, 0x766a0abb, 0x81c2c92e, 0x92722c85,
+    0xa2bfe8a1, 0xa81a664b, 0xc24b8b70, 0xc76c51a3, 0xd192e819, 0xd6990624, 0xf40e3585, 0x106aa070,
+    0x19a4c116, 0x1e376c08, 0x2748774c, 0x34b0bcb5, 0x391c0cb3, 0x4ed8aa4a, 0x5b9cca4f, 0x682e6ff3,
+    0x748f82ee, 0x78a5636f, 0x84c87814, 0x8cc70208, 0x90befffa, 0xa4506ceb, 0xbef9a3f7, 0xc67178f2
+  ]
+  const bytes = new TextEncoder().encode(input)
+  const bitLen = bytes.length * 8
+  const paddedLen = Math.ceil((bytes.length + 9) / 64) * 64
+  const msg = new Uint8Array(paddedLen)
+  msg.set(bytes)
+  msg[bytes.length] = 0x80
+  const view = new DataView(msg.buffer)
+  view.setUint32(paddedLen - 8, Math.floor(bitLen / 0x100000000))
+  view.setUint32(paddedLen - 4, bitLen >>> 0)
+  const w = new Uint32Array(64)
+  let h0 = 0x6a09e667
+  let h1 = 0xbb67ae85
+  let h2 = 0x3c6ef372
+  let h3 = 0xa54ff53a
+  let h4 = 0x510e527f
+  let h5 = 0x9b05688c
+  let h6 = 0x1f83d9ab
+  let h7 = 0x5be0cd19
+  for (let i = 0; i < paddedLen; i += 64) {
+    for (let j = 0; j < 16; j++) w[j] = view.getUint32(i + j * 4)
+    for (let j = 16; j < 64; j++) {
+      const s0 = rotr(w[j - 15]!, 7) ^ rotr(w[j - 15]!, 18) ^ (w[j - 15]! >>> 3)
+      const s1 = rotr(w[j - 2]!, 17) ^ rotr(w[j - 2]!, 19) ^ (w[j - 2]! >>> 10)
+      w[j] = (w[j - 16]! + s0 + w[j - 7]! + s1) >>> 0
+    }
+    let a = h0
+    let b = h1
+    let c = h2
+    let d = h3
+    let e = h4
+    let f = h5
+    let g = h6
+    let h = h7
+    for (let j = 0; j < 64; j++) {
+      const S1 = rotr(e, 6) ^ rotr(e, 11) ^ rotr(e, 25)
+      const ch = (e & f) ^ (~e & g)
+      const temp1 = (h + S1 + ch + K[j]! + w[j]!) >>> 0
+      const S0 = rotr(a, 2) ^ rotr(a, 13) ^ rotr(a, 22)
+      const maj = (a & b) ^ (a & c) ^ (b & c)
+      const temp2 = (S0 + maj) >>> 0
+      h = g
+      g = f
+      f = e
+      e = (d + temp1) >>> 0
+      d = c
+      c = b
+      b = a
+      a = (temp1 + temp2) >>> 0
+    }
+    h0 = (h0 + a) >>> 0
+    h1 = (h1 + b) >>> 0
+    h2 = (h2 + c) >>> 0
+    h3 = (h3 + d) >>> 0
+    h4 = (h4 + e) >>> 0
+    h5 = (h5 + f) >>> 0
+    h6 = (h6 + g) >>> 0
+    h7 = (h7 + h) >>> 0
+  }
+  const out = new Uint8Array(32)
+  const hv = [h0, h1, h2, h3, h4, h5, h6, h7]
+  for (let i = 0; i < 8; i++) {
+    out[i * 4] = (hv[i]! >>> 24) & 0xff
+    out[i * 4 + 1] = (hv[i]! >>> 16) & 0xff
+    out[i * 4 + 2] = (hv[i]! >>> 8) & 0xff
+    out[i * 4 + 3] = hv[i]! & 0xff
+  }
+  let bin = ''
+  for (let i = 0; i < out.length; i++) bin += String.fromCharCode(out[i]!)
+  return btoa(bin)
+}
+
+function danDanSignedHeaders(apiPath: string): Record<string, string> {
+  const timestamp = Math.floor(Date.now() / 1000)
+  const pathname = `/api${apiPath.split('?')[0]}`
+  const signature = sha256Base64(`${DANDAN_CLIENT_ID}${timestamp}${pathname}${DANDAN_CLIENT_KEY}`)
+  return {
+    Accept: 'application/json',
+    'User-Agent': BGM_UA,
+    'X-Auth': '1',
+    'X-AppId': DANDAN_CLIENT_ID,
+    'X-Timestamp': String(timestamp),
+    'X-Signature': signature
+  }
+}
+
+function checkDdpPayload<T>(data: T): T {
   if (data && typeof data === 'object' && (data as { success?: unknown }).success === false) {
     const msg = String((data as { errorMessage?: unknown }).errorMessage ?? '弹弹 play 返回失败')
     throw new Error(msg)
   }
   return data
+}
+
+async function ddpRequest<T>(
+  url: string,
+  headers: Record<string, string>,
+  timeout: number
+): Promise<T> {
+  const data = await httpJson<T>(url, { timeout, retries: 0, headers })
+  return checkDdpPayload(data)
+}
+
+async function ddpOfficialGet<T>(apiPath: string, timeout = 12000): Promise<T> {
+  if (!DANDAN_CLIENT_ID || !DANDAN_CLIENT_KEY) throw new Error('未配置弹弹play客户端签名')
+  return ddpRequest<T>(ddpOfficialUrl(apiPath), danDanSignedHeaders(apiPath), timeout)
+}
+
+async function ddpMirrorGet<T>(apiPath: string, timeout = 15000): Promise<T> {
+  return ddpRequest<T>(
+    ddpUrl(apiPath),
+    { Accept: 'application/json', 'User-Agent': BGM_UA },
+    timeout
+  )
+}
+
+async function ddpGet<T>(apiPath: string, timeout: number): Promise<T> {
+  try {
+    return await ddpOfficialGet<T>(apiPath, Math.min(timeout, 12000))
+  } catch {
+    return await ddpMirrorGet<T>(apiPath, Math.max(timeout, 5000))
+  }
 }
 
 function withTimeout<T>(p: Promise<T>, ms: number, message: string): Promise<T> {
@@ -403,37 +547,57 @@ function pickDirect(keyword: string, items: RawSearchItem[]): { item: RawSearchI
   return best && best.score >= 70 ? best : null
 }
 
-async function bgmSearchOnce(keyword: string): Promise<BgmSearchItem[]> {
-  const url = `https://api.bgm.tv/search/subject/${encodeURIComponent(keyword)}?type=2&responseGroup=small`
-  try {
-    const data = await httpJson<{ list?: BgmSearchItem[] }>(url, {
-      timeout: SEARCH_TIMEOUT,
-      retries: 0,
-      headers: {
-        'User-Agent': BGM_UA,
-        Accept: 'application/json'
-      }
-    })
-    return Array.isArray(data.list) ? data.list : []
-  } catch (err) {
-    // 直连偶发失败：稍等重试一次；仍然走同一套原生 OkHttp（CapacitorHttp）
-    await new Promise((r) => setTimeout(r, 300))
-    const data = await httpJson<{ list?: BgmSearchItem[] }>(url, {
-      timeout: SEARCH_TIMEOUT,
-      retries: 0,
-      headers: {
-        'User-Agent': BGM_UA,
-        Accept: 'application/json'
-      }
-    })
-    if (!Array.isArray(data.list)) throw err
-    return data.list
+interface BgmSearchItem {
+  id: number
+  name?: string
+  name_cn?: string
+  type?: number
+  air_date?: string
+  date?: string
+}
+
+const bgmSearchCache = new Map<string, BgmSearchItem[]>()
+
+/** Bangumi 搜索：POST v0/search/subjects，只搜动画；镜像优先，官方兜底 */
+async function searchBangumiSubjects(keyword: string): Promise<BgmSearchItem[]> {
+  const key = keyword.trim()
+  if (!key) return []
+  const hit = bgmSearchCache.get(key)
+  if (hit) return hit
+  let lastErr: unknown = null
+  for (const base of BGM_API_BASES) {
+    try {
+      const data = await httpPostJson<{ data?: BgmSearchItem[] }>(
+        `${base}/v0/search/subjects?limit=10&offset=0`,
+        {
+          keyword: key,
+          sort: 'heat',
+          filter: { type: [2], nsfw: false }
+        },
+        {
+          timeout: BGM_SEARCH_TIMEOUT,
+          retries: 0,
+          headers: {
+            Accept: 'application/json',
+            'Content-Type': 'application/json',
+            'User-Agent': BGM_UA
+          }
+        }
+      )
+      const list = Array.isArray(data?.data) ? data.data : []
+      if (bgmSearchCache.size > 80) bgmSearchCache.clear()
+      bgmSearchCache.set(key, list)
+      return list
+    } catch (err) {
+      lastErr = err
+    }
   }
+  throw lastErr instanceof Error ? lastErr : new Error('Bangumi 搜索失败')
 }
 
 async function bgmSearch(keyword: string): Promise<BgmSearchItem[]> {
   try {
-    const list = await bgmSearchOnce(keyword)
+    const list = await searchBangumiSubjects(keyword)
     if (list.length) return list
   } catch {
     /* 继续用去掉季数的关键词再试一次 */
@@ -442,7 +606,7 @@ async function bgmSearch(keyword: string): Promise<BgmSearchItem[]> {
   const stem = parsed.stem.trim()
   if (parsed.season !== null && stem && stem !== keyword) {
     try {
-      return await bgmSearchOnce(stem)
+      return await searchBangumiSubjects(stem)
     } catch {
       return []
     }
@@ -481,6 +645,14 @@ async function resolveViaBangumi(keyword: string): Promise<RawBangumi[]> {
         const raw = data.bangumi
         // 有些镜像条目的 animeTitle 为空，统一补回可用标题
         if (!raw.animeTitle) raw.animeTitle = titleFromRaw(raw) || String(hit.name_cn || hit.name || '')
+        // 主标题自带季数时必须与搜索词一致；没写季数时不能把第二季以后当第一季
+        const primary = raw.animeTitle || titleFromRaw(raw)
+        const pSeason = parseSeason(seasonClean(primary)).season
+        if (parsedQ.season !== null) {
+          if ((pSeason ?? 1) !== parsedQ.season) return null
+        } else if (pSeason !== null && pSeason !== 1) {
+          return null
+        }
         let best = -1
         for (const alias of detailAliases(raw)) {
           const s = scoreTitle(keyword, alias)
@@ -507,6 +679,312 @@ async function resolveViaBangumi(keyword: string): Promise<RawBangumi[]> {
     .map((x, i) => ({ ...x, rank: x.score - x.originOrder * 2 + (x.score >= 80 ? 30 : 0), idx: i }))
     .sort((a, b) => b.rank - a.rank || a.originOrder - b.originOrder)
     .map((x) => x.raw)
+}
+
+/* ------------------------------------------- 动漫优先：Bangumi ID 与季别映射 */
+
+const BANGUMI_MAP_VERSION = 3
+const bangumiMaps = new Map<string, BangumiMapEntry>()
+let bangumiMapsLoaded = false
+
+function bangumiMapKey(name: string, year?: string): string {
+  return `${normalTitle(name)}|${String(year ?? '').trim().slice(0, 4)}`
+}
+
+function loadBangumiMaps(): void {
+  if (bangumiMapsLoaded) return
+  bangumiMapsLoaded = true
+  try {
+    const raw = bangumiMapStore.get()
+    for (const e of raw?.items ?? []) {
+      if (e && e.bangumiId && e.v === BANGUMI_MAP_VERSION) {
+        bangumiMaps.set(bangumiMapKey(e.name, e.year), e)
+      }
+    }
+  } catch {
+    /* 首次运行或文件损坏时按空表处理，下次匹配会重建 */
+  }
+}
+
+function saveBangumiMaps(): void {
+  try {
+    bangumiMapStore.set({ items: [...bangumiMaps.values()] })
+    void bangumiMapStore.flush()
+  } catch {
+    /* 映射缓存写不进去不影响本次播放，只是下次需要重新查 */
+  }
+}
+
+function findBangumiMap(name: string, year?: string): BangumiMapEntry | undefined {
+  loadBangumiMaps()
+  const target = normalTitle(name)
+  const y = String(year ?? '').trim().slice(0, 4)
+  let loose: BangumiMapEntry | undefined
+  for (const e of bangumiMaps.values()) {
+    const names = [e.name, e.bangumiTitle ?? ''].map(normalTitle).filter(Boolean)
+    if (!names.includes(target)) continue
+    const ey = String(e.year ?? '').trim().slice(0, 4)
+    if (y && ey && y !== ey) {
+      loose ??= e
+      continue
+    }
+    return e
+  }
+  return loose
+}
+
+/** 只有分类/标签明确是动漫才走 Bangumi 优先，不能仅凭“有 ID”或地区判断 */
+export function looksLikeAnimeMedia(typeName?: string, classes?: string): boolean {
+  const text = `${typeName ?? ''} ${classes ?? ''}`
+  return /(动漫|动画|番剧|国漫|日漫|ova|oad)/i.test(text)
+}
+
+function seasonNo(s: string): number | null {
+  const t = s.replace(/\s+/g, '')
+  const cn: Record<string, number> = {
+    一: 1, 二: 2, 三: 3, 四: 4, 五: 5, 六: 6, 七: 7, 八: 8, 九: 9, 十: 10,
+    壹: 1, 贰: 2, 叁: 3, 肆: 4, 伍: 5, 陆: 6, 柒: 7, 捌: 8, 玖: 9, 拾: 10
+  }
+  const zh = t.match(/第([一二三四五六七八九十壹贰叁肆伍陆柒捌玖拾\d]+)[季部期]/)
+  if (zh) {
+    const raw = zh[1]!
+    if (/^\d+$/.test(raw)) return Number(raw)
+    if (raw.length === 1) return cn[raw] ?? null
+    if (raw.length === 2 && raw[0] === '十') return 10 + (cn[raw[1]!] ?? 0)
+    return 10 + (cn[raw[0]!] ?? 0)
+  }
+  const en = t.match(/season(\d+)|(\d+)(?:st|nd|rd|th)/i)
+  if (en) return Number(en[1] ?? en[2])
+  if (/[Ⅱ]|ii$/i.test(t)) return 2
+  if (/[Ⅲ]|iii$/i.test(t)) return 3
+  return null
+}
+
+/** 去掉季/部/期标记，用于判断是不是同一部作品 */
+function stripSeasonMarkers(s: string): string {
+  return s
+    .replace(/第[一二三四五六七八九十壹贰叁肆伍陆柒捌玖拾\d]+[季部期]/g, '')
+    .replace(/season\s*\d+/gi, '')
+    .replace(/\d+(?:st|nd|rd|th)/gi, '')
+    .replace(/[ⅡⅢ]/g, '')
+}
+
+/** 按标题判断是不是同一部：去掉季数/修饰后基础片名必须一致，不能只是包含关系 */
+function bangumiTitleMatches(target: string, candidate: string): boolean {
+  const a = normalTitle(target)
+  const b = normalTitle(candidate)
+  if (!a || !b) return false
+  const sa = seasonNo(target)
+  const sb = seasonNo(candidate)
+  if (sa !== null && sb !== null && sa !== sb) return false
+  // 第二季以后不能拿没写季数的条目（通常就是第一季）当成同一季
+  if (sa !== null && sb === null && sa !== 1) return false
+  if (sb !== null && sa === null && sb !== 1) return false
+  if (a === b) return true
+  const ba = normalTitle(stripSeasonMarkers(target))
+  const bb = normalTitle(stripSeasonMarkers(candidate))
+  return !!ba && ba === bb
+}
+
+function pickBangumiSubject(
+  keyword: string,
+  list: BgmSearchItem[],
+  year?: string
+): BgmSearchItem | undefined {
+  const target = keyword.trim()
+  const targetSeason = seasonNo(target)
+  const targetYear = String(year ?? '').trim().slice(0, 4)
+  const itemYear = (x: BgmSearchItem): string =>
+    String(x.date ?? x.air_date ?? '').trim().slice(0, 4)
+  let candidates = list
+  let seasonYearFallback: BgmSearchItem[] = []
+  if (targetSeason !== null) {
+    const seasonal = list.filter((x) => seasonNo(`${x.name_cn ?? ''} ${x.name ?? ''}`) === targetSeason)
+    if (seasonal.length) {
+      candidates = seasonal
+    } else {
+      /*
+       * 采集站常写成「鬼灭之刃 第二季」，Bangumi 却按「鬼灭之刃 游郭篇」收录，
+       * 标题里没有季数。此时用基础片名 + 播出年份筛选；没有年份时不硬猜，
+       * 避免把第一季误当成第二季。
+       */
+      const base = normalTitle(stripSeasonMarkers(target))
+      if (base.length >= 2 && targetYear) {
+        seasonYearFallback = list.filter((x) => {
+          const sn = seasonNo(`${x.name_cn ?? ''} ${x.name ?? ''}`)
+          if (sn !== null && sn !== targetSeason) return false
+          if (itemYear(x) !== targetYear) return false
+          return [x.name_cn ?? '', x.name ?? ''].some((n) => normalTitle(n).startsWith(base))
+        })
+        if (seasonYearFallback.length) candidates = seasonYearFallback
+      }
+      // 既没有季数一致的条目，也没有基础片名 + 年份匹配的条目时宁可不映射，
+      // 不能继续拿第一季条目兜底导致串季
+      if (!seasonal.length && !seasonYearFallback.length) return undefined
+    }
+  } else {
+    const firstPool = list.filter((x) => {
+      const sn = seasonNo(`${x.name_cn ?? ''} ${x.name ?? ''}`)
+      return sn === null || sn === 1
+    })
+    if (!firstPool.length) return undefined
+    candidates = firstPool
+  }
+  const targetN = normalTitle(target)
+  const exactMatches = candidates.filter(
+    (x) => normalTitle(x.name_cn ?? '') === targetN || normalTitle(x.name ?? '') === targetN
+  )
+  const exact =
+    (targetYear ? exactMatches.find((x) => itemYear(x) === targetYear) : undefined) ?? exactMatches[0]
+  if (exact) return exact
+  const partial = candidates
+    .filter((x) => bangumiTitleMatches(target, `${x.name_cn ?? ''} ${x.name ?? ''}`))
+    .sort((a, b) => {
+      const na = normalTitle(a.name_cn || a.name || '')
+      const nb = normalTitle(b.name_cn || b.name || '')
+      return Math.abs(na.length - targetN.length) - Math.abs(nb.length - targetN.length)
+    })
+  // Bangumi 搜索是模糊检索，搜不到同名会塞回一堆无关条目，不能拿第一条硬映射
+  if (partial[0]) return partial[0]
+  return seasonYearFallback[0]
+}
+
+function findLocalBangumiStrict(
+  name: string,
+  year?: string,
+  alias?: string
+): { id: number; title: string } | null {
+  try {
+    const items = bangumiLocalItems()
+    const targetNames = [name, ...(alias ? [alias] : [])]
+    const targets = targetNames.map(normalTitle).filter(Boolean)
+    const candidates = items.filter((it) => {
+      const names = [it.title, it.nameCn, it.name].filter(Boolean)
+      return names.some(
+        (n) => targets.includes(normalTitle(n)) || targetNames.some((t) => bangumiTitleMatches(t, n))
+      )
+    })
+    if (!candidates.length) return null
+    const y = String(year ?? '').trim().slice(0, 4)
+    const sameYear = y
+      ? candidates.filter((it) => !it.year || String(it.year).trim().slice(0, 4) === y)
+      : candidates
+    const hit = sameYear[0] ?? candidates[0]
+    return hit ? { id: hit.id, title: hit.title } : null
+  } catch {
+    return null
+  }
+}
+
+async function mapBangumiToDanDan(bangumiId: number): Promise<RawBangumi | null> {
+  const data = await ddpGet<{ bangumi?: RawBangumi }>(
+    `/v2/bangumi/bgmtv/${bangumiId}`,
+    MAP_TIMEOUT
+  )
+  const b = data.bangumi
+  if (!b || !Number(b.animeId ?? 0)) return null
+  const animeId = Number(b.animeId)
+  const title = b.animeTitle || titleFromRaw(b)
+  return {
+    ...b,
+    animeId,
+    animeTitle: title,
+    typeDescription: b.typeDescription ?? 'TV动画',
+    episodeCount: b.episodeCount ?? b.episodes?.length ?? 0
+  }
+}
+
+/**
+ * 动漫优先链路：Bangumi 条目 ID（本地追番 / 缓存 / Bangumi 搜索）
+ * → 弹弹play /v2/bangumi/bgmtv/{id} 映射 animeId。映射结果落盘复用。
+ */
+async function resolveAnimeDanDan(
+  title: string,
+  options?: DanmakuFetchOptions
+): Promise<{ raw: RawBangumi; bangumiId: number } | null> {
+  const year = options?.year
+  const alias = options?.alias
+  const cached = findBangumiMap(title, year)
+  if (cached?.dandanAnimeId) {
+    return {
+      raw: {
+        animeId: cached.dandanAnimeId,
+        animeTitle: cached.dandanAnimeTitle ?? cached.bangumiTitle ?? title,
+        typeDescription: cached.dandanType ?? 'TV动画',
+        episodeCount: cached.dandanEpisodeCount ?? 0
+      },
+      bangumiId: cached.bangumiId
+    }
+  }
+
+  let bangumiId = options?.bangumiId ?? cached?.bangumiId
+  let bangumiTitle = cached?.bangumiTitle ?? ''
+  if (!bangumiId) {
+    const local = findLocalBangumiStrict(title, year, alias)
+    if (local) {
+      bangumiId = local.id
+      bangumiTitle = local.title
+    }
+  }
+  if (!bangumiId) {
+    try {
+      const baseTitle = stripSeasonMarkers(title).trim()
+      const searchKeyword = baseTitle && baseTitle !== title ? baseTitle : title
+      const list = await searchBangumiSubjects(searchKeyword)
+      let sub = pickBangumiSubject(title, list, year)
+      if (!sub && alias && alias.trim() && alias.trim() !== searchKeyword) {
+        const aliasList = await searchBangumiSubjects(alias)
+        sub = pickBangumiSubject(alias, aliasList, year)
+      }
+      if (sub?.id) {
+        bangumiId = sub.id
+        bangumiTitle = sub.name_cn || sub.name || ''
+      }
+    } catch {
+      /* Bangumi 搜索不可用时，继续退回原来的弹弹play 标题搜索 */
+    }
+  }
+  if (!bangumiId) return null
+
+  const key = bangumiMapKey(title, year)
+  const yearShort = String(year ?? '').trim().slice(0, 4) || undefined
+  try {
+    const raw = await mapBangumiToDanDan(bangumiId)
+    if (raw) {
+      const hitTitle = raw.animeTitle || titleFromRaw(raw) || bangumiTitle || title
+      const entry: BangumiMapEntry = {
+        key,
+        name: title,
+        year: yearShort,
+        bangumiId,
+        bangumiTitle,
+        dandanAnimeId: raw.animeId,
+        dandanAnimeTitle: hitTitle,
+        dandanType: raw.typeDescription ?? 'TV动画',
+        dandanEpisodeCount: raw.episodeCount ?? raw.episodes?.length ?? 0,
+        v: BANGUMI_MAP_VERSION,
+        at: Date.now()
+      }
+      bangumiMaps.set(key, entry)
+      saveBangumiMaps()
+      return { raw: { ...raw, animeTitle: hitTitle }, bangumiId }
+    }
+  } catch {
+    /* 映射接口偶尔网络抖动：保留 Bangumi ID，退回标题搜索，下次再补映射 */
+  }
+  if (!bangumiMaps.has(key)) {
+    bangumiMaps.set(key, {
+      key,
+      name: title,
+      year: yearShort,
+      bangumiId,
+      bangumiTitle,
+      v: BANGUMI_MAP_VERSION,
+      at: Date.now()
+    })
+    saveBangumiMaps()
+  }
+  return null
 }
 
 /* ------------------------------------------------------------ 评论解析 */
@@ -544,14 +1022,24 @@ function matchEpisode(eps: RawEpisode[], epLabel: string, epIndex: number): RawE
 }
 
 async function loadComments(episodeId: number): Promise<DanmakuItem[]> {
-  const data = await ddpGet<{ comments?: RawComment[] }>(
-    `/v2/comment/${episodeId}?from=0&withRelated=true&chConvert=1`,
-    COMMENT_TIMEOUT
-  )
-  return (Array.isArray(data.comments) ? data.comments : [])
-    .map(toItem)
-    .filter((c): c is DanmakuItem => Boolean(c))
-    .sort((a, b) => a.time - b.time)
+  const apiPath = `/v2/comment/${episodeId}?from=0&withRelated=true&chConvert=1`
+  const toList = (raw: RawComment[] | undefined): DanmakuItem[] =>
+    (Array.isArray(raw) ? raw : [])
+      .map(toItem)
+      .filter((c): c is DanmakuItem => Boolean(c))
+      .sort((a, b) => a.time - b.time)
+
+  // 官方接口优先：签名跳转会合并关联弹幕（如巴哈 Gamer），数据也按正片时间轴；
+  // 官方失败或这一集没有数据时再用镜像兜底。
+  try {
+    const data = await ddpOfficialGet<{ comments?: RawComment[] }>(apiPath, COMMENT_TIMEOUT)
+    const list = toList(data.comments)
+    if (list.length) return list
+  } catch {
+    /* 官方不通或没数据时走镜像 */
+  }
+  const data = await ddpMirrorGet<{ comments?: RawComment[] }>(apiPath, 15000)
+  return toList(data.comments)
 }
 
 async function resultFromDetail(
@@ -648,11 +1136,52 @@ async function biliFetchText(url: string, referer: string): Promise<string> {
     return await httpText(url, { timeout: BILI_TIMEOUT, retries: 0, headers })
   } catch (err) {
     if (/412|429/.test(String((err as Error)?.message ?? ''))) {
+      // 风控命中后强制换一份新的游客指纹 Cookie，稍等再试一次（即使指纹相同也退避重试）
       const fresh = await getBiliCookie(true)
-      if (fresh && fresh !== cookie) {
-        headers.Cookie = fresh
-        return await httpText(url, { timeout: BILI_TIMEOUT, retries: 0, headers })
+      if (fresh) headers.Cookie = fresh
+      await new Promise((resolve) => setTimeout(resolve, 650))
+      return await httpText(url, { timeout: BILI_TIMEOUT, retries: 0, headers })
+    }
+    throw err
+  }
+}
+
+/** 解压 B 站弹幕 XML：OkHttp 拿到的是 deflate 压缩字节，部分环境也可能已经自动解压 */
+async function decodeBiliXml(bytes: Uint8Array): Promise<string> {
+  const utf8 = new TextDecoder('utf-8').decode(bytes)
+  if (/^\s*</.test(utf8)) return utf8
+  if (typeof DecompressionStream !== 'undefined') {
+    for (const fmt of ['deflate-raw', 'deflate', 'gzip'] as const) {
+      try {
+        const stream = new Blob([bytes.buffer as ArrayBuffer]).stream().pipeThrough(new DecompressionStream(fmt))
+        const text = await new Response(stream).text()
+        if (/^\s*</.test(text)) return text
+      } catch {
+        /* 换下一种压缩格式 */
       }
+    }
+  }
+  throw new Error('B站弹幕返回不是可读 XML')
+}
+
+async function biliFetchXml(url: string, referer: string): Promise<string> {
+  const headers: Record<string, string> = {
+    'User-Agent': BILI_UA,
+    Referer: referer,
+    Accept: 'application/xml, text/xml, */*'
+  }
+  const cookie = await getBiliCookie()
+  if (cookie) headers.Cookie = cookie
+  const load = async (): Promise<string> =>
+    decodeBiliXml(await httpBytes(url, { timeout: BILI_TIMEOUT, retries: 0, headers }))
+  try {
+    return await load()
+  } catch (err) {
+    if (/412|429/.test(String((err as Error)?.message ?? ''))) {
+      const fresh = await getBiliCookie(true)
+      if (fresh) headers.Cookie = fresh
+      await new Promise((resolve) => setTimeout(resolve, 650))
+      return await load()
     }
     throw err
   }
@@ -801,7 +1330,7 @@ async function fetchBilibiliPgcDanmaku(
       eps[Math.min(epIndex, eps.length - 1)] ??
       eps[0]
     if (!ep?.cid) return null
-    const xml = await biliFetchText(
+    const xml = await biliFetchXml(
       `https://api.bilibili.com/x/v1/dm/list.so?oid=${encodeURIComponent(String(ep.cid))}`,
       `https://www.bilibili.com/bangumi/play/ep${ep.ep_id ?? ''}`
     )
@@ -892,7 +1421,13 @@ export async function fetchDandanFromAnime(
     const title = raw.animeTitle || titleFromRaw(raw) || fallbackTitle || ''
     return await resultFromDetail(raw, title, epLabel, epIndex)
   } catch (err) {
-    return { ok: false, count: 0, comments: [], error: `弹弹 play 没响应：${(err as Error).message}` }
+    return {
+      ok: false,
+      count: 0,
+      comments: [],
+      error: `弹弹 play 没响应：${(err as Error).message}`,
+      retryable: true
+    }
   }
 }
 
@@ -900,13 +1435,46 @@ export async function fetchDandanFromAnime(
 export async function fetchDandanByTitle(
   name: string,
   epLabel: string,
-  epIndex: number
+  epIndex: number,
+  options?: DanmakuFetchOptions
 ): Promise<DanmakuResult> {
   const title = name.trim()
   if (!title) return { ok: false, count: 0, comments: [], error: '没有片名，找不到弹弹 play 弹幕' }
   try {
     return await withTimeout(
       (async () => {
+        const anime = looksLikeAnimeMedia(options?.typeName, options?.classes)
+        let mapped: { raw: RawBangumi; bangumiId: number } | null = null
+        if (anime) {
+          mapped = await resolveAnimeDanDan(title, options)
+        }
+        if (mapped) {
+          const animeId = Number(mapped.raw.animeId ?? 0)
+          if (animeId > 0) {
+            let raw = mapped.raw
+            let r: DanmakuResult
+            if (raw.episodes?.length) {
+              const rawTitle = raw.animeTitle || titleFromRaw(raw) || title
+              r = await resultFromDetail(raw, rawTitle, epLabel, epIndex)
+            } else {
+              try {
+                raw = await getDetail(animeId)
+                const rawTitle = raw.animeTitle || titleFromRaw(raw) || title
+                r = await resultFromDetail(raw, rawTitle, epLabel, epIndex)
+              } catch (err) {
+                r = {
+                  ok: false,
+                  count: 0,
+                  comments: [],
+                  error: `弹弹 play 没响应：${(err as Error).message}`,
+                  retryable: true
+                }
+              }
+            }
+            return { ...r, bangumiId: mapped.bangumiId }
+          }
+        }
+
         let directErr = ''
         let directBest: RawSearchItem | null = null
         try {
@@ -930,8 +1498,8 @@ export async function fetchDandanByTitle(
         }
 
         // 直搜失败 / 命中不了 / 集数没拿到：走 Bangumi 搜索映射（严格校验标题）
-        const mapped = await resolveViaBangumi(title)
-        for (const raw of mapped) {
+        const mappedOld = await resolveViaBangumi(title)
+        for (const raw of mappedOld) {
           const id = Number(raw.animeId ?? 0)
           if (!id) continue
           const r = await resultFromDetail(raw, raw.animeTitle || titleFromRaw(raw), epLabel, epIndex)
@@ -942,13 +1510,19 @@ export async function fetchDandanByTitle(
           ok: false,
           count: 0,
           comments: [],
-          error: directErr || '弹弹 play 没找到这部，Bangumi 映射也没命中'
+          error: directErr || '弹弹play里没有这部'
         }
       })(),
       TOTAL_TIMEOUT,
       '弹弹 play 请求超时'
     )
   } catch (err) {
-    return { ok: false, count: 0, comments: [], error: `弹弹 play 没响应：${(err as Error).message}` }
+    return {
+      ok: false,
+      count: 0,
+      comments: [],
+      error: `弹弹 play 没响应：${(err as Error).message}`,
+      retryable: true
+    }
   }
 }

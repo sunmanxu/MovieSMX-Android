@@ -2,6 +2,7 @@ import { useEffect, useLayoutEffect, useRef, useState, type ComponentProps } fro
 import { NavLink, useLocation, useNavigate } from 'react-router-dom'
 import { toast, updateSettings, useStore } from '@/store'
 import { useSwipeDismiss } from '@/lib/swipe'
+import { prefetchPage } from '@/lib/pageChunks'
 import { Icon } from './Icon'
 import logo64 from '@/assets/logo-64.png'
 import logo128 from '@/assets/logo-128.png'
@@ -169,7 +170,15 @@ export function Sidebar({ open, onClose, persistent = false }: Props): JSX.Eleme
               end={item.end}
               title={item.label}
               aria-label={item.label}
-              onClick={onClose}
+              onPointerEnter={() => prefetchPage(item.to)}
+              onPointerDown={(e) => {
+                if (e.pointerType !== 'mouse' || e.button === 0) prefetchPage(item.to)
+              }}
+              onFocus={() => prefetchPage(item.to)}
+              onClick={() => {
+                prefetchPage(item.to)
+                onClose()
+              }}
               className={({ isActive }) => {
                 const hit = isActive || (item.to === '/' && AS_HOME.some((re) => re.test(path)))
                 return `nav-item${hit ? ' active' : ''}`
@@ -207,13 +216,12 @@ export function Sidebar({ open, onClose, persistent = false }: Props): JSX.Eleme
               <button
                 type="button"
                 className="sidebar-toggle"
-                title={expanded ? '收起侧栏' : '展开侧栏'}
-                aria-label={expanded ? '收起侧栏' : '展开侧栏'}
+                title="收起 / 展开侧栏"
+                aria-label="收起 / 展开侧栏"
                 aria-expanded={expanded}
                 onClick={toggleExpanded}
               >
                 <Icon name={expanded ? 'chevron-left' : 'chevron-right'} size={17} />
-                <span className="nav-label">收起侧栏</span>
               </button>
             ) : null}
           </div>

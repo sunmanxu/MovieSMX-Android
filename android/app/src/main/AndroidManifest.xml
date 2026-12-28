@@ -98,6 +98,8 @@
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_DATA_SYNC" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PLAYBACK" />
+    <!-- 播放页手势直接同步系统屏幕亮度 -->
+    <uses-permission android:name="android.permission.WRITE_SETTINGS" />
     <!-- 追剧 JobScheduler 持久任务：重启后继续定时检查 -->
     <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
 </manifest>

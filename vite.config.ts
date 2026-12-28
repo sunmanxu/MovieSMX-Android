@@ -24,6 +24,7 @@ const internalCatPaw = internalCatPawUrl()
 
 export default defineConfig({
   root: 'src/renderer',
+  envDir: resolve('.'),
   base: './',
   define: {
     __INTERNAL_CATPAW_URL__: JSON.stringify(internalCatPaw)

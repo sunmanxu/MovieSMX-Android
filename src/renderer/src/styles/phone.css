@@ -623,6 +623,23 @@ textarea {
   background: rgba(255, 255, 255, 0.1);
 }
 
+.detail-bar .detail-ico > span {
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+@media (max-width: 360px) {
+  .detail-page > .detail-bar {
+    gap: 6px;
+  }
+
+  .detail-bar .detail-ico {
+    width: 44px;
+  }
+}
+
 /* 演职员、短评这类横向长条允许换行 */
 .cat-bar,
 .chip-row,
@@ -1076,10 +1093,8 @@ textarea {
     border-radius: 999px;
     line-height: 1.3;
   }
-  /* 顶部实时信息显示时，弹幕从信息条下方开始，避免第一行弹幕穿过胶囊 */
-  .dm-layer.dm-avoid-stats {
-    top: max(var(--dm-top, 8%), calc(47px + max(var(--inset-top, 0px), 18px) + 27px)) !important;
-  }
+  /* 顶部实时信息显示时，弹幕避让由 Danmaku.tsx 按视频真实画面和 info 条位置统一算，
+     这里不再用 top !important 覆盖内联坐标，否则会把弹幕顶出画面。 */
 }
 
 /* 底部控制条：左右各留 10px（平板是 30px），按钮间距压到最小但不粘连；
@@ -1111,11 +1126,13 @@ textarea {
 }
 
 /*
- * 竖屏宽度不够摆下「图标 + 选集」两样：选集只留图标，文字进 tooltip。
- * 体积按钮（音量）交给手机侧键，控制条上不占位。
+ * 选集/片源改成纯文字后，窄屏也不能把文字藏掉，否则只剩一个空按钮。
+ * 这里只缩小字号和内边距，文字始终保留。
  */
 .art-video-player .art-control-mxEp .mx-ctl-txt {
-  display: none;
+  display: inline;
+  font-size: 11px;
+  letter-spacing: -0.2px;
 }
 
 .art-video-player .art-control-volume {
@@ -1168,7 +1185,8 @@ textarea {
   transform: none;
 }
 
-/* 弹幕设置：同样是底部抽屉，别再浮在画面中间 */
+/* 弹幕设置：同样是底部抽屉，别再浮在画面中间；
+   安卓端在 lite-mode 下 backdrop-filter 被关掉，半透明底会透出视频和弹幕文字，改成实色保证可读 */
 .dmx-panel {
   left: 0;
   right: 0;
@@ -1181,8 +1199,19 @@ textarea {
   border-left: 0;
   border-right: 0;
   border-bottom: 0;
+  background: #101115;
+  /* 压在播放设置悬浮齿轮（z-index 80）之上，避免齿轮浮在弹幕面板上挡住选项 */
+  z-index: 82;
   transform: none;
   animation: sheet-up 220ms var(--ease-out);
+}
+
+/* 触控关闭按钮：视觉图标不变，点按热区扩大到 30px 并负 margin 抵消布局占位 */
+.dmx-close {
+  width: 30px;
+  height: 30px;
+  margin: -4px -4px -4px 0;
+  border-radius: 9px;
 }
 
 @keyframes sheet-up {
@@ -1664,8 +1693,9 @@ body.mx-idle .player-top {
 
   /* ------------------------------------------------ 播放页 */
   .player-top {
-    height: calc(38px + max(var(--inset-top), 10px));
-    padding-top: max(var(--inset-top), 10px);
+    height: calc(32px + max(var(--inset-top), 4px));
+    /* 不额外加 padding-top：黑条内上下等距居中，避免右侧按钮视觉偏下 */
+    padding-top: 0;
     padding-right: 12px;
   }
 
@@ -1675,6 +1705,30 @@ body.mx-idle .player-top {
 
   .player-title .pt-sub {
     font-size: 10.5px;
+  }
+
+  /* 横屏高度只有三百多 px，底栏渐变/精简模式底色都只铺到控件实际需要的高度，别盖住大片画面 */
+  .art-video-player .art-bottom {
+    background-color: transparent !important;
+    background-image: none !important;
+  }
+
+  .art-video-player .art-bottom::before {
+    content: '';
+    position: absolute;
+    left: 0;
+    right: 0;
+    bottom: 0;
+    /* 以进度条为界：只铺进度条及其下方控件，不再在进度条上方多出一条黑带 */
+    height: calc(58px + max(var(--inset-bottom), var(--nav-inset-bottom, 0px)));
+    background: linear-gradient(
+      0deg,
+      rgba(0, 0, 0, 0.76) 0%,
+      rgba(0, 0, 0, 0.38) 58%,
+      rgba(0, 0, 0, 0) 100%
+    );
+    pointer-events: none;
+    z-index: 0;
   }
 
   /* 控制条：横屏宽度富裕，图标放大一点、选集把文字放回来，别一排小图标挤在右边 */
@@ -1733,7 +1787,7 @@ body.mx-idle .player-top {
     border: 1px solid rgba(255, 255, 255, 0.09);
     border-radius: 16px;
     display: grid;
-    grid-template-columns: minmax(0, 1fr) 172px 32px;
+    grid-template-columns: minmax(0, 1fr) clamp(120px, 28vw, 172px) 32px;
     grid-template-rows: auto auto auto minmax(0, 1fr);
     column-gap: 10px;
     row-gap: 0;
@@ -1852,6 +1906,12 @@ body.mx-idle .player-top {
     gap: 6px;
   }
 
+  @media (max-width: 620px) {
+    .drawer .episode-grid {
+      grid-template-columns: repeat(auto-fill, minmax(56px, 1fr));
+    }
+  }
+
   .drawer .episode {
     height: 34px;
     min-height: 34px;
@@ -1869,7 +1929,7 @@ body.mx-idle .player-top {
     font-size: 10.5px;
   }
 
-  /* 弹幕设置：横屏收成贴着右边的窄卡片（344→322），高度吃满，五条滑杆一屏看完 */
+  /* 弹幕设置：横屏收成贴着右边的窄卡片（344→322），高度吃满，五条滑杆 + 时间校准一屏看完 */
   .dmx-panel {
     left: auto;
     right: 10px;
@@ -1877,7 +1937,7 @@ body.mx-idle .player-top {
     bottom: calc(var(--inset-bottom) + 8px);
     width: 322px;
     max-height: none;
-    gap: 5px;
+    gap: 4px;
     padding: 2px 12px 10px;
     border: 1px solid rgba(255, 255, 255, 0.09);
     border-radius: 14px;
@@ -1913,14 +1973,15 @@ body.mx-idle .player-top {
   }
 
   .dmx-panel .dmx-card {
-    padding: 3px 9px 2px;
+    padding: 2px 9px 1px;
     margin-bottom: 0;
     border-radius: 10px;
   }
 
   .dmx-panel .dmx-card-head {
-    margin-bottom: 4px;
+    margin-bottom: 2px;
     font-size: 12.5px;
+    line-height: 1.2;
   }
 
   .dmx-panel .dmx-pill {
@@ -1935,7 +1996,16 @@ body.mx-idle .player-top {
   }
 
   .dmx-panel .dmx-slider {
-    height: 12px;
+    height: 10px;
+  }
+
+  .dmx-panel .dmx-delay {
+    height: 28px;
+    min-height: 28px;
+  }
+
+  .dmx-panel .dmx-dmo {
+    height: 28px;
   }
 
   /* 播放页的「正在加载 / 连不上」卡片：横屏宽度大，别顶到两边 */
@@ -3680,12 +3750,27 @@ body.mx-idle .player-top {
     display: none;
   }
 
+  /* 纯文字「选集/片源」在窄屏不隐藏：缩字号并稍微多给一点槽位，避免文字溢到相邻按钮 */
+  .art-video-player .art-controls .art-control.art-control-mxEp:not(.art-control-mxDmInfo) {
+    flex: 1.8 1 0;
+    min-width: 44px !important;
+  }
+
+  .art-video-player .art-control-mxEp .mx-ctl-txt {
+    display: inline;
+    font-size: 10.5px;
+    letter-spacing: -0.3px;
+  }
+
   /* 手机竖屏底栏：左右两组按钮打散成同一行，按等宽槽位均匀铺满整条底栏 */
   .art-video-player .art-controls {
     display: flex;
+    flex-wrap: wrap;
     align-items: center;
     justify-content: space-between;
     gap: 0;
+    row-gap: 2px;
+    height: auto !important;
   }
 
   .art-video-player .art-controls > .art-controls-left,
@@ -3709,6 +3794,18 @@ body.mx-idle .player-top {
     justify-content: center;
     padding: 0 !important;
     gap: 0;
+  }
+
+  /* 手机竖屏底栏空间紧，弹幕时间校准收进「弹幕设置 → 外观」里，底栏不再占一行；平板竖屏不受影响 */
+  @media (max-width: 760px) {
+    .art-video-player .art-controls .art-control.art-control-mxDmOffset {
+      display: none !important;
+    }
+
+    body.mx-idle .art-video-player .art-bottom .art-controls,
+    body.mx-idle .art-video-player .art-bottom .art-progress {
+      transform: translateY(64px) !important;
+    }
   }
 
   /* 手机竖屏选集抽屉：大圆角、标题/关闭、横滑线路胶囊、每 20 集分组 */
@@ -4745,11 +4842,6 @@ body.mx-idle .player-gear-btn:not(.open):not(.dragging) {
 /* 手机横屏等矮视口：齿轮设置面板改为三列紧凑布局，避免顶部裁切和只露两行 */
 @media (max-height: 520px) {
   .player-gear-panel {
-    top: 46px;
-    bottom: auto;
-    right: 60px;
-    width: min(460px, calc(100vw - 68px));
-    max-height: calc(100vh - 16px);
     padding: 10px 10px 8px;
   }
   .pgp-sub {
@@ -5151,8 +5243,22 @@ html[data-layout='phone'] .ip-catbar-tools .cat-count {
 
 /* ---------- 悬浮齿轮面板：底栏按钮 + 实时信息 分区统一滚动 ---------- */
 .player-gear-panel {
-  max-height: min(76vh, 600px);
+  --gear-bottom: calc(138px + max(var(--inset-bottom, 0px), env(safe-area-inset-bottom, 0px)));
+  bottom: var(--gear-bottom);
+  max-height: min(600px, calc(100dvh - var(--gear-bottom) - max(8px, var(--inset-top, 0px))));
 }
+
+@media (max-height: 520px) {
+  .player-gear-panel {
+    --gear-top: max(46px, calc(8px + var(--inset-top, 0px)));
+    top: var(--gear-top);
+    bottom: auto;
+    right: calc(60px + var(--cut-right, 0px));
+    width: min(460px, calc(100vw - 68px - var(--cut-left, 0px) - var(--cut-right, 0px)));
+    max-height: min(600px, calc(100dvh - var(--gear-top) - max(8px, var(--inset-bottom, 0px))));
+  }
+}
+
 .pgp-scroll {
   flex: 1;
   min-height: 0;
@@ -5300,4 +5406,23 @@ html[data-layout='phone'] .ip-catbar-tools .cat-count {
   border: 2px solid #eff6ff;
   background: #60a5fa;
   box-shadow: 0 1px 4px rgba(0, 0, 0, 0.45);
+}
+
+/* 平板上的弹幕设置别再被手机的底部抽屉拉成整屏宽：居中 420px 卡片，视觉更接近 PC/网页版 */
+@media (min-width: 720px) and (min-height: 561px) {
+  .dmx-panel {
+    left: 50%;
+    right: auto;
+    bottom: calc(84px + var(--inset-bottom));
+    width: min(420px, calc(100% - 40px));
+    max-height: min(72vh, 620px);
+    padding: 12px 14px 14px;
+    border: 1px solid rgba(255, 255, 255, 0.09);
+    border-radius: 16px;
+    transform: translateX(-50%);
+  }
+
+  .dmx-panel .sheet-grab {
+    display: none;
+  }
 }

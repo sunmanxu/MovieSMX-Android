@@ -12,4 +12,6 @@ android/app/src/main/assets/public/
 .DS_Store
 .vscode/
 .internal-sources.json
+.env.local
+.env.*.local
 release-internal/

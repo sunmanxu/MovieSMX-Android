@@ -82,6 +82,26 @@ export interface BangumiStore {
 }
 export const bgmStore = new JsonFile<BangumiStore>('bangumi.json', { items: [] })
 
+/** 动漫片名/年份 → Bangumi ID → 弹弹play animeId 的映射缓存 */
+export interface BangumiMapEntry {
+  key: string
+  name: string
+  year?: string
+  bangumiId: number
+  bangumiTitle?: string
+  dandanAnimeId?: number
+  dandanAnimeTitle?: string
+  dandanType?: string
+  dandanEpisodeCount?: number
+  /** 映射规则版本：规则修正后旧缓存自动作废，避免继续命中串季映射 */
+  v?: number
+  at: number
+}
+export interface BangumiMapStore {
+  items: BangumiMapEntry[]
+}
+export const bangumiMapStore = new JsonFile<BangumiMapStore>('bangumi-map.json', { items: [] })
+
 export async function bootStores(): Promise<void> {
   await Promise.all([
     settingsStore.load(DEFAULT_SETTINGS),
@@ -91,7 +111,8 @@ export async function bootStores(): Promise<void> {
     followTombStore.load({}),
     subTombStore.load({}),
     progressDeviceStore.load({ id: '' }),
-    bgmStore.load({ items: [] })
+    bgmStore.load({ items: [] }),
+    bangumiMapStore.load({ items: [] })
   ])
   // 老存档没有后来新增的字段：补上默认值，避免 undefined 把开关/间隔带歪
   const loaded = settingsStore.get() as AppSettings & { blankShell?: boolean }

@@ -3,6 +3,8 @@ import { classifyPlayFailure, playFailureMessage } from '@shared/playError'
 import { JsonFile } from './store'
 import { subsStore } from './stores'
 import { detailSite, listSite } from './cms'
+import { probeHtmlSite } from './htmlRules'
+import { javaSpiderStatus, spiderRequest } from './runtime'
 import { resolvePlayUrl } from './resolve'
 import { checkMedia } from './mediaCheck'
 import {
@@ -121,8 +123,79 @@ export async function siteHealth(
       subId,
       kind: site.kind || 'cms'
     }
+    if (site.kind === 'html') {
+      const r = await probeHtmlSite(site, 8000)
+      return recordHealthCheck({
+        ...base,
+        runtime: 'html',
+        runtimeOk: true,
+        runtimeError: '内置 HTML 规则解析器',
+        apiOk: r.ok,
+        apiMs: r.ms,
+        apiError: r.ok ? undefined : r.error,
+        ok: r.ok,
+        ms: r.ms,
+        error: r.ok ? undefined : r.error
+      })
+    }
+    if (site.kind === 'jar') {
+      const st = await javaSpiderStatus()
+      if (!st.ok) {
+        const msg = st.error || 'Java Spider 运行时未就绪'
+        return recordHealthCheck({
+          ...base,
+          runtime: 'java',
+          runtimeOk: false,
+          runtimeError: msg,
+          apiOk: false,
+          apiMs: 0,
+          apiError: msg,
+          ok: false,
+          ms: 0,
+          error: msg
+        })
+      }
+      const t0 = Date.now()
+      try {
+        await spiderRequest(site, 'home', {})
+        const ms = Date.now() - t0
+        return recordHealthCheck({
+          ...base,
+          runtime: 'java',
+          runtimeOk: true,
+          runtimeError: `Java Spider 已就绪${st.version ? `（${st.version}）` : ''}`,
+          apiOk: true,
+          apiMs: ms,
+          ok: true,
+          ms
+        })
+      } catch (e) {
+        const ms = Date.now() - t0
+        const msg = String((e as Error)?.message ?? e ?? 'Java Spider 初始化失败')
+        return recordHealthCheck({
+          ...base,
+          runtime: 'java',
+          runtimeOk: true,
+          runtimeError: `Java Spider 已就绪${st.version ? `（${st.version}）` : ''}`,
+          apiOk: false,
+          apiMs: ms,
+          apiError: msg,
+          ok: false,
+          ms,
+          error: msg
+        })
+      }
+    }
     if (!isCmsSite(site)) {
-      const input: HealthCheckInput = { ...base, skipped: true, ok: true, ms: 0 }
+      const isNode = site.kind === 'drpy' || site.kind === 'catvod' || site.kind === 'xbpq' || site.kind === 'catpaw'
+      const input: HealthCheckInput = {
+        ...base,
+        skipped: true,
+        ok: true,
+        ms: 0,
+        runtime: isNode ? 'node' : site.kind === 'm3u' ? 'native' : 'none',
+        ...(isNode ? { runtimeOk: true, runtimeError: '内置 Node 脚本运行时（按需启动，不参与 CMS 测活）' } : {})
+      }
       return recordHealthCheck(input)
     }
 

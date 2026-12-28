@@ -1,4 +1,5 @@
 import type { NasEntry } from '@shared/types'
+import { normalizeNasUrl } from '@shared/nasUrl'
 import { JsonFile } from './store'
 import { httpJson, httpPostJson, httpRequestText } from './http'
 
@@ -35,8 +36,8 @@ export async function setNasConfig(patch: Partial<NasConfig>): Promise<NasConfig
   return next
 }
 
-function normBase(url: string): string {
-  return String(url || '').trim().replace(/\/+$/, '')
+function normBase(cfg: NasConfig): string {
+  return normalizeNasUrl(cfg.url, cfg.type)
 }
 
 function b64(s: string): string {
@@ -68,7 +69,7 @@ interface DavRoot {
 }
 
 function davRoot(cfg: NasConfig): DavRoot {
-  const u = new URL(normBase(cfg.url) + '/')
+  const u = new URL(normBase(cfg) + '/')
   const rawPath = u.pathname.replace(/\/+$/, '')
   let basePath = rawPath
   try {
@@ -129,7 +130,7 @@ function davStatusError(status: number): Error {
 }
 
 async function ensureJellyfin(cfg: NasConfig): Promise<{ token: string; userId: string; apiKey: boolean }> {
-  const base = normBase(cfg.url)
+  const base = normBase(cfg)
   const key = `${base}|${cfg.username}|${cfg.token}`
   const hit = tokenCache.get(key)
   if (hit) return hit
@@ -172,7 +173,7 @@ async function ensureJellyfin(cfg: NasConfig): Promise<{ token: string; userId: 
 }
 
 async function testNas(cfg: NasConfig): Promise<{ ok: boolean; message: string }> {
-  const base = normBase(cfg.url)
+  const base = normBase(cfg)
   if (!base) return { ok: false, message: '请先填写服务器地址' }
   try {
     if (cfg.type === 'jellyfin' || cfg.type === 'emby') {
@@ -211,7 +212,7 @@ async function testNas(cfg: NasConfig): Promise<{ ok: boolean; message: string }
 
 async function listJellyfin(cfg: NasConfig, parentId: string): Promise<NasEntry[]> {
   const info = await ensureJellyfin(cfg)
-  const base = normBase(cfg.url)
+  const base = normBase(cfg)
   const q = new URLSearchParams({
     ParentId: parentId,
     Recursive: 'false',
@@ -257,7 +258,7 @@ function xmlEntries(xml: string): Element[] {
 
 
 async function listPlex(cfg: NasConfig, path: string): Promise<NasEntry[]> {
-  const base = normBase(cfg.url)
+  const base = normBase(cfg)
   const token = cfg.token.trim()
   if (!token) throw new Error('请填写 Plex Token')
   const q = `X-Plex-Token=${encodeURIComponent(token)}`

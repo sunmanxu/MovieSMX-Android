@@ -326,8 +326,18 @@ function EntryFlags({ entry }: { entry: Entry }): JSX.Element | null {
   )
 }
 
-function removeHistory(item: HistoryItem): void {
-  void window.api.library.removeHistory(item.siteId, item.vodId).then(() => void loadLibrary())
+function removeHistory(group: HistoryGroup): void {
+  // 一张继续观看卡可能合并了多个站点/片源的同名历史；按 (siteId, vodId) 去重后整组删除，
+  // 避免只删当前展示的一条、下一条又顶上来还需要再删一次。
+  const pairs = new Map<string, { siteId: string; vodId: string }>()
+  for (const h of group.items) {
+    const key = `${h.siteId}\u0000${h.vodId}`
+    if (!pairs.has(key)) pairs.set(key, { siteId: h.siteId, vodId: h.vodId })
+  }
+  if (!pairs.size) return
+  void Promise.all(
+    [...pairs.values()].map(({ siteId, vodId }) => window.api.library.removeHistory(siteId, vodId))
+  ).then(() => void loadLibrary())
 }
 
 function dropFavorite(f: FavoriteItem): void {
@@ -363,8 +373,8 @@ function entryExtras(entry: Entry): DoubanMarkExtra[] {
     })
   }
   if (entry.history) {
-    const item = entry.history.item
-    extras.push({ label: '删除观看记录', danger: true, onClick: () => removeHistory(item) })
+    const group = entry.history.group
+    extras.push({ label: '删除观看记录', danger: true, pinTop: true, onClick: () => removeHistory(group) })
   }
   if (entry.favorite) {
     const fav = entry.favorite

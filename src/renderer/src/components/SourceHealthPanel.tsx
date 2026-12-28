@@ -13,6 +13,10 @@ function kindLabel(site: Site): string {
       return '脚本源'
     case 'catpaw':
       return '猫源'
+    case 'jar':
+      return 'Java Spider'
+    case 'html':
+      return '网页规则'
     case 'bili':
       return '哔哩源'
     default:
@@ -42,11 +46,15 @@ interface RowStatus {
 
 function statusOf(h?: SiteHealth): RowStatus {
   if (!h || !h.checkedAt) return { cls: 'unknown', text: '未检测' }
-  if (h.skipped) return { cls: 'skip', text: '非 CMS 源 · 跳过' }
-  if (h.apiOk === false) return { cls: 'bad', text: '接口不通' }
+  if (h.skipped) {
+    if (h.runtime === 'node') return { cls: 'skip', text: '脚本源 · 按需启动' }
+    return { cls: 'skip', text: '非 CMS 源 · 跳过' }
+  }
+  if (h.runtime === 'java' && h.runtimeOk === false) return { cls: 'bad', text: 'Java 运行时不可用' }
+  if (h.apiOk === false) return { cls: 'bad', text: h.runtime === 'java' ? 'Java Spider 失败' : h.runtime === 'html' ? '网页规则失败' : '接口不通' }
   if (h.apiOk && h.playOk === false) return { cls: 'bad', text: '接口通 · 播放失败' }
   if (h.apiOk && h.playOk === true) return { cls: 'ok', text: '可播' }
-  if (h.apiOk) return { cls: 'warn', text: '接口通 · 暂无播放样本' }
+  if (h.apiOk) return { cls: 'ok', text: h.runtime === 'java' ? 'Java Spider 可用' : h.runtime === 'html' ? '网页规则可用' : '接口通 · 暂无播放样本' }
   return { cls: 'bad', text: '不可用' }
 }
 
@@ -55,11 +63,20 @@ export function SourceHealthPanel({ subs }: { subs: Subscription[] }): JSX.Eleme
   const [list, setList] = useState<SiteHealth[]>([])
   const [loaded, setLoaded] = useState(false)
   const [busy, setBusy] = useState(false)
+  const [runtime, setRuntime] = useState<Awaited<ReturnType<typeof window.api.subs.runtime>> | null>(null)
   const [progress, setProgress] = useState<{ done: number; total: number; name: string }>({
     done: 0,
     total: 0,
     name: ''
   })
+
+  const refreshRuntime = useCallback(async (): Promise<void> => {
+    try {
+      setRuntime(await window.api.subs.runtime())
+    } catch {
+      setRuntime(null)
+    }
+  }, [])
 
   const rows = useMemo(
     () =>
@@ -86,17 +103,23 @@ export function SourceHealthPanel({ subs }: { subs: Subscription[] }): JSX.Eleme
 
   useEffect(() => {
     void reload()
-  }, [reload, subs])
+    void refreshRuntime()
+  }, [reload, refreshRuntime, subs])
 
   const byId = useMemo(() => new Map(list.map((h) => [h.id, h])), [list])
+
+  const disabledCount = useMemo(
+    () => subs.filter((s) => s.enabled).flatMap((s) => s.sites).filter((s) => Boolean(s.disabledReason)).length,
+    [subs]
+  )
 
   const stats = useMemo(() => {
     let tested = 0
     let ok = 0
     let bad = 0
     let hidden = 0
-    let skipped = 0
-    for (const { site, sub } of rows) {
+    let skipped = disabledCount
+    for (const { site } of rows) {
       const h = byId.get(site.id)
       if (!h?.checkedAt) continue
       if (h.skipped) {
@@ -108,8 +131,8 @@ export function SourceHealthPanel({ subs }: { subs: Subscription[] }): JSX.Eleme
       else bad++
       if (h.autoHidden) hidden++
     }
-    return { tested, ok, bad, hidden, skipped, total: rows.length }
-  }, [rows, byId])
+    return { tested, ok, bad, hidden, skipped, total: rows.length + disabledCount }
+  }, [rows, byId, disabledCount])
 
   const runCheck = async (): Promise<void> => {
     if (busy) return
@@ -125,10 +148,12 @@ export function SourceHealthPanel({ subs }: { subs: Subscription[] }): JSX.Eleme
         })
       })
       setList(result || [])
-      const cms = (result || []).filter((h) => !h.skipped)
-      const ok = cms.filter((h) => h.ok).length
-      const hidden = cms.filter((h) => h.autoHidden).length
-      toast(`测源完成：${ok}/${cms.length} 个可播${hidden ? `，已自动隐藏 ${hidden} 个` : ''}`)
+      const tested = (result || []).filter((h) => !h.skipped)
+      const ok = tested.filter((h) => h.ok).length
+      const hidden = tested.filter((h) => h.autoHidden).length
+      const skipped = disabledCount + (result || []).filter((h) => h.skipped).length
+      toast(`测源完成：可用 ${ok} / 共 ${stats.total} 站点${skipped ? `，跳过 ${skipped}` : ''}${hidden ? `，已自动隐藏 ${hidden} 个` : ''}`)
+      void refreshRuntime()
     } catch (e) {
       toast(`测源失败：${(e as Error)?.message || '未知错误'}`)
       await reload()
@@ -190,8 +215,17 @@ export function SourceHealthPanel({ subs }: { subs: Subscription[] }): JSX.Eleme
             {stats.total === 0
               ? '还没有启用中的订阅源'
               : stats.tested === 0
-                ? `共 ${stats.total} 个源，还没测过，点右边开始体检`
-                : `共 ${stats.total} 个源 · 可播 ${stats.ok} · 不可用 ${stats.bad} · 自动隐藏 ${stats.hidden}${stats.skipped ? ` · 非 CMS ${stats.skipped}` : ''}`}
+                ? `共 ${stats.total} 站点${stats.skipped ? ` · 跳过 ${stats.skipped}` : ''}，还没测过，点右边开始体检`
+                : `可用 ${stats.ok} / 共 ${stats.total} 站点 · 不可用 ${stats.bad} · 跳过 ${stats.skipped}${stats.hidden ? ` · 自动隐藏 ${stats.hidden}` : ''}`}
+          </div>
+          <div className="src-health-summary src-health-runtime" title={runtime?.java?.error || runtime?.java?.path || 'Java Spider 运行时'}>
+            运行时：Java Spider{' '}
+            {runtime
+              ? runtime.java.ok
+                ? `已就绪${runtime.java.version ? `（${runtime.java.version}）` : ''}`
+                : `不可用${runtime.java.error ? `：${shortText(runtime.java.error, 36)}` : ''}`
+              : '检测中…'}{' '}
+            · JS Node {runtime?.node?.ok ? '就绪' : '未就绪'} · HTML 规则 {runtime?.html?.ok ? '就绪' : '未就绪'}
           </div>
         </div>
         <button
@@ -256,7 +290,9 @@ export function SourceHealthPanel({ subs }: { subs: Subscription[] }): JSX.Eleme
                 ? `${Math.round((h.hitRate ?? 0) * 100)}%（${h.playHits ?? 0}/${h.playAttempts ?? 0}）`
                 : '暂无样本'
             const api = h?.skipped
-              ? '跳过（非 CMS）'
+              ? h.runtime === 'node'
+                ? '跳过（JS 脚本源按需启动）'
+                : '跳过（非 CMS 源）'
               : !h?.checkedAt
                 ? '未测'
                 : h.apiOk
@@ -285,8 +321,8 @@ export function SourceHealthPanel({ subs }: { subs: Subscription[] }): JSX.Eleme
                       {h?.skipped ? <span className="src-health-tag skip">{kindLabel(site)}</span> : null}
                     </div>
                     <div className="src-health-sub">
-                      {sub.name}
-                      {!h?.skipped ? ` · ${kindLabel(site)}` : ''}
+                      {sub.name} · {kindLabel(site)}
+                      {h?.runtimeError ? ` · ${shortText(h.runtimeError, 42)}` : ''}
                     </div>
                   </div>
                   {h?.autoHidden ? (

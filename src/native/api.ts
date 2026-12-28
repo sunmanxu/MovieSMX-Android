@@ -1,5 +1,5 @@
 import type { CatFilter } from '@shared/catfilter'
-import type { AppSettings, CatKey, DoubanCardRef, DoubanStatus, FavoriteItem, HistoryItem, Vod, VodBundle } from '@shared/types'
+import type { AppSettings, CatKey, DanmakuFetchOptions, DoubanCardRef, DoubanStatus, FavoriteItem, HistoryItem, Vod, VodBundle } from '@shared/types'
 import * as svc from './service'
 import { saf } from './saf'
 import { appInfo, getSettings, setSettings, settingsStore, subsStore } from './stores'
@@ -18,6 +18,7 @@ import {
   type FollowInput
 } from './follows'
 import { resolvePlayUrl } from './resolve'
+import { javaSpiderStatus } from './runtime'
 import { checkMedia } from './mediaCheck'
 import { pickPlayable, probeSource } from './pickSource'
 import { probeLine } from './lineProbe'
@@ -125,6 +126,14 @@ function buildApi(): Window['api'] {
       syncAll: async () => svc.syncAll(),
       configUrl: async (id: string) => svc.subConfigUrl(id),
       health: async () => sourceHealth.listSourceHealth(),
+      runtime: async () => {
+        const java = await javaSpiderStatus()
+        return {
+          java,
+          node: { ok: true, version: 'Node 内置运行时（JS/猫源）' },
+          html: { ok: true, version: '内置 HTML 规则解析器' }
+        }
+      },
       checkHealth: async (
         onProgress?: (done: number, total: number, current: import('@shared/types').SiteHealth) => void
       ) => diag.siteHealth(onProgress),
@@ -175,8 +184,12 @@ function buildApi(): Window['api'] {
       onPartial?: (list: Vod[]) => void
     ) => svc.otherSources(siteId, vodId, name, onPartial),
 
-    danmaku: async (name: string, epLabel: string, epIndex: number) =>
-      fetchDanmaku(name, epLabel, epIndex),
+    danmaku: async (
+      name: string,
+      epLabel: string,
+      epIndex: number,
+      options?: DanmakuFetchOptions
+    ) => fetchDanmaku(name, epLabel, epIndex, options),
     danmakuSearch: async (keyword: string) => searchDanmaku(keyword),
     danmakuPick: async (
       animeId: number,
@@ -412,6 +425,7 @@ function buildApi(): Window['api'] {
       background: async () => media.background(),
       getScreenBrightness: async () => media.getScreenBrightness(),
       setScreenBrightness: async (value: number) => media.setScreenBrightness(value),
+      openWriteSettings: async () => media.openWriteSettings(),
       resetScreenBrightness: async () => media.resetScreenBrightness()
     },
 

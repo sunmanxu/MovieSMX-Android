@@ -9,6 +9,7 @@ import type {
   Vod
 } from '@shared/types'
 import { Icon } from '@/components/Icon'
+import { Poster } from '@/components/Poster'
 import { BangumiSyncPanel } from '@/components/BangumiSyncPanel'
 import { useLongPress } from '@/components/DoubanMarkMenu'
 import { toast, useStore } from '@/store'
@@ -106,28 +107,10 @@ function chooseSearchVod(vods: Vod[], item: BangumiItem): Vod | null {
   )
 }
 
+/* Bangumi 图床在部分安卓 WebView 里直连不通，统一复用海报管线：
+   原生网络层取图 + 国内镜像切换 + 磁盘缓存 + 并发队列 */
 function PosterImg({ src, title }: { src: string; title: string }): JSX.Element {
-  const [failed, setFailed] = useState(false)
-  useEffect(() => {
-    setFailed(false)
-  }, [src])
-  if (!src || failed) {
-    return (
-      <span className="db-noimg" aria-hidden>
-        {title.slice(0, 1) || '番'}
-      </span>
-    )
-  }
-  return (
-    <img
-      src={src}
-      alt={title}
-      loading="lazy"
-      decoding="async"
-      referrerPolicy="no-referrer"
-      onError={() => setFailed(true)}
-    />
-  )
+  return <Poster src={src} name={title} noBadge />
 }
 
 interface CardProps {

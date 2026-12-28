@@ -139,6 +139,13 @@ const INIT: DlState = {
 }
 
 let state: DlState = INIT
+
+/** 原生索引属于这次传入的（可能已轮转的）列表；按线路名映射回固定顺序。 */
+function canonicalLineIndex(name: string | undefined, fallback = state.lineIndex): number {
+  const index = MIRRORS.findIndex((line) => line.name === name)
+  return index >= 0 ? index : fallback
+}
+
 const listeners = new Set<() => void>()
 /** 最近一次更新信息，换线重下时不用再查一遍 */
 let lastInfo: UpdateInfo | null = null
@@ -326,7 +333,7 @@ export async function restorePartial(): Promise<void> {
       received: r.size,
       total,
       lineName: rec.lineName ?? '',
-      lineIndex: rec.lineIndex ?? 0,
+      lineIndex: canonicalLineIndex(rec.lineName, rec.lineIndex ?? 0),
       lineCount: rec.lineCount ?? 0,
       path: rec.path,
       version: rec.version,
@@ -347,11 +354,11 @@ async function bind(): Promise<void> {
   if (bound || !isNative()) return
   if (binding) return binding
   binding = (async () => {
-    await AppUpdate.addListener('switched', (e: { line?: string; lineIndex?: number; mode?: string }) => {
+    await AppUpdate.addListener('switched', (e: { line?: string; mode?: string }) => {
       const m = modeOf(e.mode)
       set({
-        lineName: e.line ?? '',
-        lineIndex: e.lineIndex ?? 0,
+        lineName: e.line ?? state.lineName,
+        lineIndex: canonicalLineIndex(e.line),
         ...(m ? { mode: m } : {})
       })
     })
@@ -363,7 +370,6 @@ async function bind(): Promise<void> {
         total?: number
         speed?: number
         line?: string
-        lineIndex?: number
         mode?: string
       }) => {
         const m = modeOf(e.mode)
@@ -374,7 +380,7 @@ async function bind(): Promise<void> {
           total: e.total ?? 0,
           speed: e.speed ?? 0,
           lineName: e.line ?? state.lineName,
-          lineIndex: e.lineIndex ?? state.lineIndex,
+          lineIndex: canonicalLineIndex(e.line),
           ...(m ? { mode: m } : {})
         })
         savePartial()
@@ -393,6 +399,7 @@ async function bind(): Promise<void> {
           speed: 0,
           path: e.path ?? state.path,
           lineName: e.line ?? state.lineName,
+          lineIndex: canonicalLineIndex(e.line),
           lineCount: e.lineCount ?? state.lineCount,
           ...(m ? { mode: m } : {})
         })
@@ -426,6 +433,7 @@ async function bind(): Promise<void> {
         total: e.size ?? state.total,
         speed: 0,
         lineName: e.line ?? state.lineName,
+        lineIndex: canonicalLineIndex(e.line),
         needPermission: false,
         ...(m ? { mode: m } : {})
       })
@@ -488,6 +496,7 @@ async function startUpdateDownloadCore(
     mode: usePatch ? 'patch' : 'full',
     version,
     lineName: lines[0]?.name ?? '',
+    lineIndex: canonicalLineIndex(lines[0]?.name, 0),
     lineCount: lines.length,
     total: usePatch ? (info.patchSize ?? 0) : (info.size ?? 0),
     fullTotal: info.size ?? 0,
@@ -588,8 +597,16 @@ export async function resumeUpdate(): Promise<void> {
     }
     await bind()
     const sourceUrl = useFull ? info.assetUrl : (info.patchUrl as string)
-    const lines = linesFor(sourceUrl, state.lineIndex || 0)
-    set({ phase: 'running', speed: 0, error: '' })
+    const lines = linesFor(sourceUrl, state.lineIndex)
+    set({
+      phase: 'running',
+      mode: useFull ? 'full' : 'patch',
+      speed: 0,
+      error: '',
+      lineName: lines[0]?.name ?? '',
+      lineIndex: canonicalLineIndex(lines[0]?.name, 0),
+      lineCount: lines.length
+    })
     try {
       if (useFull) {
         const res = await AppUpdate.download({

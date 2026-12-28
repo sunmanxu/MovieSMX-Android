@@ -1,3 +1,4 @@
+import { Capacitor, registerPlugin } from '@capacitor/core'
 import type { Episode, PlayLine, Site, Vod, VodDetail } from '@shared/types'
 import { fetchText, normalizePicUrl, parsePlayUrl, toVod, type RawVod } from './cms'
 import { httpBytes, httpPostJson, httpText } from './http'
@@ -50,13 +51,179 @@ async function waitRuntime(): Promise<void> {
   return runtimeReady
 }
 
-async function callRuntime<T>(route: string, body: unknown, timeout = 36000): Promise<T> {
+export async function callRuntime<T>(route: string, body: unknown, timeout = 36000): Promise<T> {
   await waitRuntime()
   const res = await httpPostJson<{ ok: boolean; data?: T; error?: string }>(`${RUNTIME_BASE}/${route}`, body, {
     timeout
   })
   if (!res || !res.ok) throw new Error(res?.error || '脚本运行时调用失败')
   return res.data as T
+}
+
+/* ----------------------------------------------------------- Java Spider */
+
+interface SpiderHostApi {
+  status(): Promise<{ ok: boolean; path?: string; version?: string; error?: string }>
+  start(o: { id: string; signature: string; configJson: string }): Promise<{ port: number }>
+}
+
+const SpiderHost = registerPlugin<SpiderHostApi>('SpiderHost')
+const isNative = Capacitor.isNativePlatform()
+
+export interface JavaRuntimeStatus {
+  ok: boolean
+  path?: string
+  version?: string
+  error?: string
+}
+
+export async function javaSpiderStatus(): Promise<JavaRuntimeStatus> {
+  if (!isNative) return { ok: false, error: 'Java Spider 仅在安卓端内置运行' }
+  try {
+    const r = await SpiderHost.status()
+    return r && typeof r === 'object' ? r : { ok: false, error: 'Java Spider 运行时没有响应' }
+  } catch (err) {
+    return { ok: false, error: (err as Error).message || '当前客户端缺少 Java Spider 运行时组件' }
+  }
+}
+
+interface SpiderRuntimeEntry {
+  signature: string
+  port: number
+  sites: { key?: string; name?: string; api?: string }[]
+  ready: Promise<SpiderRuntimeEntry>
+}
+
+const spiderEntries = new Map<string, SpiderRuntimeEntry>()
+
+function spiderCfgOf(site: Site): { id: string; signature: string; config: { spider: string; sites: Record<string, unknown>[] }; key: string } {
+  const key = String(site.runtimeKey || site.api.replace(/^csp_/i, '') || site.id).trim()
+  const item: Record<string, unknown> = { key, name: site.name || key, api: site.api, type: 3 }
+  if (site.ext) {
+    try {
+      item.ext = JSON.parse(site.ext)
+    } catch {
+      item.ext = site.ext
+    }
+  }
+  if (site.jar) item.jar = site.jar
+  const config = { spider: site.spider || site.jar || '', sites: [item] }
+  const id = hashText(`${site.configUrl || ''}|${site.spider || site.jar || site.id}`)
+  const signature = hashText(JSON.stringify(config))
+  return { id, signature, config, key }
+}
+
+function localJson(port: number, route: string, body?: unknown, timeout = 20000): Promise<Record<string, unknown>> {
+  return new Promise((resolve, reject) => {
+    const url = `http://127.0.0.1:${port}${route}`
+    ;(async () => {
+      try {
+        const text = body === undefined
+          ? await httpText(url, { timeout, retries: 0 })
+          : JSON.stringify(await httpPostJson<unknown>(url, body, { timeout, retries: 0 }))
+        let result: Record<string, unknown>
+        try {
+          result = JSON.parse(text) as Record<string, unknown>
+        } catch {
+          reject(new Error('Java Spider 返回的不是 JSON'))
+          return
+        }
+        if (result.code === -1 || result.code === '-1') {
+          reject(new Error(String(result.msg || result.message || 'Java Spider 接口返回失败')))
+          return
+        }
+        resolve(result)
+      } catch (err) {
+        reject(err)
+      }
+    })()
+  })
+}
+
+async function ensureSpiderEntry(site: Site): Promise<{ entry: SpiderRuntimeEntry; key: string }> {
+  const cfg = spiderCfgOf(site)
+  const existing = spiderEntries.get(cfg.id)
+  if (existing && existing.signature === cfg.signature) {
+    if (existing.port > 0) return { entry: existing, key: cfg.key }
+    // 同一份配置正在启动中：复用这一次启动，避免并发请求重复拉起多个 ApiServer 互相抢同一数据目录
+    const entry = await existing.ready
+    return { entry, key: cfg.key }
+  }
+  const created: SpiderRuntimeEntry = {
+    signature: cfg.signature,
+    port: 0,
+    sites: [],
+    ready: Promise.resolve(null as unknown as SpiderRuntimeEntry)
+  }
+  const start = (async (): Promise<SpiderRuntimeEntry> => {
+    const status = await javaSpiderStatus()
+    if (!status.ok) throw new Error(status.error || 'Java Spider 运行时未就绪')
+    const started = await SpiderHost.start({
+      id: cfg.id,
+      signature: cfg.signature,
+      configJson: JSON.stringify(cfg.config)
+    })
+    const port = Number(started?.port || 0)
+    if (!port) throw new Error('Java Spider 没有返回监听端口')
+    created.port = port
+    const until = Date.now() + 60000
+    while (Date.now() < until) {
+      try {
+        const health = await localJson(port, '/api/health', undefined, 1800)
+        if (health.ok === true) {
+          try {
+            const res = await localJson(port, '/api/sites?includePending=1', undefined, 5000)
+            const list = Array.isArray(res) ? res : (res.sites as unknown[] | undefined) || []
+            created.sites = list as { key?: string; name?: string; api?: string }[]
+          } catch {
+            /* 有些版本没有 sites 列表接口，按 runtimeKey 直接调用 */
+          }
+          return created
+        }
+      } catch {
+        /* 首次加载 jar 较慢，继续等 */
+      }
+      await new Promise((r) => setTimeout(r, 400))
+    }
+    spiderEntries.delete(cfg.id)
+    throw new Error('Java Spider 初始化超时，请稍后重试')
+  })()
+  created.ready = start
+  spiderEntries.set(cfg.id, created)
+  try {
+    const entry = await start
+    return { entry, key: cfg.key }
+  } catch (err) {
+    spiderEntries.delete(cfg.id)
+    throw err
+  }
+}
+
+export async function spiderRequest(
+  site: Site,
+  action: 'home' | 'category' | 'search' | 'detail' | 'play',
+  body: Record<string, unknown> = {}
+): Promise<Record<string, unknown>> {
+  if (site.kind !== 'jar') throw new Error('不是 Java Spider 站点')
+  const { entry, key: cfgKey } = await ensureSpiderEntry(site)
+  const runtimeSite =
+    entry.sites.find((s) => s.key === cfgKey) ||
+    entry.sites.find((s) => s.api === site.api && s.name === site.name) ||
+    entry.sites.find((s) => s.api === site.api)
+  const key = runtimeSite?.key || cfgKey || site.api.replace(/^csp_/i, '')
+  const result = await localJson(entry.port, `/api/${encodeURIComponent(key)}/${action}`, body, action === 'search' ? 20000 : 30000)
+  if (result.code !== undefined && result.code !== null && result.code !== '' && result.code !== 1 && result.code !== 0) {
+    const msg = result.msg || result.message
+    if (msg && String(msg).trim()) throw new Error(String(msg))
+  }
+  return result
+}
+
+export function spiderRuntimeSummary(): { entries: number; ports: number[] } {
+  return {
+    entries: spiderEntries.size,
+    ports: [...spiderEntries.values()].map((e) => e.port).filter(Boolean)
+  }
 }
 
 /* ----------------------------------------------------------- CatPaw 服务包 */
@@ -375,6 +542,10 @@ function normalizeDetail(data: unknown, site: Site): VodDetail | null {
 /* ------------------------------------------------------------- 对外接口 */
 
 export async function runtimeClasses(site: Site): Promise<{ id: string; pid: string; name: string }[]> {
+  if (site.kind === 'jar') {
+    const data = await spiderRequest(site, 'home', {})
+    return normalizeClasses(data)
+  }
   if (site.kind === 'catpaw') {
     const { id, path: p } = parseCatPawApi(site.api)
     const port = await ensureCatPawPort(id)
@@ -386,6 +557,12 @@ export async function runtimeClasses(site: Site): Promise<{ id: string; pid: str
 }
 
 export async function runtimeList(site: Site, pg: number, typeId?: string, timeout = 15000): Promise<Vod[]> {
+  if (site.kind === 'jar') {
+    const data = typeId
+      ? await spiderRequest(site, 'category', { id: typeId, page: pg, filters: {} })
+      : await spiderRequest(site, 'home', {})
+    return normalizeList(data, site)
+  }
   if (site.kind === 'catpaw') {
     const { id, path: p } = parseCatPawApi(site.api)
     const port = await ensureCatPawPort(id)
@@ -401,6 +578,10 @@ export async function runtimeList(site: Site, pg: number, typeId?: string, timeo
 }
 
 export async function runtimeSearch(site: Site, wd: string, timeout = 12000): Promise<Vod[]> {
+  if (site.kind === 'jar') {
+    const data = await spiderRequest(site, 'search', { wd, pg: '1', quick: false })
+    return normalizeList(data, site)
+  }
   if (site.kind === 'catpaw') {
     const { id, path: p } = parseCatPawApi(site.api)
     const port = await ensureCatPawPort(id)
@@ -412,6 +593,10 @@ export async function runtimeSearch(site: Site, wd: string, timeout = 12000): Pr
 }
 
 export async function runtimeDetail(site: Site, vodId: string): Promise<VodDetail | null> {
+  if (site.kind === 'jar') {
+    const data = await spiderRequest(site, 'detail', { id: vodId })
+    return normalizeDetail(data, site)
+  }
   if (site.kind === 'catpaw') {
     const { id, path: p } = parseCatPawApi(site.api)
     const port = await ensureCatPawPort(id)
@@ -424,7 +609,9 @@ export async function runtimeDetail(site: Site, vodId: string): Promise<VodDetai
 
 export async function runtimePlay(site: Site, flag: string, id: string): Promise<string> {
   let data: unknown
-  if (site.kind === 'catpaw') {
+  if (site.kind === 'jar') {
+    data = await spiderRequest(site, 'play', { flag, id })
+  } else if (site.kind === 'catpaw') {
     const parsed = parseCatPawApi(site.api)
     const port = await ensureCatPawPort(parsed.id)
     data = await localJsonUrl(

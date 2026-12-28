@@ -5,7 +5,7 @@ import { toast } from '@/store'
 import { fmtBytes, fmtTime } from '@/lib/format'
 import { clearDownloadProgress, getDownloadProgress } from '@/lib/downloadProgress'
 import { updateSettings, useStore } from '@/store'
-import { setDirectPayload } from './DirectPlayer'
+import { setDirectPayload } from '@/lib/directPayload'
 
 const STATUS_LABEL: Record<string, string> = {
   queued: '排队中',

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import type { CatKey, RatingHint, SiteCatKey, Vod } from '@shared/types'
 import { VodCard } from '@/components/VodCard'
@@ -8,12 +8,10 @@ import { CategoryRankings } from '@/components/CategoryRankings'
 import { Icon } from '@/components/Icon'
 import { primeRatings, useStore } from '@/store'
 import { metaKeyOf } from '@/lib/rating'
-import { prefetchCovers } from '@/lib/img'
 import { useLayout } from '@/lib/layout'
 import { inSystemGestureZone } from '@/lib/gestures'
 import marvelLogo from '@/assets/marvel-logo.svg'
 import dcLogo from '@/assets/dc-logo.svg'
-import { IpCategory } from './IpCategory'
 import {
   EMPTY_CAT_FILTER,
   REGION_FILTER_OPTIONS,
@@ -27,6 +25,8 @@ import {
 import type { CatFilter } from '@shared/catfilter'
 import { curatedRank } from '@shared/curated'
 import { rankingDefsForCat } from '@shared/ranking'
+
+const IpCategory = lazy(() => import('./IpCategory').then((m) => ({ default: m.IpCategory })))
 
 type TabKey = CatKey | 'picks'
 
@@ -260,9 +260,10 @@ export function Categories(): JSX.Element {
    * 一卸一挂封面就得从磁盘重读一遍，中间会闪一整屏灰块，看着像作品丢了。
    * 第一次进到这两类里才挂，挂上就不拆了。
    */
-  const [ipOn, setIpOn] = useState(false)
+  // 首次进入对应片池才挂载；访问过的仍保持常驻，来回切换不重置视图和封面。
+  const [visitedIp, setVisitedIp] = useState<('marvel' | 'dc')[]>([])
   useEffect(() => {
-    if (isIp(cat)) setIpOn(true)
+    if (isIp(cat)) setVisitedIp((prev) => (prev.includes(cat) ? prev : [...prev, cat]))
   }, [cat])
 
   const pageRef = useRef(0)
@@ -465,7 +466,6 @@ export function Categories(): JSX.Element {
     const apply = (list: Vod[]) => {
       if (!live || !list.length) return
       setMix(list)
-      prefetchCovers(list, 9)
       window.clearTimeout(primeTimer)
       primeTimer = window.setTimeout(() => {
         if (!live) return
@@ -507,10 +507,7 @@ export function Categories(): JSX.Element {
     void primeRatings(items.map((v) => ({ name: v.name, year: v.year ?? '', sub: v.sub ?? '' })))
   }, [items])
 
-  // 首屏前几张封面不等渲染/观察器，先按顺序发出去
-  useEffect(() => {
-    if (items.length) prefetchCovers(items, 9)
-  }, [items])
+  // 首屏 eager 卡片直接走 Poster 的统一图片队列，不再在这里重复预取一批封面抢带宽。
 
   /* 固定推荐排序：前 72 条按口碑片单与评分分档，同档按评分/会话种子排；之后保持原序不跳动 */
   const shown = useMemo(() => {
@@ -926,13 +923,17 @@ export function Categories(): JSX.Element {
     >
       {barHost ? createPortal(catBar, barHost) : null}
 
-      {ipOn && showIp ? (
+      {showIp && (visitedIp.length > 0 || isIp(cat)) ? (
         <div className="ip-panes">
-          {(['marvel', 'dc'] as const).map((k) => (
-            <div key={k} className={`ip-pane${cat === k ? '' : ' off'}`} aria-hidden={cat !== k}>
-              <IpCategory owner={k} active={cat === k} barReady={!!barHost} />
-            </div>
-          ))}
+          {(['marvel', 'dc'] as const)
+            .filter((k) => cat === k || visitedIp.includes(k))
+            .map((k) => (
+              <div key={k} className={`ip-pane${cat === k ? '' : ' off'}`} aria-hidden={cat !== k}>
+                <Suspense fallback={<div className="cat-empty" role="status">正在加载片单…</div>}>
+                  <IpCategory owner={k} active={cat === k} barReady={!!barHost} />
+                </Suspense>
+              </div>
+            ))}
         </div>
       ) : null}
 

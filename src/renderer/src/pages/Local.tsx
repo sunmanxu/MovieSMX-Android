@@ -2,7 +2,7 @@ import { useCallback, useEffect, useRef, useState } from 'react'
 import type { LocalVideoItem } from '@shared/types'
 import { Icon } from '@/components/Icon'
 import { toast } from '@/store'
-import { setDirectPayload } from './DirectPlayer'
+import { setDirectPayload } from '@/lib/directPayload'
 import { fmtBytes } from '@/lib/format'
 import { parseMediaName } from '@/lib/mediaParse'
 

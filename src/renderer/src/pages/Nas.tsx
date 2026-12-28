@@ -1,19 +1,20 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import type { NasEntry } from '@shared/types'
+import { cleanNasPort, composeNasUrl, defaultNasPort, splitNasAddress } from '@shared/nasUrl'
 import { Icon } from '@/components/Icon'
 import { fmtBytes } from '@/lib/format'
 import { parseMediaName } from '@/lib/mediaParse'
 import { toast } from '@/store'
 import { LibraryModeDialogs, useLibraryModeControl } from '@/components/LibraryModeControl'
-import { setDirectPayload } from './DirectPlayer'
+import { setDirectPayload } from '@/lib/directPayload'
 
 type NasType = 'jellyfin' | 'emby' | 'plex' | 'webdav'
 
 const TYPES: { id: NasType; label: string; hint: string }[] = [
-  { id: 'jellyfin', label: 'Jellyfin', hint: '服务器地址如 http://192.168.1.10:8096' },
-  { id: 'emby', label: 'Emby', hint: '服务器地址如 http://192.168.1.10:8096' },
-  { id: 'plex', label: 'Plex', hint: '服务器地址如 http://192.168.1.10:32400' },
-  { id: 'webdav', label: 'WebDAV', hint: '如 http://192.168.1.10:5005（群晖/飞牛/坚果云）' }
+  { id: 'jellyfin', label: 'Jellyfin', hint: '如 192.168.1.10 或 https://nas.example.com/路径' },
+  { id: 'emby', label: 'Emby', hint: '如 192.168.1.10 或 https://emby.example.com/路径' },
+  { id: 'plex', label: 'Plex', hint: '如 192.168.1.10 或 https://plex.example.com' },
+  { id: 'webdav', label: 'WebDAV', hint: '如 192.168.1.10 或 https://dav.example.com/dav' }
 ]
 
 interface Cfg {
@@ -35,6 +36,8 @@ interface NasScrape {
 export function Nas(): JSX.Element {
   const libraryMode = useLibraryModeControl()
   const [cfg, setCfg] = useState<Cfg>({ type: 'jellyfin', url: '', username: '', password: '', token: '' })
+  const [address, setAddress] = useState('')
+  const [port, setPort] = useState(() => defaultNasPort('jellyfin'))
   const [loaded, setLoaded] = useState(false)
   const [showCfg, setShowCfg] = useState(false)
   const [testing, setTesting] = useState(false)
@@ -98,7 +101,10 @@ export function Nas(): JSX.Element {
     void (async () => {
       try {
         const c = await window.api.nas.config()
+        const parts = splitNasAddress(c.url, c.type)
         setCfg({ type: c.type, url: c.url, username: c.username, password: c.password, token: c.token })
+        setAddress(parts.address)
+        setPort(parts.port)
         if (!c.url) setShowCfg(true)
       } catch {
         /* ignore */
@@ -136,20 +142,51 @@ export function Nas(): JSX.Element {
 
   const isHttpUrl = (v: string): boolean => /^https?:\/\//i.test(v.trim())
 
+  const syncDraft = (): void => {
+    const raw = address.trim()
+    if (!raw) return
+    // 粘贴 https://域名 这类反代地址时，端口框还停在 8096 默认值的话自动采用 443，避免被强加上 8096
+    let usePort = port
+    if (/^https:\/\//i.test(raw)) {
+      const rawParts = splitNasAddress(raw, cfg.type)
+      if (rawParts.port === '443' && (!port.trim() || port.trim() === defaultNasPort(cfg.type))) {
+        usePort = '443'
+      }
+    }
+    const built = composeNasUrl(raw, usePort, cfg.type)
+    const parts = splitNasAddress(built, cfg.type)
+    setAddress(parts.address)
+    setPort(parts.port)
+  }
+
+  const switchType = (nextType: NasType): void => {
+    const prevDefault = defaultNasPort(cfg.type)
+    const nextDefault = defaultNasPort(nextType)
+    setPort((p) => (!p.trim() || p.trim() === prevDefault ? nextDefault : p))
+    setCfg((c) => ({ ...c, type: nextType }))
+    setTestMsg('')
+    setConnected(false)
+  }
+
   const save = async (): Promise<Cfg> => {
-    const next = { ...cfg, url: cfg.url.trim().replace(/\/+$/, '') }
+    const builtUrl = composeNasUrl(address, port, cfg.type)
+    const next = { ...cfg, url: builtUrl }
     const saved = await window.api.nas.setConfig(next)
+    const parts = splitNasAddress(saved.url, saved.type)
     setCfg({ type: saved.type, url: saved.url, username: saved.username, password: saved.password, token: saved.token })
+    setAddress(parts.address)
+    setPort(parts.port)
     return saved as Cfg
   }
 
   const onTest = async (): Promise<void> => {
-    if (!cfg.url.trim()) {
+    if (!address.trim()) {
       toast('先填写服务器地址')
       return
     }
-    if (!isHttpUrl(cfg.url)) {
-      toast('地址需要以 http:// 或 https:// 开头')
+    const builtUrl = composeNasUrl(address, port, cfg.type)
+    if (!isHttpUrl(builtUrl)) {
+      toast('地址需要是 http:// 或 https://，或直接填 IP / 域名')
       return
     }
     setTesting(true)
@@ -266,29 +303,40 @@ export function Nas(): JSX.Element {
                 key={t.id}
                 type="button"
                 className={cfg.type === t.id ? 'on' : ''}
-                onClick={() => {
-                  setCfg((c) => ({ ...c, type: t.id }))
-                  setTestMsg('')
-                  setConnected(false)
-                }}
+                onClick={() => switchType(t.id)}
               >
                 {t.label}
               </button>
             ))}
           </div>
           <div className="nas-cfg-grid">
-            <label>
+            <div className="nas-addr-field">
               <span>服务器地址</span>
-              <input
-                className="input"
-                value={cfg.url}
-                inputMode="url"
-                autoCapitalize="off"
-                autoCorrect="off"
-                placeholder={TYPES.find((t) => t.id === cfg.type)?.hint}
-                onChange={(e) => setCfg((c) => ({ ...c, url: e.target.value }))}
-              />
-            </label>
+              <div className="nas-addr-row">
+                <input
+                  className="input"
+                  value={address}
+                  inputMode="url"
+                  autoCapitalize="off"
+                  autoCorrect="off"
+                  placeholder={TYPES.find((t) => t.id === cfg.type)?.hint}
+                  onChange={(e) => setAddress(e.target.value)}
+                  onBlur={syncDraft}
+                />
+                <label className="nas-port-field">
+                  <span>端口</span>
+                  <input
+                    className="input"
+                    value={port}
+                    inputMode="numeric"
+                    autoComplete="off"
+                    placeholder={defaultNasPort(cfg.type) || '可选'}
+                    onChange={(e) => setPort(e.target.value.replace(/\D/g, '').slice(0, 5))}
+                    onBlur={() => setPort(cleanNasPort(port) || defaultNasPort(cfg.type))}
+                  />
+                </label>
+              </div>
+            </div>
             {cfg.type === 'plex' ? (
               <label>
                 <span>Plex Token</span>

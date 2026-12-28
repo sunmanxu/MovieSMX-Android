@@ -6,9 +6,15 @@ import { httpText } from './http'
  * 桌面版原样移植：只把 Node 的 fetch 换成走原生通道的 httpText。
  */
 
-/** 兼容桌面版 fetchText 的签名（url, referer, timeout, retries） */
-export function fetchText(url: string, referer?: string, timeout = 12000, retries = 1): Promise<string> {
-  return httpText(url, { referer, timeout, retries })
+/** 兼容桌面版 fetchText 的签名（url, referer, timeout, retries, headers） */
+export function fetchText(
+  url: string,
+  referer?: string,
+  timeout = 12000,
+  retries = 1,
+  headers?: Record<string, string>
+): Promise<string> {
+  return httpText(url, { referer, timeout, retries, ...(headers ? { headers } : {}) })
 }
 
 /** 接口地址可能带不带 query、以 / 结尾不带，这里统一拼参数 */
@@ -119,13 +125,100 @@ interface ApiPayload {
   msg?: string
 }
 
+function decodeXmlText(input: string): string {
+  return String(input ?? '')
+    .replace(/<!\[CDATA\[([\s\S]*?)\]\]>/g, '$1')
+    .replace(/&#x([0-9a-f]+);/gi, (_m, h: string) => String.fromCodePoint(parseInt(h, 16)))
+    .replace(/&#(\d+);/g, (_m, n: string) => String.fromCodePoint(Number(n)))
+    .replace(/&lt;/gi, '<')
+    .replace(/&gt;/gi, '>')
+    .replace(/&quot;/gi, '"')
+    .replace(/&apos;/gi, "'")
+    .replace(/&nbsp;/gi, ' ')
+    .replace(/&amp;/gi, '&')
+    .trim()
+}
+
+function xmlTagText(block: string, tag: string): string {
+  const m = block.match(new RegExp(`<${tag}(?:\\s[^>]*)?>([\\s\\S]*?)<\\/${tag}>`, 'i'))
+  return m ? decodeXmlText(m[1]) : ''
+}
+
+function xmlAttr(attrs: string, name: string): string {
+  const m = attrs.match(new RegExp(`\\b${name}\\s*=\\s*(?:"([^"]*)"|'([^']*)'|([^\\s>]+))`, 'i'))
+  return m ? decodeXmlText(m[1] ?? m[2] ?? m[3] ?? '') : ''
+}
+
+/** 苹果 CMS 的 XML 接口（provide/vod/at/xml）：<rss><list><video>...</video></list><class><ty>...</ty></class></rss> */
+export function looksLikeMaccmsXml(text: string): boolean {
+  const t = String(text ?? '').replace(/^\uFEFF/, '').trim()
+  if (!t.startsWith('<')) return false
+  // 空搜索结果只有 <rss><list .../></rss>，没有 <video>/<class>，也要认出来
+  if (/<rss\b/i.test(t) && /<list\b/i.test(t)) return true
+  return /<list\b/i.test(t) && /<video\b|<class\b|<ty\b/i.test(t)
+}
+
+function parseMaccmsXmlPayload(text: string): ApiPayload {
+  const list: RawVod[] = []
+  const videoRe = /<video\b[^>]*>([\s\S]*?)<\/video>/gi
+  let vm: RegExpExecArray | null
+  while ((vm = videoRe.exec(text))) {
+    const block = vm[1] ?? ''
+    const id = xmlTagText(block, 'id')
+    const name = xmlTagText(block, 'name')
+    if (!id || !name) continue
+    const froms: string[] = []
+    const urls: string[] = []
+    const ddRe = /<dd\b([^>]*)>([\s\S]*?)<\/dd>/gi
+    let dm: RegExpExecArray | null
+    while ((dm = ddRe.exec(block))) {
+      const urlText = decodeXmlText(dm[2] ?? '')
+      if (!urlText) continue
+      froms.push(xmlAttr(dm[1] ?? '', 'flag') || `线路${froms.length + 1}`)
+      urls.push(urlText)
+    }
+    list.push({
+      vod_id: id,
+      vod_name: name,
+      vod_sub: xmlTagText(block, 'subname'),
+      vod_pic: xmlTagText(block, 'pic'),
+      vod_remarks: xmlTagText(block, 'note'),
+      vod_year: xmlTagText(block, 'year'),
+      vod_area: xmlTagText(block, 'area'),
+      vod_lang: xmlTagText(block, 'lang'),
+      vod_actor: xmlTagText(block, 'actor'),
+      vod_director: xmlTagText(block, 'director'),
+      vod_content: xmlTagText(block, 'des'),
+      type_name: xmlTagText(block, 'type'),
+      ...(froms.length ? { vod_play_from: froms.join('$$$'), vod_play_url: urls.join('$$$') } : {})
+    })
+  }
+  const classes: RawClass[] = []
+  const tyRe = /<ty\b([^>]*)>([\s\S]*?)<\/ty>/gi
+  let tm: RegExpExecArray | null
+  while ((tm = tyRe.exec(text))) {
+    const id = xmlAttr(tm[1] ?? '', 'id')
+    const name = decodeXmlText(tm[2] ?? '')
+    if (id && name) classes.push({ type_id: id, type_pid: '0', type_name: name })
+  }
+  return { list, class: classes }
+}
+
+/** 同一个接口可能是 JSON 也可能是 XML，按响应内容自动分流；空 XML 列表返回空数组而不是报错 */
+export function parseApiPayload(text: string): ApiPayload {
+  const clean = String(text ?? '').replace(/^\uFEFF/, '').trim()
+  if (!clean) return { list: [], class: [] }
+  if (looksLikeMaccmsXml(clean)) return parseMaccmsXmlPayload(clean)
+  return JSON.parse(clean) as ApiPayload
+}
+
 /** 站点自己的分类表（苹果CMS 的 class 数组） */
 export async function listClasses(
   site: { id: string; name: string; api: string }
 ): Promise<{ id: string; pid: string; name: string }[]> {
   const url = buildApiUrl(site.api, { ac: 'list' })
   const text = await fetchText(url, undefined, 5000)
-  const json = JSON.parse(text) as ApiPayload
+  const json = parseApiPayload(text)
   return (json.class ?? [])
     .map((c) => ({
       id: String(c.type_id ?? ''),
@@ -145,7 +238,7 @@ export async function searchSite(
   const one = async (ac: string): Promise<Vod[]> => {
     const url = buildApiUrl(site.api, { ac, wd })
     const text = await fetchText(url, undefined, timeout, retries)
-    const json = JSON.parse(text) as ApiPayload
+    const json = parseApiPayload(text)
     return (json.list ?? [])
       .map((r) => toVod(r, site.id, site.name))
       .filter((v) => v.name && v.vodId)
@@ -185,7 +278,7 @@ export async function searchSiteFast(
 ): Promise<Vod[]> {
   const url = buildApiUrl(site.api, { ac: 'videolist', wd })
   const text = await fetchText(url, undefined, timeout, 0)
-  const json = JSON.parse(text) as ApiPayload
+  const json = parseApiPayload(text)
   return (json.list ?? [])
     .map((r) => toVod(r, site.id, site.name))
     .filter((v) => v.name && v.vodId)
@@ -200,7 +293,7 @@ export async function listSite(
 ): Promise<Vod[]> {
   const url = buildApiUrl(site.api, { ac: 'detail', pg: page, t: typeId })
   const text = await fetchText(url, undefined, timeout)
-  const json = JSON.parse(text) as ApiPayload
+  const json = parseApiPayload(text)
   return (json.list ?? [])
     .map((r) => toVod(r, site.id, site.name))
     .filter((v) => v.name && v.vodId)
@@ -221,7 +314,7 @@ export async function detailSite(
     if (/abort|timeout|ETIMEDOUT/i.test(msg)) throw new Error('片源 8 秒没响应，换个片源或稍后再试')
     throw new Error(`片源请求失败：${msg || '网络异常'}`)
   }
-  const json = JSON.parse(text) as ApiPayload
+  const json = parseApiPayload(text)
   const raw = (json.list ?? [])[0]
   if (!raw) return null
   return {

@@ -14,7 +14,9 @@ import android.content.pm.PackageManager;
 import android.media.MediaMetadata;
 import android.media.session.MediaSession;
 import android.media.session.PlaybackState;
+import android.net.Uri;
 import android.os.Build;
+import android.os.PowerManager;
 import android.provider.Settings;
 import android.util.Rational;
 import android.view.Window;
@@ -218,54 +220,151 @@ public class MediaPlugin extends Plugin {
         call.resolve(r);
     }
 
-    /** 读取当前窗口亮度；没有单独设置过时回退到系统亮度（0~1） */
+    /** 系统亮度写入上限（不同厂商可能是 255 / 1023 / 4095），读取系统资源，缺省 255 */
+    private static int maxBrightnessValue(Activity act) {
+        try {
+            int resId = act.getResources().getIdentifier(
+                    "config_screenBrightnessSettingMaximum", "integer", "android");
+            if (resId > 0) {
+                int max = act.getResources().getInteger(resId);
+                if (max > 0) return max;
+            }
+        } catch (Throwable ignore) {}
+        return 255;
+    }
+
+    /** 读取系统当前屏幕亮度并归一化到 0~1（包含 0，不做 0.05 下限截断） */
+    private static float readSystemBrightness(Activity act) {
+        try {
+            int max = maxBrightnessValue(act);
+            int sys = Settings.System.getInt(
+                    act.getContentResolver(), Settings.System.SCREEN_BRIGHTNESS, Math.round(max * 0.5f));
+            return Math.max(0f, Math.min(1f, sys / (float) max));
+        } catch (Throwable t) {
+            return 0.5f;
+        }
+    }
+
+    /** 读取系统屏幕亮度 0~1；并带上是否可写系统设置，供播放页严格同步 */
     @PluginMethod
     public void getScreenBrightness(PluginCall call) {
-        float val = -1f;
         final Activity act = getActivity();
+        float val = 1f;
+        boolean canWrite = false;
         if (act != null) {
+            val = readSystemBrightness(act);
             try {
-                val = act.getWindow().getAttributes().screenBrightness;
-                if (val < 0f) {
-                    int sys = Settings.System.getInt(
-                            act.getContentResolver(), Settings.System.SCREEN_BRIGHTNESS, 128);
-                    val = sys / 255f;
-                }
-            } catch (Throwable t) {
-                val = -1f;
-            }
+                canWrite = Settings.System.canWrite(act);
+            } catch (Throwable ignore) {}
         }
-        if (val < 0f) val = 1f;
-        val = Math.max(0.05f, Math.min(1f, val));
         JSObject r = new JSObject();
-        r.put("value", (double) val);
+        r.put("value", (double) Math.max(0f, Math.min(1f, val)));
+        r.put("canWrite", canWrite);
         call.resolve(r);
     }
 
-    /** 播放页手势调设备屏幕亮度：只覆盖当前窗口亮度，退出播放页时恢复系统亮度 */
+    /**
+     * 播放页手势调屏幕亮度：直接写系统亮度（0~1 映射到系统 0~max），窗口亮度保持跟随系统。
+     * 如果还没授予 WRITE_SETTINGS，则先退回当前窗口亮度兜底并返回 synced=false，由前端引导授权。
+     */
     @PluginMethod
     public void setScreenBrightness(PluginCall call) {
         Double raw = call.getDouble("value");
         float val = raw == null ? 1f : raw.floatValue();
-        val = Math.max(0.05f, Math.min(1f, val));
+        val = Math.max(0f, Math.min(1f, val));
         final float target = val;
         final Activity act = getActivity();
-        if (act != null) {
-            act.runOnUiThread(() -> {
-                try {
-                    Window win = act.getWindow();
-                    WindowManager.LayoutParams lp = win.getAttributes();
-                    lp.screenBrightness = target;
-                    win.setAttributes(lp);
-                } catch (Throwable ignore) {}
-            });
-        }
         JSObject r = new JSObject();
+        if (act == null) {
+            r.put("ok", false);
+            r.put("synced", false);
+            r.put("canWrite", false);
+            call.resolve(r);
+            return;
+        }
+        boolean canWrite = false;
+        try {
+            canWrite = Settings.System.canWrite(act);
+        } catch (Throwable ignore) {}
+
+        if (canWrite) {
+            final int max = maxBrightnessValue(act);
+            final int targetInt = Math.max(0, Math.min(max, Math.round(target * max)));
+            boolean ok = false;
+            try {
+                // 手动调亮度时切到手动模式，和系统快捷亮度条的行为保持一致
+                Settings.System.putInt(
+                        act.getContentResolver(),
+                        Settings.System.SCREEN_BRIGHTNESS_MODE,
+                        Settings.System.SCREEN_BRIGHTNESS_MODE_MANUAL);
+                ok = Settings.System.putInt(
+                        act.getContentResolver(), Settings.System.SCREEN_BRIGHTNESS, targetInt);
+            } catch (Throwable ignore) {
+                ok = false;
+            }
+            if (ok) {
+                // 窗口不要额外覆盖亮度，严格跟随系统亮度
+                act.runOnUiThread(() -> {
+                    try {
+                        Window win = act.getWindow();
+                        WindowManager.LayoutParams lp = win.getAttributes();
+                        lp.screenBrightness = WindowManager.LayoutParams.BRIGHTNESS_OVERRIDE_NONE;
+                        win.setAttributes(lp);
+                    } catch (Throwable ignore) {}
+                });
+                r.put("ok", true);
+                r.put("synced", true);
+                r.put("canWrite", true);
+                r.put("value", (double) (targetInt / (float) max));
+                call.resolve(r);
+                return;
+            }
+        }
+
+        // 无系统设置写入权限：先用窗口亮度兜底（也允许降到 0），同时告知前端去引导授权
+        act.runOnUiThread(() -> {
+            try {
+                Window win = act.getWindow();
+                WindowManager.LayoutParams lp = win.getAttributes();
+                lp.screenBrightness = target;
+                win.setAttributes(lp);
+            } catch (Throwable ignore) {}
+        });
         r.put("ok", true);
+        r.put("synced", false);
+        r.put("canWrite", false);
+        r.put("value", (double) target);
         call.resolve(r);
     }
 
-    /** 退出播放页恢复跟随系统亮度 */
+    /** 引导用户到系统「修改系统设置」页给本应用授权，授权后才能直接调系统亮度 */
+    @PluginMethod
+    public void openWriteSettings(PluginCall call) {
+        final Activity act = getActivity();
+        boolean ok = false;
+        if (act != null) {
+            try {
+                Intent i = new Intent(Settings.ACTION_MANAGE_WRITE_SETTINGS);
+                i.setData(Uri.parse("package:" + act.getPackageName()));
+                i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                act.startActivity(i);
+                ok = true;
+            } catch (Throwable t) {
+                try {
+                    Intent i = new Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS);
+                    i.setData(Uri.parse("package:" + act.getPackageName()));
+                    i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                    act.startActivity(i);
+                    ok = true;
+                } catch (Throwable ignore) {}
+            }
+        }
+        JSObject r = new JSObject();
+        r.put("ok", ok);
+        call.resolve(r);
+    }
+
+    /** 退出播放页只清窗口亮度覆盖；系统亮度保持用户手势调好的值 */
     @PluginMethod
     public void resetScreenBrightness(PluginCall call) {
         final Activity act = getActivity();

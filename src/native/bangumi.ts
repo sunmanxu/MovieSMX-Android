@@ -248,6 +248,10 @@ function readLocal(): BangumiItem[] {
   return [...map.values()]
 }
 
+export function bangumiLocalItems(): BangumiItem[] {
+  return readLocal()
+}
+
 async function writeLocal(items: BangumiItem[]): Promise<void> {
   bgmStore.set({ items })
   await bgmStore.flush()

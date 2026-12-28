@@ -102,7 +102,7 @@ export function IpCategory({
   const [tick, setTick] = useState(0)
   const alive = useRef(true)
   const forceRef = useRef(false)
-  const ratings = useStore((s) => s.ratings)
+  const ratings = useStore((s) => (sort === 'rating' ? s.ratings : undefined))
 
   // 扫片源是慢活：先给缓存，扫的过程每 800ms 轮询一次进度，边扫边出片
   useEffect(() => {
@@ -283,8 +283,18 @@ export function IpCategory({
     window.dispatchEvent(new Event('moviesmx:ipsync'))
   }
 
-  const flat = useMemo(() => {
-    if (sort === 'series') return null
+  const { flat, ratedCount } = useMemo(() => {
+    if (sort === 'series') return { flat: null, ratedCount: 0 }
+    if (sort === 'rating' && ratings) {
+      let count = 0
+      const ranked = pool.map((v) => {
+        const score = scoreOf(v, ratings)
+        if (score > 0) count++
+        return { v, score }
+      })
+      ranked.sort((a, b) => b.score - a.score)
+      return { flat: ranked.map(({ v }) => v), ratedCount: count }
+    }
     const arr = [...pool]
     if (sort === 'timeline')
       arr.sort(
@@ -293,13 +303,10 @@ export function IpCategory({
           (a.ip?.no ?? 0) - (b.ip?.no ?? 0) ||
           (yearOf(a) || 9999) - (yearOf(b) || 9999)
       )
-    else if (sort === 'rating') arr.sort((a, b) => scoreOf(b, ratings) - scoreOf(a, ratings))
     else if (sort === 'yearNew') arr.sort((a, b) => yearOf(b) - yearOf(a))
     else arr.sort((a, b) => (yearOf(a) || 9999) - (yearOf(b) || 9999))
-    return arr
+    return { flat: arr, ratedCount: 0 }
   }, [pool, sort, ratings])
-
-  const ratedCount = pool.reduce((n, v) => n + (scoreOf(v, ratings) > 0 ? 1 : 0), 0)
   const label = owner === 'marvel' ? '漫威' : 'DC'
 
   /* 顶部工具区（重扫 + 视图切换 + 编年史筛选）统一塞进分类栏右侧的空位，

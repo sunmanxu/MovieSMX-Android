@@ -5,7 +5,7 @@ import { Icon } from '@/components/Icon'
 import { fmtBytes, fmtTime } from '@/lib/format'
 import { parseMediaName } from '@/lib/mediaParse'
 import { toast } from '@/store'
-import { setDirectPayload } from './DirectPlayer'
+import { setDirectPayload } from '@/lib/directPayload'
 
 type NasType = 'jellyfin' | 'emby' | 'plex' | 'webdav'
 

@@ -10,6 +10,9 @@ interface State {
   err: Error | null
 }
 
+/** 动态 import / 样式 chunk 加载失败（断网、更新后旧 chunk 失效） */
+const CHUNK_RE = /dynamically imported module|importing a module script failed|unable to preload css/i
+
 /**
  * 兜底：单个页面炸了只炸这个页面，别把整棵树带下去变白屏。
  *
@@ -36,6 +39,7 @@ export class ErrorBoundary extends Component<Props, State> {
   render(): ReactNode {
     const { err } = this.state
     if (!err) return this.props.children
+    const chunkFailed = CHUNK_RE.test(`${err.name} ${err.message}`)
     return (
       <div className="err-boundary">
         <div className="eb-title">这个页面出了点问题</div>
@@ -51,8 +55,18 @@ export class ErrorBoundary extends Component<Props, State> {
           >
             回首页
           </button>
-          <button type="button" className="btn" onClick={() => this.setState({ err: null })}>
-            就地重试
+          <button
+            type="button"
+            className="btn"
+            onClick={() => {
+              if (chunkFailed) {
+                window.location.reload()
+                return
+              }
+              this.setState({ err: null })
+            }}
+          >
+            {chunkFailed ? '重新加载页面' : '就地重试'}
           </button>
         </div>
       </div>

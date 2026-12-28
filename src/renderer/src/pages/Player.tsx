@@ -1,10 +1,10 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import type { CSSProperties } from 'react'
 import { useLocation, useNavigate, useParams } from 'react-router-dom'
 import Artplayer from 'artplayer'
 import Hls from 'hls.js'
 import { ScreenOrientation } from '@capacitor/screen-orientation'
-import type { DanmakuHit, DanmakuResult, PlayPayload, Vod } from '@shared/types'
+import type { DanmakuHit, DanmakuResult, PlayPayload, SiteHealth, Vod } from '@shared/types'
 import { classifyPlayFailure, parsePlayFailure } from '@shared/playError'
 import { Icon } from '@/components/Icon'
 import { Danmaku } from '@/components/Danmaku'
@@ -48,7 +48,7 @@ interface ExtraApi {
     siteId: string,
     vodId: string,
     lineIndex: number
-  ) => Promise<{ ok: boolean; reason?: string }>
+  ) => Promise<{ ok: boolean; reason?: string; width?: number; height?: number }>
 }
 
 function extraApi(): ExtraApi {
@@ -63,13 +63,21 @@ type GestureHud =
 
 type SwitchCarry = { position: number; at: number }
 
-type SourceProbeInfo = { status: 'loading' | 'ok' | 'fail'; ms?: number; error?: string }
+type SourceProbeInfo = {
+  status: 'loading' | 'ok' | 'fail'
+  ms?: number
+  error?: string
+  /** 探测时从 m3u8 RESOLUTION 解析到的真实分辨率 */
+  width?: number
+  height?: number
+}
 
 /** 起播浮层「不想等就换一个」的候选源 */
 interface QuickSourceCandidate {
   key: string
   name: string
   sub: string
+  claimed?: string
   go: () => void
   siteId: string
   vodId: string
@@ -91,6 +99,106 @@ function sourceProbeKey(
   return `${siteId}|${vodId}|${lineIndex}|${epIndex}|${o.siteId}|${o.vodId}`
 }
 
+/** 真实分辨率缩写成线路后面好读的档位 */
+function qualityLabel(width?: number, height?: number): string {
+  if (!width || !height) return ''
+  const long = Math.max(width, height)
+  if (long >= 3800) return '4K'
+  if (long >= 2500) return '2K'
+  if (long >= 1900) return '1080P'
+  if (long >= 1260) return '720P'
+  if (long >= 850) return '480P'
+  return `${width}×${height}`
+}
+
+/** 探测拿不到真实分辨率时，从站点备注/线路名里认一个“标称清晰度”兜底 */
+function claimedQuality(...parts: (string | undefined)[]): string {
+  const text = parts.filter(Boolean).join(' ')
+  const m = text.match(/(?:^|[^0-9A-Za-z])(2160P|4K|1440P|2K|1080P|720P|480P)/i)
+  return m ? m[1].toUpperCase() : ''
+}
+
+/** 兼容安卓 SiteHealth 字段的站点健康度分（0~1，无数据返回 0.6） */
+function healthScoreOf(map: Record<string, SiteHealth> | undefined, id: string): number {
+  const h = map?.[id]
+  if (!h) return 0.6
+  let s = 0.6
+  const attempts = Number(h.playAttempts) || 0
+  const hits = Number(h.playHits) || 0
+  if (attempts > 0) {
+    s = (hits + 0.5) / (attempts + 1)
+  } else if (typeof h.hitRate === 'number' && Number.isFinite(h.hitRate)) {
+    s = Math.max(0, Math.min(1, h.hitRate))
+  }
+  if (h.apiOk === false) s -= 0.25
+  if (h.playOk === false) s -= 0.25
+  if (h.autoHidden) s = Math.min(s, 0.08)
+  const ms = h.ms > 0 ? h.ms : h.playMs && h.playMs > 0 ? h.playMs : h.apiMs && h.apiMs > 0 ? h.apiMs : 0
+  if (ms > 0) {
+    if (ms <= 2500) s += 0.12
+    else if (ms <= 6000) s += 0.05
+    else if (ms >= 15000) s -= 0.15
+  }
+  const fails = Number(h.consecutiveFails) || 0
+  if (fails > 0) s -= Math.min(0.3, fails * 0.1)
+  return Math.max(0, Math.min(1, s))
+}
+
+/** 站点健康统计（成功率、首帧耗时）——放进换源条目的副标题，不占用状态位 */
+function healthStatText(h?: SiteHealth): string {
+  if (!h) return ''
+  const parts: string[] = []
+  const attempts = Number(h.playAttempts) || 0
+  const hits = Number(h.playHits) || 0
+  let pct: number | null = null
+  if (attempts > 0) pct = Math.round((hits / attempts) * 100)
+  else if (typeof h.hitRate === 'number' && Number.isFinite(h.hitRate)) {
+    pct = Math.round(Math.max(0, Math.min(1, h.hitRate)) * 100)
+  }
+  if (pct !== null) parts.push(`成功率 ${pct}%`)
+  const apiMs = Number(h.apiMs) || 0
+  if (apiMs > 0) parts.push(`测活 ${fmtProbeMs(apiMs)}`)
+  const playMs = Number(h.playMs) || 0
+  if (playMs > 0) parts.push(`首帧 ${fmtProbeMs(playMs)}`)
+  return parts.join(' · ')
+}
+
+/** 毫秒 -> 「800ms / 1.2s」 */
+function fmtProbeMs(ms?: number): string {
+  if (ms === undefined || ms === null || !Number.isFinite(ms)) return ''
+  if (ms >= 1000) return `${(ms / 1000).toFixed(1)}s`
+  return `${Math.max(0, Math.round(ms))}ms`
+}
+
+/** 换源探测的原始错误转成短原因，避免把整段英文异常塞进抽屉 */
+function describeProbeReason(raw?: string): string {
+  const text = String(raw ?? '').replace(/\s+/g, ' ').trim()
+  if (!text) return '无法播放'
+  const http = /HTTP\s*(\d{3})/i.exec(text)
+  if (http) return `HTTP ${http[1]}`
+  if (/cookie/i.test(text)) return '片源未配 Cookie'
+  if (/abort|timeout|timed out|ETIMEDOUT|超时/i.test(text)) return '连接超时'
+  if (/unable to resolve host|unknownhost|enotfound|no address associated|network is unreachable|failed to connect to internet|no route to host/i.test(text)) {
+    return '网络不可达'
+  }
+  if (/ECONNREFUSED|connection refused/i.test(text)) return '连接被拒绝'
+  if (/ECONNRESET|reset|unexpected end of stream|broken pipe/i.test(text)) return '连接被重置'
+  if (/Failed to fetch|NetworkError|fetch failed/i.test(text)) return '网络请求失败'
+  return text.length > 34 ? `${text.slice(0, 34)}…` : text
+}
+
+/**
+ * 播放/暂停统一入口：只看 video.paused / video.ended。
+ * 缓冲时 readyState 会掉到 2，Artplayer 的 playing 会误判成未播放，toggle 反而去调 play。
+ */
+function togglePlayPause(art: Artplayer | null | undefined): void {
+  if (!art) return
+  const v = art.video
+  if (!v) return
+  if (v.paused || v.ended) void art.play()
+  else art.pause()
+}
+
 /** 换线路 / 换片源后组件可能重建，用模块级变量把播放位置带过去 */
 let pendingSwitchCarry: SwitchCarry | null = null
 /** 起播浮层自动切到可播线路后，给新页面的标题带一句提示 */
@@ -105,11 +213,12 @@ const PLAYER_CTRL_ITEMS: PlayerCtrlItem[] = [
   { name: 'mxFwd80', label: '快进 80 秒', desc: '长按打开片头/片尾跳过点' },
   { name: 'mxFwd17', label: '快进 17 秒' },
   { name: 'mxDmInfo', label: '弹幕数量' },
+  { name: 'mxDmOffset', label: '弹幕时间校准', desc: '− 提前 2 秒 / 点中间归零 / + 延后 2 秒' },
   { name: 'mxDm', label: '弹幕开关' },
   { name: 'mxDmSet', label: '弹幕设置' },
   { name: 'mxDl', label: '下载', desc: '离线缓存当前剧集' },
   { name: 'mxSpeed', label: '倍速' },
-  { name: 'mxEp', label: '选集 / 换源' },
+  { name: 'mxEp', label: '选集/片源' },
   { name: 'mxRotate', label: '横竖屏切换' }
 ]
 
@@ -266,6 +375,215 @@ function fmtStatKbps(v: number | null): string {
   return `${Math.max(0, Math.round(v))} kbps`
 }
 
+/**
+ * 实时信息每秒采样独立成 memo 子组件：只刷新顶部胶囊，
+ * 不再触发整个 Player / 底栏 / 进度条每秒重渲染。
+ */
+const PlayerStats = memo(function PlayerStats({
+  art,
+  prefs,
+  opacity,
+  hudRef
+}: {
+  art: Artplayer | null
+  prefs: StatPrefs
+  opacity: number
+  hudRef: { current: HTMLDivElement | null }
+}): JSX.Element {
+  const [statData, setStatData] = useState<StatData>(EMPTY_STAT_DATA)
+  const anyPref = Object.values(prefs).some(Boolean)
+
+  useEffect(() => {
+    if (!art || !anyPref) {
+      setStatData(EMPTY_STAT_DATA)
+      return
+    }
+    let alive = true
+    let lastTs = performance.now()
+    let lastFrames: number | null = null
+    const sample = (): void => {
+      if (!alive) return
+      try {
+        const v = art.video
+        if (!v) return
+        const now = performance.now()
+        const dt = (now - lastTs) / 1000
+        lastTs = now
+        const q = typeof v.getVideoPlaybackQuality === 'function' ? v.getVideoPlaybackQuality() : null
+        const frames = q ? q.totalVideoFrames : null
+        let fps: number | null = null
+        if (!art.playing) {
+          fps = 0
+          lastFrames = frames
+        } else if (frames != null) {
+          if (lastFrames != null && dt > 0.2) {
+            fps = Math.max(0, (frames - lastFrames) / dt)
+          }
+          lastFrames = frames
+        }
+        let buf = 0
+        try {
+          const ranges = v.buffered
+          for (let i = 0; i < ranges.length; i++) {
+            if (ranges.start(i) <= v.currentTime + 0.25 && ranges.end(i) >= v.currentTime) {
+              buf = Math.max(0, ranges.end(i) - v.currentTime)
+              break
+            }
+          }
+        } catch {
+          /* ignore */
+        }
+        const hls = (art as unknown as { __hls?: Hls }).__hls
+        let kbps: number | null = null
+        let levelIdx = 0
+        let levelCount = 0
+        let levelHeight = 0
+        let speedKbps: number | null = null
+        let latency: number | null = null
+        if (hls) {
+          const idx =
+            hls.currentLevel >= 0
+              ? hls.currentLevel
+              : hls.loadLevel >= 0
+                ? hls.loadLevel
+                : hls.nextLevel
+          levelCount = hls.levels?.length ?? 0
+          const lv = idx >= 0 ? hls.levels?.[idx] : undefined
+          if (lv) {
+            levelIdx = idx + 1
+            levelHeight = lv.height || 0
+            if (lv.bitrate > 0) kbps = lv.bitrate / 1000
+          }
+          if (kbps == null) {
+            const br = hls.levels?.[idx]?.bitrate || hls.bandwidthEstimate || 0
+            if (br > 0) kbps = br / 1000
+          }
+          if (hls.bandwidthEstimate > 0) speedKbps = hls.bandwidthEstimate / 1000
+          try {
+            if (hls.levels?.[0]?.details?.live && Number.isFinite(hls.latency)) {
+              latency = Math.max(0, hls.latency)
+            }
+          } catch {
+            /* ignore */
+          }
+        }
+        setStatData({
+          fps,
+          kbps,
+          width: v.videoWidth || 0,
+          height: v.videoHeight || 0,
+          levelIdx,
+          levelCount,
+          levelHeight,
+          buffer: buf,
+          dropped: q?.droppedVideoFrames ?? 0,
+          speedKbps,
+          latency
+        })
+      } catch {
+        /* 播放器销毁中，忽略 */
+      }
+    }
+    sample()
+    const timer = window.setInterval(sample, 1000)
+    return () => {
+      alive = false
+      window.clearInterval(timer)
+    }
+  }, [art, anyPref])
+
+  const hasContent =
+    prefs.fps ||
+    prefs.bitrate ||
+    prefs.resolution ||
+    prefs.buffer ||
+    prefs.speed ||
+    prefs.quality ||
+    prefs.dropped ||
+    (prefs.live && statData.latency != null)
+
+  return (
+    <div
+      className={`player-stats${hasContent ? '' : ' is-empty'}`}
+      ref={hudRef}
+      style={{ opacity }}
+      aria-label="实时信息"
+      aria-hidden={!hasContent}
+    >
+      {prefs.fps ? (
+        <div className="pb-stats-row">
+          <span>
+            帧数{' '}
+            <b>
+              {statData.fps == null
+                ? '—'
+                : statData.fps >= 10
+                  ? String(Math.round(statData.fps))
+                  : statData.fps.toFixed(1)}
+            </b>
+          </span>
+        </div>
+      ) : null}
+      {prefs.bitrate ? (
+        <div className="pb-stats-row">
+          <span>
+            码率 <b>{fmtStatKbps(statData.kbps)}</b>
+          </span>
+        </div>
+      ) : null}
+      {prefs.resolution ? (
+        <div className="pb-stats-row">
+          <span>
+            分辨率 <b>{statData.width > 0 && statData.height > 0 ? `${statData.width}×${statData.height}` : '—'}</b>
+          </span>
+        </div>
+      ) : null}
+      {prefs.buffer ? (
+        <div className="pb-stats-row">
+          <span>
+            缓冲 <b>{statData.buffer.toFixed(1)}s</b>
+          </span>
+        </div>
+      ) : null}
+      {prefs.speed ? (
+        <div className="pb-stats-row">
+          <span>
+            网速 <b>{fmtStatKbps(statData.speedKbps)}</b>
+          </span>
+        </div>
+      ) : null}
+      {prefs.quality ? (
+        <div className="pb-stats-row">
+          <span>
+            档位{' '}
+            <b>
+              {statData.levelCount > 1 && statData.levelIdx > 0
+                ? `${statData.levelIdx}/${statData.levelCount}${
+                    statData.levelHeight ? ` · ${statData.levelHeight}P` : ''
+                  }`
+                : '—'}
+            </b>
+          </span>
+        </div>
+      ) : null}
+      {prefs.dropped ? (
+        <div className="pb-stats-row">
+          <span>
+            掉帧 <b>{statData.dropped}</b>
+          </span>
+        </div>
+      ) : null}
+      {prefs.live && statData.latency != null ? (
+        <div className="pb-stats-row">
+          <span>
+            直播延迟 <b>{statData.latency.toFixed(1)}s</b>
+          </span>
+        </div>
+      ) : null}
+    </div>
+  )
+})
+
 /** 其它片源分批追加：只增不删，避免后续批次/最终收口把已有候选冲掉 */
 function mergeOtherSources(prev: Vod[], next: Vod[]): Vod[] {
   if (!next.length) return prev
@@ -285,7 +603,7 @@ const clampNum = (v: number, lo: number, hi: number): number => Math.min(hi, Mat
 function readStoredBrightness(): number {
   try {
     const n = Number(localStorage.getItem(BRIGHT_KEY))
-    if (Number.isFinite(n) && n >= 0.05 && n <= 1) return n
+    if (Number.isFinite(n) && n >= 0 && n <= 1) return n
   } catch {
     /* ignore */
   }
@@ -679,6 +997,11 @@ function ctlHtml(icon: keyof typeof ICON_PATH, label: string): string {
   return `<span class="mx-ctl">${svg}<span class="mx-ctl-txt">${label}</span></span>`
 }
 
+/** 纯文字控制项（选集/片源）：没有左侧图标，窄屏也只缩字号不隐藏文字 */
+function ctlTextHtml(label: string): string {
+  return `<span class="mx-ctl mx-ctl-text-only"><span class="mx-ctl-txt">${label}</span></span>`
+}
+
 /** 倍速档位与临时长按手势 */
 const PLAY_RATES = [0.1, 0.5, 1, 3, 5] as const
 const RATE_KEY = 'smx.playbackRate'
@@ -777,6 +1100,110 @@ function dmInfoHtml(dm: DanmakuResult | null, dmOn: boolean): string {
   return `<span class="mx-dm-info${dmOn ? '' : ' off'}">本集共有 ${dm.count} 条弹幕${src}</span>`
 }
 
+/** 弹幕时间校准：步进 2 秒，正数=延后，负数=提前，限制在 ±120 秒 */
+const DM_DELAY_STEP = 2
+const DM_DELAY_MAX = 120
+
+function clampDmDelay(sec: number): number {
+  if (!Number.isFinite(sec)) return 0
+  return Math.max(-DM_DELAY_MAX, Math.min(DM_DELAY_MAX, Math.round(sec)))
+}
+
+function dmDelayLabel(sec: number): string {
+  const v = clampDmDelay(sec)
+  if (v === 0) return '0s'
+  return v > 0 ? `延后 ${v}s` : `提前 ${-v}s`
+}
+
+function dmDelayHtml(sec: number): string {
+  const v = clampDmDelay(sec)
+  const label = dmDelayLabel(v)
+  return (
+    `<span class="mx-ctl"><span class="mx-dmo${v !== 0 ? ' on' : ''}" role="group" aria-label="弹幕时间校准">` +
+    `<button type="button" class="mx-dmo-btn mx-dmo-minus" data-dmo="minus" aria-label="弹幕提前 2 秒" title="弹幕提前 2 秒（偏移减 2 秒）">−</button>` +
+    `<button type="button" class="mx-dmo-btn mx-dmo-mid" data-dmo="reset" aria-label="弹幕时间校准：${label}，点按归零" title="${v === 0 ? '弹幕时间已归位（0s）' : `当前${label}，点按归零`}">${label}</button>` +
+    `<button type="button" class="mx-dmo-btn mx-dmo-plus" data-dmo="plus" aria-label="弹幕延后 2 秒" title="弹幕延后 2 秒（偏移加 2 秒）">+</button>` +
+    `</span></span>`
+  )
+}
+
+function syncDmDelayCtl(host: HTMLElement | null | undefined, sec: number): void {
+  if (!host) return
+  const v = clampDmDelay(sec)
+  const label = dmDelayLabel(v)
+  const pill = host.querySelector<HTMLElement>('.mx-dmo')
+  if (pill) pill.classList.toggle('on', v !== 0)
+  const mid = host.querySelector<HTMLElement>('.mx-dmo-mid')
+  if (mid) {
+    mid.textContent = label
+    mid.setAttribute('aria-label', `弹幕时间校准：${label}，点按归零`)
+    mid.setAttribute('title', v === 0 ? '弹幕时间已归位（0s）' : `当前${label}，点按归零`)
+  }
+  host.querySelector<HTMLElement>('.mx-dmo-minus')?.classList.toggle('at-limit', v <= -DM_DELAY_MAX)
+  host.querySelector<HTMLElement>('.mx-dmo-plus')?.classList.toggle('at-limit', v >= DM_DELAY_MAX)
+}
+
+/** 面板里的数字输入：输入过程中保留草稿，避免 10~80 的 min 把「15」第一下就夹成 10 */
+function DmxNumberInput(props: {
+  value: number
+  min: number
+  max: number
+  step?: number
+  onChange: (v: number) => void
+}): JSX.Element {
+  const { value, min, max, step = 1, onChange } = props
+  const [draft, setDraft] = useState(String(value))
+  const focusedRef = useRef(false)
+  useEffect(() => {
+    if (!focusedRef.current) setDraft(String(value))
+  }, [value])
+  const clamp = (n: number): number => Math.max(min, Math.min(max, Math.round(n)))
+  const push = (raw: string, final: boolean): void => {
+    if (raw.trim() === '') {
+      if (final) setDraft(String(clamp(value)))
+      return
+    }
+    const n = Number(raw)
+    if (!Number.isFinite(n)) return
+    if (final) {
+      const c = clamp(n)
+      setDraft(String(c))
+      if (c !== value) onChange(c)
+      return
+    }
+    // 输入中途只提交已经落在合法区间的数，像先敲「1」再敲「5」不会被夹成 10
+    if (n >= min && n <= max) {
+      const c = Math.round(n)
+      if (c !== value) onChange(c)
+    }
+  }
+  return (
+    <input
+      className="dms-input dmx-num"
+      type="number"
+      min={min}
+      max={max}
+      step={step}
+      value={draft}
+      onFocus={(e) => {
+        focusedRef.current = true
+        setDraft(e.target.value)
+      }}
+      onChange={(e) => {
+        setDraft(e.target.value)
+        push(e.target.value, false)
+      }}
+      onBlur={(e) => {
+        focusedRef.current = false
+        push(e.target.value, true)
+      }}
+      onKeyDown={(e) => {
+        if (e.key === 'Enter') (e.target as HTMLInputElement).blur()
+      }}
+    />
+  )
+}
+
 /** 面板里的一条滑杆设置 */
 function DmxSlider(props: {
   label: string
@@ -817,6 +1244,7 @@ export function Player(): JSX.Element {
   const { siteId = '', vodId = '', line = '0', ep = '0' } = useParams()
   const lineIndex = Number(line) || 0
   const epIndex = Number(ep) || 0
+  const playRouteKey = `${siteId}|${vodId}|${lineIndex}|${epIndex}`
   const navigate = useNavigate()
   /** 片名可以从 URL 带过来：源站整个挂了也有名字去别的站找 */
   const nameFromUrl = new URLSearchParams(useLocation().search).get('n') ?? ''
@@ -833,21 +1261,43 @@ export function Player(): JSX.Element {
   const [others, setOthers] = useState<Vod[]>([])
   /** 换片源面板：各站点对当前集的实测结果，key 含当前站点/集数/候选站点 */
   const [sourceProbes, setSourceProbes] = useState<Record<string, SourceProbeInfo>>({})
-  const sourceProbeCacheRef = useRef<Map<string, { at: number; info: SourceProbeInfo }>>(new Map())
   const [sourceProbeTick, setSourceProbeTick] = useState(0)
+  /** 每打开一次换片源抽屉就开新一轮实时测速，不复用上一轮缓存 */
+  const sourceProbeRunRef = useRef(0)
+  const sourceProbeActiveRef = useRef<Set<string>>(new Set())
+  const sourceProbeDoneRef = useRef<Set<string>>(new Set())
+  const sourceProbeQueueRef = useRef<{ vod: Vod; key: string }[]>([])
+  const sourceProbeWorkersRef = useRef(0)
   /** 起播浮层备选源的可播性探测结果，key = siteId|vodId|lineIndex */
   const [quickProbes, setQuickProbes] = useState<Record<string, SourceProbeInfo>>({})
   const quickProbeCacheRef = useRef<Map<string, { at: number; info: SourceProbeInfo }>>(new Map())
   /** 当前 payload 属于哪次路由请求，避免换站点时拿上一站的探测结果误切 */
   const payloadRouteRef = useRef('')
-  /** 起播浮层的自动切换状态：同一集最多自动切 3 次，已试过的候选不再选 */
-  const quickAutoRef = useRef<{
-    titleSig: string
-    prepKey: string
-    startAt: number
-    count: number
-    tried: Set<string>
-  }>({ titleSig: '', prepKey: '', startAt: 0, count: 0, tried: new Set() })
+  /** 站点健康度账本：绿色候选排序时按站点健康度分排序 */
+  const [siteHealth, setSiteHealth] = useState<Record<string, SiteHealth>>({})
+  /** 3 秒宽限到点时读取最新最优的绿色候选 */
+  const quickGreenRef = useRef<{ name: string; go: () => void; routeKey: string }[]>([])
+  /** 当前路由已经自动切过一次，等换路由后重新获得机会 */
+  const quickAutoSwappedRef = useRef(false)
+  /** 同一轮卡顿里已经尝试过的线路，跨自动换源保留，避免几个慢源之间来回循环 */
+  const quickAutoTriedRef = useRef<Set<string>>(new Set())
+  useEffect(() => {
+    let alive = true
+    void window.api.subs
+      .health()
+      .then((list) => {
+        if (!alive) return
+        const map: Record<string, SiteHealth> = {}
+        for (const h of list || []) if (h?.id) map[h.id] = h
+        setSiteHealth(map)
+      })
+      .catch(() => {
+        /* 读不到健康度时按默认 0.6 排序 */
+      })
+    return () => {
+      alive = false
+    }
+  }, [])
   const [art, setArt] = useState<Artplayer | null>(null)
   const [dm, setDm] = useState<DanmakuResult | null>(null)
   const [error, setError] = useState('')
@@ -906,6 +1356,35 @@ export function Player(): JSX.Element {
   const introDoneRef = useRef(false)
   const outroDoneRef = useRef(false)
   const hintTimerRef = useRef(0)
+  /** 弹幕时间校准偏移：正数=整体延后，负数=整体提前；不持久化，切集/线路/片源自动归零 */
+  const [dmDelay, setDmDelay] = useState(0)
+  const dmDelayRef = useRef(0)
+  const dmDelayHintTimerRef = useRef(0)
+  const applyDmDelay = (next: number, note = true): void => {
+    const v = clampDmDelay(next)
+    dmDelayRef.current = v
+    setDmDelay(v)
+    syncDmDelayCtl(ctlEl('mxDmOffset'), v)
+    if (note) {
+      const msg = v === 0 ? '弹幕时间已归位' : v > 0 ? `弹幕延后 ${v} 秒` : `弹幕提前 ${-v} 秒`
+      window.clearTimeout(dmDelayHintTimerRef.current)
+      window.clearTimeout(hintTimerRef.current)
+      setHint(msg)
+      dmDelayHintTimerRef.current = window.setTimeout(() => setHint(''), 3000)
+    }
+  }
+  const nudgeDmDelay = (delta: number): void => {
+    applyDmDelay(dmDelayRef.current + delta)
+  }
+  const resetDmDelay = (): void => {
+    applyDmDelay(0)
+  }
+  useEffect(() => {
+    dmDelayRef.current = 0
+    setDmDelay(0)
+    syncDmDelayCtl(ctlEl('mxDmOffset'), 0)
+    window.clearTimeout(dmDelayHintTimerRef.current)
+  }, [siteId, vodId, lineIndex, epIndex])
   const [titleMem, setTitleMem] = useState<TitleMem>({})  /** 悬浮齿轮：只收纳零碎播放按钮，固定在右下角 */
   const [gearOpen, setGearOpen] = useState(false)
   const [hiddenCtrls, setHiddenCtrls] = useState<Set<string>>(() => readHiddenCtrls())
@@ -914,19 +1393,8 @@ export function Player(): JSX.Element {
   /** 实时信息八项独立开关（全局记忆，跨剧沿用） */
   const [statPrefs, setStatPrefs] = useState<StatPrefs>(readStatPrefs)
   const [statOpacity, setStatOpacity] = useState<number>(readStatOpacity)
-  const [statData, setStatData] = useState<StatData>(EMPTY_STAT_DATA)
   const statsRef = useRef<HTMLDivElement | null>(null)
   const anyStat = Object.values(statPrefs).some(Boolean)
-  const showStats =
-    anyStat &&
-    (statPrefs.fps ||
-      statPrefs.bitrate ||
-      statPrefs.resolution ||
-      statPrefs.buffer ||
-      statPrefs.speed ||
-      statPrefs.quality ||
-      statPrefs.dropped ||
-      (statPrefs.live && statData.latency != null))
   /** 外挂字幕 */
   const [subCues, setSubCues] = useState<SubtitleCue[]>([])
   const [subName, setSubName] = useState('')
@@ -958,106 +1426,6 @@ export function Player(): JSX.Element {
       }
     }
   }, [settings.bufferSec, art])
-
-  /* 实时信息：每秒采一次 */
-  useEffect(() => {
-    if (!art || !anyStat) {
-      setStatData(EMPTY_STAT_DATA)
-      return
-    }
-    let alive = true
-    let lastTs = performance.now()
-    let lastFrames: number | null = null
-    const sample = (): void => {
-      if (!alive) return
-      try {
-        const v = art.video
-        if (!v) return
-        const now = performance.now()
-        const dt = (now - lastTs) / 1000
-        lastTs = now
-        const q = typeof v.getVideoPlaybackQuality === 'function' ? v.getVideoPlaybackQuality() : null
-        const frames = q ? q.totalVideoFrames : null
-        let fps: number | null = null
-        if (!art.playing) {
-          fps = 0
-          lastFrames = frames
-        } else if (frames != null) {
-          if (lastFrames != null && dt > 0.2) {
-            fps = Math.max(0, (frames - lastFrames) / dt)
-          }
-          lastFrames = frames
-        }
-        let buf = 0
-        try {
-          const ranges = v.buffered
-          for (let i = 0; i < ranges.length; i++) {
-            if (ranges.start(i) <= v.currentTime + 0.25 && ranges.end(i) >= v.currentTime) {
-              buf = Math.max(0, ranges.end(i) - v.currentTime)
-              break
-            }
-          }
-        } catch {
-          /* ignore */
-        }
-        const hls = (art as unknown as { __hls?: Hls }).__hls
-        let kbps: number | null = null
-        let levelIdx = 0
-        let levelCount = 0
-        let levelHeight = 0
-        let speedKbps: number | null = null
-        let latency: number | null = null
-        if (hls) {
-          const idx =
-            hls.currentLevel >= 0
-              ? hls.currentLevel
-              : hls.loadLevel >= 0
-                ? hls.loadLevel
-                : hls.nextLevel
-          levelCount = hls.levels?.length ?? 0
-          const lv = idx >= 0 ? hls.levels?.[idx] : undefined
-          if (lv) {
-            levelIdx = idx + 1
-            levelHeight = lv.height || 0
-            if (lv.bitrate > 0) kbps = lv.bitrate / 1000
-          }
-          if (kbps == null) {
-            const br = hls.levels?.[idx]?.bitrate || hls.bandwidthEstimate || 0
-            if (br > 0) kbps = br / 1000
-          }
-          if (hls.bandwidthEstimate > 0) speedKbps = hls.bandwidthEstimate / 1000
-          try {
-            if (hls.levels?.[0]?.details?.live && Number.isFinite(hls.latency)) {
-              latency = Math.max(0, hls.latency)
-            }
-          } catch {
-            /* ignore */
-          }
-        }
-        setStatData({
-          fps,
-          kbps,
-          width: v.videoWidth || 0,
-          height: v.videoHeight || 0,
-          levelIdx,
-          levelCount,
-          levelHeight,
-          buffer: buf,
-          dropped: q?.droppedVideoFrames ?? 0,
-          speedKbps,
-          latency
-        })
-      } catch {
-        /* 播放器销毁中，忽略 */
-      }
-    }
-    sample()
-    const timer = window.setInterval(sample, 1000)
-    return () => {
-      alive = false
-      window.clearInterval(timer)
-    }
-  }, [art, anyStat])
 
   const toggleStat = (key: StatKey): void => {
     setStatPrefs((prev) => {
@@ -1139,7 +1507,7 @@ export function Player(): JSX.Element {
       portraitPhone.removeEventListener?.('change', update)
       landscapePhone.removeEventListener?.('change', update)
     }
-  }, [showStats, statPrefs, landscape])
+  }, [anyStat, statPrefs, landscape])
 
   const rotateLockedRef = useRef(false)
   const rotateBusyRef = useRef(false)
@@ -1260,6 +1628,10 @@ export function Player(): JSX.Element {
   }, [])
   const stageRef = useRef<HTMLDivElement>(null)
   const artRef = useRef<Artplayer | null>(null)
+  /** 当前 art 对应的路由；换源后旧播放器还没销毁时，避免把进度带到旧 art 上消耗掉 */
+  const artRouteRef = useRef('')
+  /** 进换源前读历史进度的兜底，自动换源回调闭包不新鲜时也能拿到 */
+  const savedPosRef = useRef(0)
   const lastSaveRef = useRef(0)
   /** 注入到 Artplayer 控制条里的四个按钮 */
   const ctlRef = useRef<Record<string, HTMLElement | undefined>>({})
@@ -1620,6 +1992,7 @@ export function Player(): JSX.Element {
     }
     return null
   }, [history, resSiteId, resVodId, lineIndex, epIndex])
+  savedPosRef.current = Number(saved?.position) || 0
 
   /* ---------------- 自动换源 ----------------
    * 片源挂着不动是最难受的体验：进来先黑屏、等半天、再手动点重试、再手动去「换片源」。
@@ -1634,20 +2007,36 @@ export function Player(): JSX.Element {
   const autoSwapNavRef = useRef(false)
   /** 换源前记下播到第几秒，新源接着播 */
   const carryRef = useRef(0)
-  /** 手动换线路 / 换片源前调用：把当前播放秒数带给下一个播放页 */
+  /**
+   * 手动换线路 / 换片源、起播页换线路、自动换源前调用：
+   * - 能读到当前播放秒数就用当前秒数；
+   * - 读不到（失败源 currentTime=0/NaN）时保留已经记下的进度，实在没有才退回历史记录里的旧进度；
+   * - 绝不把已有进度覆盖成 0。
+   */
   const rememberForSwitch = (): void => {
-    const a = artRef.current
-    const t = a?.video?.currentTime ?? 0
-    const pos = Number.isFinite(t) && t > 1 ? Math.floor(t) : Math.floor(carryRef.current || 0)
-    if (pos > 1) {
+    const raw = Number(artRef.current?.video?.currentTime ?? NaN)
+    if (Number.isFinite(raw) && raw > 1) {
+      const pos = Math.floor(raw)
       carryRef.current = pos
       pendingSwitchCarry = { position: pos, at: Date.now() }
-    } else {
-      carryRef.current = 0
-      pendingSwitchCarry = null
+      return
+    }
+    const pendingPos =
+      pendingSwitchCarry && Date.now() - pendingSwitchCarry.at < 30_000 ? pendingSwitchCarry.position : 0
+    const existing = carryRef.current > 1 ? carryRef.current : pendingPos > 1 ? pendingPos : 0
+    if (existing > 1) {
+      carryRef.current = existing
+      pendingSwitchCarry = { position: existing, at: Date.now() }
+      return
+    }
+    const hist = Math.floor(savedPosRef.current || 0)
+    if (hist > 5) {
+      carryRef.current = hist
+      pendingSwitchCarry = { position: hist, at: Date.now() }
     }
   }
   const switchLine = (li: number): void => {
+    if (drawer) setDrawer(false)
     if (li === lineIndex) return
     const target = lines[li]
     if (!target || !target.episodes?.length) return
@@ -1658,6 +2047,7 @@ export function Player(): JSX.Element {
     })
   }
   const switchOtherSite = (o: Vod): void => {
+    setDrawer(false)
     const nm = detail?.name || nameFromUrl
     rememberForSwitch()
     navigate(
@@ -1668,58 +2058,47 @@ export function Player(): JSX.Element {
     )
   }
   const resetSourceProbes = (): void => {
-    const keys = others.map((o) => sourceProbeKey(siteId, vodId, lineIndex, epIndex, o))
-    keys.forEach((key) => sourceProbeCacheRef.current.delete(key))
-    setSourceProbes((prev) => {
-      const next = { ...prev }
-      keys.forEach((key) => delete next[key])
-      return next
-    })
+    sourceProbeRunRef.current += 1
+    sourceProbeActiveRef.current.clear()
+    sourceProbeDoneRef.current.clear()
+    sourceProbeQueueRef.current = []
+    sourceProbeWorkersRef.current = 0
+    setSourceProbes({})
     setSourceProbeTick((n) => n + 1)
   }
-  const renderSourceProbe = (o: Vod): JSX.Element | null => {
-    const info = sourceProbes[sourceProbeKey(siteId, vodId, lineIndex, epIndex, o)]
-    if (!info) return null
-    if (info.status === 'loading') {
-      return (
-        <span className="source-probe is-loading">
-          <i className="sp-dot" />
-          检测中…
-        </span>
-      )
-    }
-    if (info.status === 'fail') {
-      return (
-        <span className="source-probe is-bad" title={info.error || '当前线路无法播放'}>
-          <i className="sp-dot" />
-          不可播
-        </span>
-      )
-    }
-    const ms = Math.max(0, Math.round(info.ms ?? 0))
-    const slow = ms > 2000
-    return (
-      <span
-        className={`source-probe ${slow ? 'is-slow' : 'is-good'}`}
-        title={slow ? '可以播放，但响应偏慢' : '可以播放'}
-      >
-        <i className="sp-dot" />
-        {slow ? '较慢' : '可播'} · {ms}ms
-      </span>
-    )
-  }
-  // 换片源排序：可播 → 检测中/未检测 → 不可播，同档保持原来的顺序，探测结果回来自动往前挪
+  // 换片源排序：当前源单独置顶渲染；其余 可播（耗时从快到慢）→ 测速中 → 不可播，同档保持原顺序
   const orderedOthers = useMemo(() => {
-    const rankOf = (o: Vod): number => {
-      const info = sourceProbes[sourceProbeKey(siteId, vodId, lineIndex, epIndex, o)]
-      if (info?.status === 'ok') return 0
-      if (info?.status === 'fail') return 2
-      return 1
+    const seenKeys = new Set<string>()
+    for (const g of history) {
+      for (const it of g.items) seenKeys.add(`${it.siteId}|${it.vodId}`)
     }
-    return others
-      .map((o, i) => ({ o, i, rank: rankOf(o) }))
-      .sort((a, b) => a.rank - b.rank || a.i - b.i)
-  }, [others, sourceProbes, siteId, vodId, lineIndex, epIndex])
+    const rows = others
+      .filter((o) => !(o.siteId === siteId && o.vodId === vodId))
+      .map((o, i) => {
+        const key = sourceProbeKey(siteId, vodId, lineIndex, epIndex, o)
+        const info = sourceProbes[key]
+        const status = info?.status ?? 'loading'
+        const rank = status === 'ok' ? 0 : status === 'fail' ? 2 : 1
+        const ms = status === 'ok' && typeof info?.ms === 'number' ? info.ms : Number.POSITIVE_INFINITY
+        const hs = healthScoreOf(siteHealth, o.siteId)
+        return { o, i, key, info, status, rank, ms, hs, seen: seenKeys.has(`${o.siteId}|${o.vodId}`) }
+      })
+    return rows.sort((a, b) => {
+      if (a.rank !== b.rank) return a.rank - b.rank
+      // 可播档先按本次实时测速耗时；测速中/不可播档按上次测活的连通性与耗时参与排序
+      if (a.rank === 0 && a.ms !== b.ms) return a.ms - b.ms
+      if (a.rank !== 0 && b.hs !== a.hs) return b.hs - a.hs
+      if (a.rank === 2) {
+        const am = Number(a.info?.ms) || 0
+        const bm = Number(b.info?.ms) || 0
+        if (am !== bm) return am - bm
+      }
+      return a.i - b.i
+    })
+  }, [others, sourceProbes, history, siteId, vodId, lineIndex, epIndex, siteHealth])
+  const srcProbedCount = orderedOthers.filter((x) => x.status !== 'loading').length
+  const srcOkCount = orderedOthers.filter((x) => x.status === 'ok').length
+  const srcProbing = srcProbedCount < orderedOthers.length
   const swapMeta = useRef({
     others: [] as Vod[],
     siteId,
@@ -1874,48 +2253,78 @@ export function Player(): JSX.Element {
     }
   }, [siteId, vodId, retryTick])
 
-  /* 换片源面板：在后台并发实测每个候选站点当前集能否播放，以及整条链路耗时 */
+  /* 换片源面板：每次打开都实时重测所有候选站点当前集，并发 3 路，不用上一轮缓存 */
+  const srcDrawerOpen = drawer && tab === 'src'
   useEffect(() => {
-    if (!drawer || tab !== 'src' || !others.length) return
+    sourceProbeRunRef.current += 1
+    sourceProbeActiveRef.current.clear()
+    sourceProbeDoneRef.current.clear()
+    sourceProbeQueueRef.current = []
+    sourceProbeWorkersRef.current = 0
+    if (!srcDrawerOpen) return
+    setSourceProbes({})
+    return () => {
+      sourceProbeRunRef.current += 1
+      sourceProbeActiveRef.current.clear()
+      sourceProbeDoneRef.current.clear()
+      sourceProbeQueueRef.current = []
+      sourceProbeWorkersRef.current = 0
+    }
+  }, [srcDrawerOpen, siteId, vodId, lineIndex, epIndex])
+
+  useEffect(() => {
+    if (!srcDrawerOpen) return
     const probe = extraApi().probeSource
     if (!probe) return
-    let alive = true
-    if (sourceProbeCacheRef.current.size > 200) sourceProbeCacheRef.current.clear()
-    const queue = others.map((o) => ({
-      vod: o,
-      key: sourceProbeKey(siteId, vodId, lineIndex, epIndex, o)
-    }))
+    const run = sourceProbeRunRef.current
+    const fresh: Record<string, SourceProbeInfo> = {}
+    for (const o of others) {
+      if (o.siteId === siteId && o.vodId === vodId) continue
+      const key = sourceProbeKey(siteId, vodId, lineIndex, epIndex, o)
+      if (sourceProbeActiveRef.current.has(key) || sourceProbeDoneRef.current.has(key)) continue
+      sourceProbeActiveRef.current.add(key)
+      sourceProbeQueueRef.current.push({ vod: o, key })
+      fresh[key] = { status: 'loading' }
+    }
+    if (Object.keys(fresh).length) setSourceProbes((prev) => ({ ...prev, ...fresh }))
+    if (!sourceProbeQueueRef.current.length) return
     const worker = async (): Promise<void> => {
-      for (;;) {
-        if (!alive) return
-        const item = queue.shift()
-        if (!item) return
-        const cached = sourceProbeCacheRef.current.get(item.key)
-        if (cached && Date.now() - cached.at < 90_000) {
-          setSourceProbes((prev) => ({ ...prev, [item.key]: cached.info }))
-          continue
+      try {
+        for (;;) {
+          if (run !== sourceProbeRunRef.current) return
+          const item = sourceProbeQueueRef.current.shift()
+          if (!item) return
+          let res: { ok: boolean; ms?: number; error?: string; blocked?: boolean }
+          try {
+            res = await probe(item.vod, lineIndex, epIndex)
+          } catch (e) {
+            res = { ok: false, error: String((e as Error)?.message ?? e) }
+          }
+          if (run !== sourceProbeRunRef.current) return
+          const info: SourceProbeInfo = res.ok
+            ? { status: 'ok', ms: res.ms }
+            : { status: 'fail', ms: res.ms, error: res.error || '不能播放' }
+          sourceProbeActiveRef.current.delete(item.key)
+          sourceProbeDoneRef.current.add(item.key)
+          setSourceProbes((prev) => ({ ...prev, [item.key]: info }))
         }
-        setSourceProbes((prev) => ({ ...prev, [item.key]: { status: 'loading' } }))
-        let res: { ok: boolean; ms?: number; error?: string; blocked?: boolean }
-        try {
-          res = await probe(item.vod, lineIndex, epIndex)
-        } catch (e) {
-          res = { ok: false, error: String((e as Error)?.message ?? e) }
+      } finally {
+        if (run === sourceProbeRunRef.current) {
+          sourceProbeWorkersRef.current = Math.max(0, sourceProbeWorkersRef.current - 1)
+          // 同轮里候选站点可能分批到达，空出并发槽就补上
+          while (sourceProbeWorkersRef.current < 3 && sourceProbeQueueRef.current.length > 0) {
+            sourceProbeWorkersRef.current += 1
+            void worker()
+          }
         }
-        if (!alive) return
-        const info: SourceProbeInfo = res.ok
-          ? { status: 'ok', ms: res.ms }
-          : { status: 'fail', ms: res.ms, error: res.error || '不能播放' }
-        sourceProbeCacheRef.current.set(item.key, { at: Date.now(), info })
-        setSourceProbes((prev) => ({ ...prev, [item.key]: info }))
       }
     }
-    const lanes = Math.min(4, queue.length)
-    void Promise.all(Array.from({ length: lanes }, () => worker()))
-    return () => {
-      alive = false
+    const need = Math.min(3 - sourceProbeWorkersRef.current, sourceProbeQueueRef.current.length)
+    for (let i = 0; i < need; i++) {
+      sourceProbeWorkersRef.current += 1
+      void worker()
     }
-  }, [drawer, tab, others, siteId, vodId, lineIndex, epIndex, sourceProbeTick])
+  }, [srcDrawerOpen, others, siteId, vodId, lineIndex, epIndex, sourceProbeTick])
 
   /* 换片源过来时集数可能对不上（对面只有 12 集），越界就落到最后一集 */
   useEffect(() => {
@@ -1943,42 +2352,43 @@ export function Player(): JSX.Element {
     setDm(null)
 
     /**
-     * 刚开软件那一会儿弹幕服务还在起，第一次请求经常落空；
-     * 落空就退几秒重来，最多 3 轮，别让新装机的人一进来就以为没弹幕。
+     * 刚开软件那一会儿弹幕服务还在起，只有服务没响应/网络超时这类临时失败才退一会儿重来；
+     * 明确查不到这部片就立即结束，别让人对着“加载中”白等几十秒。
      */
+    const transientDmError = (msg: string): boolean =>
+      /没响应|连不上|超时|timeout|timed out|abort|network|failed to fetch/i.test(msg)
     const pull = (): void => {
       window.api
-        .danmaku(name, epLabel, epIndex)
+        .danmaku(name, epLabel, epIndex, {
+          year: detail?.year,
+          typeName: detail?.typeName,
+          classes: detail?.classes,
+          alias: detail?.sub
+        })
         .then((r) => {
           if (!alive) return
           if (r.ok) {
             setDm(r)
             return
           }
-          if (tries < 3) {
+          if (transientDmError(String(r.error ?? '')) && tries < 2) {
             tries += 1
-            timer = window.setTimeout(pull, 3000 * tries)
+            timer = window.setTimeout(pull, 1500 * tries)
             return
           }
           setDm(r)
           // 开着弹幕却啥也没拿到时给一句人话，别让人以为是软件坏了
-          if (dmOn) {
-            setHint(`没取到弹幕：${r.error ?? '弹幕库里没这部'}`)
-            window.setTimeout(() => setHint(''), 5000)
-          }
+          if (dmOn) showNote(`没取到弹幕：${r.error ?? '弹幕库里没这部'}`, 5000)
         })
         .catch((e: Error) => {
           if (!alive) return
-          if (tries < 3) {
+          if (tries < 2) {
             tries += 1
-            timer = window.setTimeout(pull, 3000 * tries)
+            timer = window.setTimeout(pull, 1500 * tries)
             return
           }
           setDm({ ok: false, count: 0, comments: [], error: e.message || '弹幕服务没响应' })
-          if (dmOn) {
-            setHint(`没取到弹幕：${e.message || '弹幕服务没响应'}`)
-            window.setTimeout(() => setHint(''), 5000)
-          }
+          if (dmOn) showNote(`没取到弹幕：${e.message || '弹幕服务没响应'}`, 5000)
         })
     }
 
@@ -1990,7 +2400,7 @@ export function Player(): JSX.Element {
     // dmOn 只是给提示用的，不参与请求，别因为开关弹幕就重新拉一次
     // 弹幕来源模式切换后要按新模式重新取一次（本地聚合 / 仅弹弹 play 缓存也相互隔离）
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [detail?.name, episode?.name, epIndex, dmOnlyDandan])
+  }, [detail?.name, detail?.year, detail?.typeName, detail?.classes, detail?.sub, episode?.name, epIndex, dmOnlyDandan])
 
   /* 切集之后把滚动位置拉回顶部并收起抽屉 */
   useEffect(() => {
@@ -2054,17 +2464,52 @@ export function Player(): JSX.Element {
     } catch {
       brightnessNative = false
     }
+    let writeSettingsAsked = false
+    let systemSyncing = false
+    let brightPoll = 0
+    /** 从系统读回当前亮度，0~1 原样保留（0 不再被抬到 5%）；手势进行中不覆盖起始值 */
+    const syncSystemBrightness = (): void => {
+      if (!brightnessNative || systemSyncing || active || mode) return
+      systemSyncing = true
+      try {
+        void window.api.media
+          .getScreenBrightness?.()
+          .then((n) => {
+            if (typeof n === 'number' && Number.isFinite(n) && !active && !mode) {
+              brightnessRef.current = clampNum(n, 0, 1)
+            }
+          })
+          .catch(() => undefined)
+          .finally(() => {
+            systemSyncing = false
+          })
+      } catch {
+        systemSyncing = false
+      }
+    }
+    const onBrightnessWake = (): void => {
+      if (!brightnessNative || active || mode) return
+      try {
+        // 回到播放页 / 授权返回后清掉窗口覆盖，保证画面亮度与系统值一致
+        void window.api.media.resetScreenBrightness?.()
+      } catch {
+        /* ignore */
+      }
+      syncSystemBrightness()
+    }
     if (brightnessNative) {
-      void window.api.media
-        .getScreenBrightness?.()
-        .then((n) => {
-          if (typeof n === 'number' && Number.isFinite(n)) {
-            brightnessRef.current = clampNum(n, 0.05, 1)
-          }
-        })
-        .catch(() => undefined)
+      // 进入播放页清掉可能残留的窗口亮度覆盖，画面严格跟随系统当前亮度
+      try {
+        void window.api.media.resetScreenBrightness?.()
+      } catch {
+        /* ignore */
+      }
+      syncSystemBrightness()
       const video = videoEl()
       if (video) video.style.filter = ''
+      brightPoll = window.setInterval(syncSystemBrightness, 1500)
+      document.addEventListener('visibilitychange', onBrightnessWake)
+      window.addEventListener('focus', onBrightnessWake)
     }
 
     const applyRate = (v: number): void => {
@@ -2078,22 +2523,42 @@ export function Player(): JSX.Element {
       }
     }
     const setBrightness = (v: number): void => {
-      const val = Math.round(clampNum(v, 0.05, 1) * 100) / 100
+      const val = Math.round(clampNum(v, 0, 1) * 100) / 100
       brightnessRef.current = val
       if (brightnessNative) {
         try {
-          void window.api.media.setScreenBrightness?.(val)
+          const req = window.api.media.setScreenBrightness?.(val)
+          if (req && typeof req.then === 'function') {
+            void req
+              .then((r) => {
+                if (r && typeof r.value === 'number' && Number.isFinite(r.value) && !active && !mode) {
+                  brightnessRef.current = clampNum(r.value, 0, 1)
+                }
+                if (r && r.synced === false) {
+                  window.clearTimeout(hintTimerRef.current)
+                  if (!writeSettingsAsked) {
+                    writeSettingsAsked = true
+                    setHint('请允许「修改系统设置」，亮度才能同步系统')
+                    void window.api.media.openWriteSettings?.()
+                  } else {
+                    setHint('未授予「修改系统设置」，当前仅临时调窗口亮度')
+                  }
+                  hintTimerRef.current = window.setTimeout(() => setHint(''), 4500)
+                }
+              })
+              .catch(() => undefined)
+          }
         } catch {
           /* ignore */
         }
       } else {
         const video = videoEl()
         if (video) video.style.filter = `brightness(${(0.35 + val * 0.65).toFixed(3)})`
-      }
-      try {
-        localStorage.setItem(BRIGHT_KEY, String(val))
-      } catch {
-        /* ignore */
+        try {
+          localStorage.setItem(BRIGHT_KEY, String(val))
+        } catch {
+          /* ignore */
+        }
       }
       setGestureHud({ kind: 'brightness', value: val })
     }
@@ -2279,10 +2744,14 @@ export function Player(): JSX.Element {
     stage.addEventListener('contextmenu', onCtx)
     return () => {
       if (hudTimer) window.clearTimeout(hudTimer)
+      if (brightPoll) window.clearInterval(brightPoll)
+      document.removeEventListener('visibilitychange', onBrightnessWake)
+      window.removeEventListener('focus', onBrightnessWake)
       clearLongPress()
       applyRate(rateRef.current)
       if (brightnessNative) {
         try {
+          // 只清窗口覆盖；系统亮度保留手势调好的值，退出后继续与系统一致
           void window.api.media.resetScreenBrightness?.()
         } catch {
           /* ignore */
@@ -2369,11 +2838,11 @@ export function Player(): JSX.Element {
       if (!a) return '0'
       if (action === 'toggle') {
         try {
-          if (a.video.paused) void a.video.play().catch(() => undefined)
+          if (a.video.paused || a.video.ended) void a.play()
           else {
             // 记录这是通知栏 / 耳机 / 锁屏主动暂停，后台自动续播不要把它拉回来
             bgManualPauseAtRef.current = Date.now()
-            a.video.pause()
+            a.pause()
           }
         } catch {
           /* ignore */
@@ -2471,6 +2940,7 @@ export function Player(): JSX.Element {
         key: `l${i}`,
         name: lineLabel(l.name, i),
         sub: `同一站点 · 第 ${ei + 1} 集`,
+        claimed: claimedQuality(l.name) || undefined,
         go: () => switchLine(i),
         siteId: resSiteId,
         vodId: resVodId,
@@ -2488,6 +2958,7 @@ export function Player(): JSX.Element {
         key: `s${o.siteId}-${o.vodId}`,
         name: o.siteName || o.siteId,
         sub: o.remarks || '换这个站点',
+        claimed: claimedQuality(o.remarks) || undefined,
         go: () => switchOtherSite(o),
         siteId: o.siteId,
         vodId: o.vodId,
@@ -2533,16 +3004,18 @@ export function Player(): JSX.Element {
         const t = pending[cursor]
         cursor += 1
         if (!t) return
-        let res: { ok: boolean; reason?: string }
+        let res: { ok: boolean; reason?: string; width?: number; height?: number }
+        const t0 = performance.now()
         try {
           res = await probe(t.siteId, t.vodId, t.lineIndex)
         } catch (e) {
           res = { ok: false, reason: String((e as Error)?.message ?? e) }
         }
+        const ms = Math.max(0, Math.round(performance.now() - t0))
         if (!alive) return
         const info: SourceProbeInfo = res.ok
-          ? { status: 'ok' }
-          : { status: 'fail', error: res.reason || '不可播' }
+          ? { status: 'ok', ms, width: res.width, height: res.height }
+          : { status: 'fail', ms, error: res.reason || '不可播' }
         cache.set(t.probeKey, { at: Date.now(), info })
         setQuickProbes((prev) => ({ ...prev, [t.probeKey]: info }))
       }
@@ -2554,65 +3027,85 @@ export function Player(): JSX.Element {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [preparing, quickProbeSig, siteId, vodId, lineIndex, epIndex])
 
-  /* 可播(0) → 检测中/未探测(1) → 不可播(2)，同档按原顺序，最多显示 5 条 */
-  const quickSources = quickCandidates
+  /* 可播(0) → 检测中/未探测(1) → 不可播(2)；绿色候选按 分辨率面积最大 → 站点健康度 → 探测耗时 → 原顺序 */
+  const quickRanked = quickCandidates
     .map((c) => {
       const info = quickProbes[c.probeKey]
       const rank = info?.status === 'ok' ? 0 : info?.status === 'fail' ? 2 : 1
-      return { c, info, rank }
+      return {
+        c,
+        info,
+        rank,
+        area: (info?.width ?? 0) * (info?.height ?? 0),
+        hs: healthScoreOf(siteHealth, c.siteId),
+        ms: info?.ms ?? Number.POSITIVE_INFINITY
+      }
     })
-    .sort((a, b) => a.rank - b.rank || a.c.order - b.c.order)
-    .slice(0, 5)
+    .sort((a, b) => {
+      if (a.rank !== b.rank) return a.rank - b.rank
+      if (a.rank === 0) {
+        if (b.area !== a.area) return b.area - a.area
+        if (b.hs !== a.hs) return b.hs - a.hs
+        if (a.ms !== b.ms) return a.ms - b.ms
+      }
+      return a.c.order - b.c.order
+    })
+  const quickSources = quickRanked.slice(0, 5)
 
   const quickPrepKey = `${siteId}|${vodId}|${lineIndex}|${epIndex}|${episode?.url ?? ''}`
   const quickRouteKey = `${siteId}|${vodId}|${retryTick}`
   const payloadFresh = Boolean(payload) && payloadRouteRef.current === quickRouteKey
 
-  /* 进入错误页或手动重试后，重新给这一集自动挑源的次数 */
+  /* 换路由/换集后重新给一次自动切换机会；把当前线路记入本轮已尝试，避免循环切回死源 */
   useEffect(() => {
-    if (!error) return
-    const st = quickAutoRef.current
-    st.count = 0
-    st.tried = new Set()
-    st.prepKey = ''
-  }, [error])
+    quickAutoSwappedRef.current = false
+    quickAutoTriedRef.current.add(`${siteId}|${vodId}|${lineIndex}|${epIndex}`)
+  }, [siteId, vodId, lineIndex, epIndex, retryTick])
 
-  /*
-   * 起播浮层自动挑源：当前源 4 秒还没出画面，而其它线路/站点已经探到可播的，
-   * 就直接切到排在最前面的可播源，不用等 12 秒 watchdog 或手动点列表。
-   * 同一集最多连切 3 次；换集/换片后重新计数，手动点选也会把它当正常切换。
-   */
+  /* 当前源已经出画面或已报错后结束本轮卡顿，清掉已尝试记录，下一次卡顿可重新自动切源 */
   useEffect(() => {
-    if (!preparing || started || error) return
-    const st = quickAutoRef.current
-    const titleSig = `${titleKeyNorm}|${epIndex}`
-    if (st.titleSig !== titleSig) {
-      st.titleSig = titleSig
-      st.tried = new Set()
-      st.count = 0
-      st.prepKey = ''
-      st.startAt = Date.now()
+    if (started || error) {
+      quickAutoSwappedRef.current = false
+      quickAutoTriedRef.current.clear()
     }
-    if (st.prepKey !== quickPrepKey) {
-      st.prepKey = quickPrepKey
-      st.startAt = Date.now()
-    }
-    if (payloadRouteRef.current !== quickRouteKey) return
-    if (st.count >= 3) return
-    if (Date.now() - st.startAt < 4000) return
-    const pick = quickSources.find(
-      ({ c, info }) => info?.status === 'ok' && !st.tried.has(c.probeKey)
-    )
-    if (!pick) return
-    st.tried.add(pick.c.probeKey)
-    st.count += 1
-    autoSwapAbortRef.current += 1
-    autoSwapNavRef.current = true
-    triedRef.current.add(siteId)
-    pendingQuickPickNote = `已自动切到可播线路「${pick.c.name}」`
-    pick.c.go()
+  }, [started, error])
+
+  /** 已有绿色可播备选后，当前源最多再宽限 3 秒；只切到本轮没试过的绿色源，避免在慢源间死循环 */
+  const quickGreens = quickRanked.filter((x) => x.rank === 0)
+  const greenQuick = quickGreens[0]?.c ?? null
+  const quickGreenRefList = quickGreens.map((x) => ({
+    name: x.c.name,
+    go: x.c.go,
+    routeKey: `${x.c.siteId}|${x.c.vodId}|${x.c.lineIndex}|${epIndex}`
+  }))
+  quickGreenRef.current = quickGreenRefList
+  const quickCurrentRoute = `${siteId}|${vodId}|${lineIndex}|${epIndex}`
+  const quickHasUntriedGreen = quickGreens.some((x) => {
+    const rk = `${x.c.siteId}|${x.c.vodId}|${x.c.lineIndex}|${epIndex}`
+    return rk !== quickCurrentRoute && !quickAutoTriedRef.current.has(rk)
+  })
+  useEffect(() => {
+    if (!preparing || error || !quickHasUntriedGreen) return
+    const targetRoute = quickRouteKey
+    const timer = window.setTimeout(() => {
+      if (payloadRouteRef.current !== targetRoute || quickAutoSwappedRef.current) return
+      const curKey = `${siteId}|${vodId}|${lineIndex}|${epIndex}`
+      const target = quickGreenRef.current.find(
+        (x) => x.routeKey !== curKey && !quickAutoTriedRef.current.has(x.routeKey)
+      )
+      if (!target) return
+      quickAutoSwappedRef.current = true
+      quickAutoTriedRef.current.add(curKey)
+      quickAutoTriedRef.current.add(target.routeKey)
+      autoSwapAbortRef.current += 1
+      autoSwapNavRef.current = true
+      triedRef.current.add(siteId)
+      pendingQuickPickNote = `已自动切到可播线路「${target.name}」`
+      target.go()
+    }, 3000)
+    return () => window.clearTimeout(timer)
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [preparing, started, error, quickSources, quickPrepKey, quickRouteKey, titleKeyNorm, epIndex, siteId, waited])
+  }, [preparing, error, quickHasUntriedGreen, quickRouteKey, siteId, vodId, lineIndex, epIndex])
 
   /* 控制条按钮的开关态：首/末集变暗，选集开着时高亮，弹幕开关换角标 */
   useEffect(() => {
@@ -2652,35 +3145,71 @@ export function Player(): JSX.Element {
 
   useEffect(() => {
     if (!art || seekedRef.current) return
+    const a = art
+    // 换源时旧 art 可能还没销毁，别把带过来的进度消费在旧播放器上
+    if (artRouteRef.current !== playRouteKey) return
     // 刚换过源就优先接着上一个源播到的位置；正常进入则用本线路的历史进度
-    const pos = carryRef.current || saved?.position || 0
-    if (!pos || pos <= 5) return
-    const trySeek = (): boolean => {
-      const d = art.video.duration
+    const pos = Math.floor(Number(carryRef.current || saved?.position || 0) || 0)
+    if (pos <= 5) return
+    let timer = 0
+    let finished = false
+    function detach(): void {
+      if (timer) {
+        window.clearTimeout(timer)
+        timer = 0
+      }
+      a.off('video:loadedmetadata', onMeta)
+      a.off('video:canplay', onMeta)
+      a.off('video:timeupdate', onMeta)
+    }
+    function trySeek(): boolean {
+      if (finished) return true
+      const v = a.video
+      const d = Number(v?.duration)
       if (!Number.isFinite(d) || d <= 0) return false
+      finished = true
       if (pos >= d - 15) {
+        // 已经看到尾巴了，从头放；临时进度也清掉，别带到下一部 / 下一集
         seekedRef.current = true
         carryRef.current = 0
-        return true // 已经看到尾巴了，从头放
+        pendingSwitchCarry = null
+        detach()
+        return true
       }
-      art.currentTime = pos
+      try {
+        a.currentTime = pos
+      } catch {
+        /* ignore */
+      }
       seekedRef.current = true
       carryRef.current = 0
+      pendingSwitchCarry = null
       setHint(`已从 ${fmtTime(pos)} 继续播放`)
       window.setTimeout(() => setHint(''), 4000)
+      detach()
       return true
     }
+    function onMeta(): void {
+      trySeek()
+    }
     if (trySeek()) return
-    const onMeta = (): void => {
-      if (trySeek()) art.off('video:loadedmetadata', onMeta)
-    }
-    art.on('video:loadedmetadata', onMeta)
-    const timer = window.setTimeout(onMeta, 3000)
+    a.on('video:loadedmetadata', onMeta)
+    a.on('video:canplay', onMeta)
+    a.on('video:timeupdate', onMeta)
+    timer = window.setTimeout(() => {
+      if (trySeek()) return
+      // 最多等 15 秒元数据，超时才放弃，别 3 秒就把进度扔掉
+      finished = true
+      seekedRef.current = true
+      carryRef.current = 0
+      pendingSwitchCarry = null
+      detach()
+    }, 15_000)
     return () => {
-      art.off('video:loadedmetadata', onMeta)
-      window.clearTimeout(timer)
+      finished = true
+      detach()
     }
-  }, [art, saved])
+  }, [art, saved, playRouteKey])
 
   /* 亮度按本机记忆应用：安卓走原生窗口亮度，桌面 / 浏览器兜底才用画面滤镜 */
   useEffect(() => {
@@ -2712,9 +3241,6 @@ export function Player(): JSX.Element {
     seekedRef.current = false
     triedRef.current.clear()
     swapLock.current = false
-    quickAutoRef.current.count = 0
-    quickAutoRef.current.tried = new Set()
-    quickAutoRef.current.prepKey = ''
     setError('')
     setSwapNote('')
     setRefreshing(true)
@@ -2743,41 +3269,28 @@ export function Player(): JSX.Element {
     }
   }, [art, titleKeyNorm])
 
-  /* 自动跳过片头/片尾：与 PC 端相同的判定条件 */
+  /* 自动跳过片头/片尾：复用 titleMem 里已读出的跳过点，不在 450ms 定时器里反复读 localStorage */
+  const { intro, outro } = titleMem
   useEffect(() => {
     if (!art || !titleKeyNorm) return
-    introDoneRef.current = false
-    outroDoneRef.current = false
+    const hasIntro = typeof intro === 'number' && intro > 0
+    const hasOutro = typeof outro === 'number' && outro > 0
+    if (!hasIntro && !hasOutro) return
     const check = (): void => {
+      if ((!hasIntro || introDoneRef.current) && (!hasOutro || outroDoneRef.current)) return
       try {
         if (!art.playing) return
         const v = art.video
         const t = v.currentTime || 0
         const d = Number.isFinite(v.duration) && v.duration > 0 ? v.duration : art.duration || 0
-        const mem = getTitleMem(titleKeyNorm)
-        if (
-          !introDoneRef.current &&
-          typeof mem.intro === 'number' &&
-          mem.intro > 0 &&
-          d > mem.intro + 3 &&
-          t >= 0.25 &&
-          t < mem.intro - 0.5
-        ) {
+        if (hasIntro && !introDoneRef.current && d > intro + 3 && t >= 0.25 && t < intro - 0.5) {
           introDoneRef.current = true
-          art.currentTime = mem.intro
-          showNote(`已跳过片头至 ${fmtTime(mem.intro)}`)
+          art.currentTime = intro
+          showNote(`已跳过片头至 ${fmtTime(intro)}`)
         }
-        if (
-          !outroDoneRef.current &&
-          typeof mem.outro === 'number' &&
-          mem.outro > 0 &&
-          d > 0 &&
-          mem.outro < d - 1 &&
-          t >= mem.outro &&
-          t < d - 0.3
-        ) {
+        if (hasOutro && !outroDoneRef.current && d > 0 && outro < d - 1 && t >= outro && t < d - 0.3) {
           outroDoneRef.current = true
-          art.currentTime = Math.max(mem.outro, d - 0.08)
+          art.currentTime = Math.max(outro, d - 0.08)
           showNote('已跳过片尾')
         }
       } catch {
@@ -2786,7 +3299,7 @@ export function Player(): JSX.Element {
     }
     const timer = window.setInterval(check, 450)
     return () => window.clearInterval(timer)
-  }, [art, titleKeyNorm, showNote])
+  }, [art, titleKeyNorm, intro, outro, showNote])
 
   const changeSkipPoint = (
     kind: 'intro' | 'outro' | 'clearIntro' | 'clearOutro'
@@ -2813,6 +3326,7 @@ export function Player(): JSX.Element {
     let alive = true
     let art: Artplayer | null = null
     let unbindProgressHud: (() => void) | null = null
+    let unbindPlayGuards: (() => void) | null = null
     /** 慢源宽限只给一次，别一直等下去 */
     let watchdogGrace = false
     setError('')
@@ -2912,7 +3426,19 @@ export function Player(): JSX.Element {
         moreVideoAttr: referer ? { crossOrigin: 'anonymous' } : {}
       })
       artRef.current = art
+      artRouteRef.current = playRouteKey
       setArt(art)
+      // 起播 / 缓冲时底栏播放暂停按钮统一走 video.paused / video.ended 判断，不走 art.toggle
+      const ppControl = stage.querySelector<HTMLElement>('.art-control-playAndPause')
+      const onPlayPauseClickCapture = (e: Event): void => {
+        e.preventDefault()
+        e.stopPropagation()
+        togglePlayPause(artRef.current)
+      }
+      ppControl?.addEventListener('click', onPlayPauseClickCapture, true)
+      unbindPlayGuards = () => {
+        ppControl?.removeEventListener('click', onPlayPauseClickCapture, true)
+      }
       try {
         art.video.playbackRate = rateRef.current
       } catch {
@@ -2964,7 +3490,7 @@ export function Player(): JSX.Element {
       mountCtl('mxFwd17', 18, 'left', fwdGlyphHtml(17), '快进 17 秒', () => skip(17))
       // 选集放最右：index 越大越靠右，设置是 30，所以给它 40
       // 手机屏幕上选集抽屉几乎铺满，跟弹幕设置面板会互相盖住，开一个就收另一个
-      mountCtl('mxEp', 40, 'right', ctlHtml('layers', '选集'), '选集', () => {
+      mountCtl('mxEp', 40, 'right', ctlTextHtml('选集/片源'), '选集/片源', () => {
         setDmPanel(false)
         setDrawer((v) => !v)
       })
@@ -2978,9 +3504,27 @@ export function Player(): JSX.Element {
         () => toggleLandscape()
       )
       // 弹幕信息只做展示，不能接触摸，否则拖进度条会误触弹幕设置
-      mountCtl('mxDmInfo', 9, 'right', dmInfoHtml(dmRef.current, live.current.dmOn), '', () => {
+      mountCtl('mxDmInfo', 8, 'right', dmInfoHtml(dmRef.current, live.current.dmOn), '', () => {
         /* pointer-events: none，不会触发 */
       })
+      // 弹幕时间校准胶囊：位于弹幕开关左边，三段共用底栏容器，内层按钮单独处理点击
+      mountCtl('mxDmOffset', 9, 'right', dmDelayHtml(dmDelayRef.current), '弹幕时间校准', () => {
+        /* 点击由内部 − / 0s / + 三段按钮分别处理 */
+      })
+      {
+        const offsetHost = ctlEl('mxDmOffset')
+        syncDmDelayCtl(offsetHost, dmDelayRef.current)
+        offsetHost?.querySelector<HTMLElement>('.mx-dmo')?.addEventListener('click', (e) => {
+          const btn = (e.target as HTMLElement | null)?.closest<HTMLElement>('[data-dmo]')
+          if (!btn) return
+          e.preventDefault()
+          e.stopPropagation()
+          const act = btn.dataset.dmo
+          if (act === 'minus') nudgeDmDelay(-DM_DELAY_STEP)
+          else if (act === 'plus') nudgeDmDelay(DM_DELAY_STEP)
+          else resetDmDelay()
+        })
+      }
       mountCtl('mxDm', 10, 'right', dmCtlHtml('switch', live.current.dmOn), '弹幕开关', () => {
         updateSettings({ danmaku: !live.current.dmOn })
       })
@@ -3141,6 +3685,9 @@ export function Player(): JSX.Element {
       })
       art.on('video:ended', () => {
         save(true)
+        // 播完了清掉换源临时进度，避免把片尾秒数带到下一集 / 下一个源
+        carryRef.current = 0
+        pendingSwitchCarry = null
         if (autoNext && next >= 0) {
           setHint('本集播完，2 秒后自动下一集')
           window.setTimeout(() => {
@@ -3168,7 +3715,8 @@ export function Player(): JSX.Element {
         watchdogRef.current = window.setTimeout(() => {
           watchdogRef.current = 0
           const v = art?.video
-          if (!v || v.readyState >= 3 || v.currentTime > 0.5) return
+          // 续播 seek 会把 currentTime 提前设到历史进度，不能据此判断已经出画面；只认 readyState 足够
+          if (!v || v.readyState >= 3) return
           if (!watchdogGrace && v.readyState >= 1) {
             watchdogGrace = true
             armWatchdog()
@@ -3288,8 +3836,11 @@ export function Player(): JSX.Element {
       }
       unbindProgressHud?.()
       unbindProgressHud = null
+      unbindPlayGuards?.()
+      unbindPlayGuards = null
       save(true)
       artRef.current = null
+      artRouteRef.current = ''
       setArt(null)
       if (art) {
         try {
@@ -3302,20 +3853,17 @@ export function Player(): JSX.Element {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [episode?.url, reloadTick])
 
-  const quickFirstOk = quickSources.find(({ info }) => info?.status === 'ok')?.c
-  const quickLabel = quickFirstOk
-    ? '已找到可播线路，当前源太久会自动切换：'
-    : '正在检测其它线路，可播的排前面：'
-  const quickFoot = quickFirstOk
-    ? `已找到可播线路「${quickFirstOk.name}」，当前源 4 秒不出画面会自动切过去`
-    : '太久没画面会自动切到可播线路，不用退出去重新找片'
+  const quickLabel = '不想等就换一个：'
+  const quickFoot = '3 秒没画面会自动切到绿色可播源，不用退出去重新找片'
   const loadTitle =
     swapNote ||
     (refreshing
       ? '正在刷新片源，重新连接…'
-      : payloadFresh
-        ? '正在加载此片源…'
-        : '正在准备播放…')
+      : greenQuick && preparing
+        ? `3 秒没画面就自动切到「${greenQuick.name}」`
+        : payloadFresh
+          ? '正在加载此片源…'
+          : '正在准备播放…')
   const loadSub = [
     payloadFresh ? detail?.siteName : '',
     episode?.name,
@@ -3379,7 +3927,12 @@ export function Player(): JSX.Element {
     setFindBusy(true)
     try {
       await window.api.danmakuForget(name)
-      const r = await window.api.danmaku(name, episode?.name ?? '正片', epIndex)
+      const r = await window.api.danmaku(name, episode?.name ?? '正片', epIndex, {
+        year: detail?.year,
+        typeName: detail?.typeName,
+        classes: detail?.classes,
+        alias: detail?.sub
+      })
       if (r.ok) {
         setDm(r)
         setHint(`已恢复自动匹配，当前 ${r.count} 条弹幕`)
@@ -3391,7 +3944,7 @@ export function Player(): JSX.Element {
     } finally {
       setFindBusy(false)
     }
-  }, [detail?.name, episode?.name, epIndex])
+  }, [detail?.name, detail?.year, detail?.typeName, detail?.classes, detail?.sub, episode?.name, epIndex])
 
   /* 弹幕过滤：关键词屏蔽 + 片头 N 秒屏蔽（在播放页统一过滤，两种聚合结果都生效） */
   const dmItems = useMemo(() => {
@@ -3467,7 +4020,7 @@ export function Player(): JSX.Element {
         a.volume = v
       } else if (e.key === ' ' || e.key === 'Enter') {
         e.preventDefault()
-        a.toggle()
+        togglePlayPause(a)
       } else if (e.key.toLowerCase() === 'n') {
         if (live.current.next >= 0) goTo(lineIndex, live.current.next)
       } else if (e.key.toLowerCase() === 'p') {
@@ -3492,7 +4045,7 @@ export function Player(): JSX.Element {
       const b = pad.buttons.map((x) => x.pressed)
       const hit = (i: number): boolean => Boolean(b[i] && !prev[i])
       prev = b
-      if (hit(0)) a.toggle()
+      if (hit(0)) togglePlayPause(a)
       if (hit(1)) {
         try {
           a.video.pause()
@@ -3558,15 +4111,27 @@ export function Player(): JSX.Element {
                           : info?.status === 'loading'
                             ? 'checking'
                             : 'idle'
+                    const realRes = info?.width && info?.height ? `${info.width}×${info.height}` : ''
+                    const shortRes = realRes
+                      ? qualityLabel(info?.width, info?.height)
+                      : c.claimed
+                        ? `标称 ${c.claimed}`
+                        : '清晰度未知'
+                    const fullRes = realRes
+                      ? `${qualityLabel(info?.width, info?.height)}（${realRes}）`
+                      : c.claimed
+                        ? `标称 ${c.claimed}（未测出实际分辨率）`
+                        : '清晰度未知'
+                    const probeMs = info?.ms !== undefined ? `验证 ${(info.ms / 1000).toFixed(1)}s` : ''
                     const sub =
                       state === 'ok'
-                        ? `可播 · ${c.sub}`
+                        ? [shortRes, '可播', probeMs, c.sub].filter(Boolean).join(' · ')
                         : state === 'fail'
                           ? `不可播 · ${c.sub}`
                           : c.sub
                     const tip =
                       state === 'ok'
-                        ? '当前可播'
+                        ? [fullRes, '可播', probeMs, c.sub].filter(Boolean).join(' · ')
                         : state === 'fail'
                           ? `不可播：${info?.error || '线路不可用'}`
                           : state === 'checking'
@@ -3578,12 +4143,11 @@ export function Player(): JSX.Element {
                         key={`${c.order}|${c.key}|${c.siteId}|${c.vodId}|${c.lineIndex}`}
                         className={`sl-item${state === 'fail' ? ' is-fail' : ''}`}
                         onClick={() => {
-                          quickAutoRef.current.count = 0
-                          quickAutoRef.current.tried = new Set()
-                          quickAutoRef.current.prepKey = ''
+                          quickAutoTriedRef.current.clear()
+                          quickAutoSwappedRef.current = false
                           c.go()
                         }}
-                        title={`${c.name} · ${sub} · ${tip}`}
+                        title={state === 'ok' ? `${c.name} · ${tip}` : `${c.name} · ${sub} · ${tip}`}
                       >
                         <span className="sl-item-main">
                           <i className={`sl-dot is-${state}`} aria-hidden="true" />
@@ -3605,14 +4169,15 @@ export function Player(): JSX.Element {
         items={dmItems}
         enabled={dmOn && Boolean(dm?.ok)}
         opacity={settings.danmakuOpacity ?? 0.85}
-        area={settings.danmakuArea ?? 0.5}
+        area={settings.danmakuArea ?? 0.25}
         top={settings.danmakuTop ?? 8}
-        fontSize={settings.danmakuFontSize ?? 25}
+        fontSize={settings.danmakuFontSize ?? 20}
         lineGap={settings.danmakuLineGap ?? 1.6}
         speed={settings.danmakuSpeed ?? 150}
         noOverlap={settings.danmakuNoOverlap ?? true}
-        maxOnScreen={settings.danmakuMaxOnScreen ?? 0}
-        avoidStats={showStats}
+        maxOnScreen={settings.danmakuMaxOnScreen ?? 80}
+        avoidStats={anyStat}
+        delay={dmDelay}
       />
 
       <div className="player-top">
@@ -3638,7 +4203,7 @@ export function Player(): JSX.Element {
           disabled={refreshing}
           onClick={refreshSource}
         >
-          <Icon name="refresh" size={17} />
+          <Icon name="refresh" size={17} className="mx-refresh-ico" />
         </button>
         <button
           type="button"
@@ -3660,84 +4225,8 @@ export function Player(): JSX.Element {
         </button>
       </div>
 
-      {showStats ? (
-        <div
-          className="player-stats"
-          ref={statsRef}
-          style={{ opacity: statOpacity / 100 }}
-          aria-label="实时信息"
-        >
-          {statPrefs.fps ? (
-            <div className="pb-stats-row">
-              <span>
-                帧数{' '}
-                <b>
-                  {statData.fps == null
-                    ? '—'
-                    : statData.fps >= 10
-                      ? String(Math.round(statData.fps))
-                      : statData.fps.toFixed(1)}
-                </b>
-              </span>
-            </div>
-          ) : null}
-          {statPrefs.bitrate ? (
-            <div className="pb-stats-row">
-              <span>
-                码率 <b>{fmtStatKbps(statData.kbps)}</b>
-              </span>
-            </div>
-          ) : null}
-          {statPrefs.resolution ? (
-            <div className="pb-stats-row">
-              <span>
-                分辨率 <b>{statData.width > 0 && statData.height > 0 ? `${statData.width}×${statData.height}` : '—'}</b>
-              </span>
-            </div>
-          ) : null}
-          {statPrefs.buffer ? (
-            <div className="pb-stats-row">
-              <span>
-                缓冲 <b>{statData.buffer.toFixed(1)}s</b>
-              </span>
-            </div>
-          ) : null}
-          {statPrefs.speed ? (
-            <div className="pb-stats-row">
-              <span>
-                网速 <b>{fmtStatKbps(statData.speedKbps)}</b>
-              </span>
-            </div>
-          ) : null}
-          {statPrefs.quality ? (
-            <div className="pb-stats-row">
-              <span>
-                档位{' '}
-                <b>
-                  {statData.levelCount > 1 && statData.levelIdx > 0
-                    ? `${statData.levelIdx}/${statData.levelCount}${
-                        statData.levelHeight ? ` · ${statData.levelHeight}P` : ''
-                      }`
-                    : '—'}
-                </b>
-              </span>
-            </div>
-          ) : null}
-          {statPrefs.dropped ? (
-            <div className="pb-stats-row">
-              <span>
-                掉帧 <b>{statData.dropped}</b>
-              </span>
-            </div>
-          ) : null}
-          {statPrefs.live && statData.latency != null ? (
-            <div className="pb-stats-row">
-              <span>
-                直播延迟 <b>{statData.latency.toFixed(1)}s</b>
-              </span>
-            </div>
-          ) : null}
-        </div>
+      {anyStat ? (
+        <PlayerStats art={art} prefs={statPrefs} opacity={statOpacity / 100} hudRef={statsRef} />
       ) : null}
 
       {skipMenu ? (
@@ -3911,7 +4400,7 @@ export function Player(): JSX.Element {
               <div className="dmx-label">显示效果</div>
               <DmxSlider
                 label="字体大小"
-                value={settings.danmakuFontSize ?? 25}
+                value={settings.danmakuFontSize ?? 20}
                 min={16}
                 max={40}
                 unit="px"
@@ -3952,6 +4441,42 @@ export function Player(): JSX.Element {
                 step={0.1}
                 onChange={(v) => updateSettings({ danmakuLineGap: v })}
               />
+              <div className="dmx-delay">
+                <span className="dmx-delay-label">弹幕时间校准</span>
+                <span
+                  className={`dmx-dmo${dmDelay !== 0 ? ' on' : ''}`}
+                  role="group"
+                  aria-label="弹幕时间校准"
+                >
+                  <button
+                    type="button"
+                    className="dmx-dmo-btn dmx-dmo-minus"
+                    aria-label="弹幕提前 2 秒"
+                    title="弹幕提前 2 秒（偏移减 2 秒）"
+                    onClick={() => nudgeDmDelay(-DM_DELAY_STEP)}
+                  >
+                    −
+                  </button>
+                  <button
+                    type="button"
+                    className="dmx-dmo-btn dmx-dmo-mid"
+                    aria-label={`弹幕时间校准：${dmDelayLabel(dmDelay)}，点按归零`}
+                    title={dmDelay === 0 ? '弹幕时间已归位（0s）' : `当前${dmDelayLabel(dmDelay)}，点按归零`}
+                    onClick={resetDmDelay}
+                  >
+                    {dmDelayLabel(dmDelay)}
+                  </button>
+                  <button
+                    type="button"
+                    className="dmx-dmo-btn dmx-dmo-plus"
+                    aria-label="弹幕延后 2 秒"
+                    title="弹幕延后 2 秒（偏移加 2 秒）"
+                    onClick={() => nudgeDmDelay(DM_DELAY_STEP)}
+                  >
+                    +
+                  </button>
+                </span>
+              </div>
             </>
           ) : (
             <>
@@ -4015,35 +4540,25 @@ export function Player(): JSX.Element {
                   屏蔽片头 N 秒弹幕
                   <i className="dmx-hint">0 表示不屏蔽；片头刷屏严重可设 30~90 秒</i>
                 </span>
-                <input
-                  className="dms-input dmx-num"
-                  type="number"
+                <DmxNumberInput
+                  value={settings.danmakuBlockIntroSec ?? 0}
                   min={0}
                   max={600}
                   step={5}
-                  value={settings.danmakuBlockIntroSec ?? 0}
-                  onChange={(e) => {
-                    const n = Math.max(0, Math.min(600, Number(e.target.value) || 0))
-                    updateSettings({ danmakuBlockIntroSec: n })
-                  }}
+                  onChange={(n) => updateSettings({ danmakuBlockIntroSec: n })}
                 />
               </div>
               <div className="dmx-card dmx-row">
                 <span>
                   同屏最多弹幕数
-                  <i className="dmx-hint">0 表示不限；嫌太密可以限制 20~60 条</i>
+                  <i className="dmx-hint">默认 80 条；嫌太密可以调低，最高 80 条</i>
                 </span>
-                <input
-                  className="dms-input dmx-num"
-                  type="number"
-                  min={0}
-                  max={200}
+                <DmxNumberInput
+                  value={settings.danmakuMaxOnScreen || 80}
+                  min={10}
+                  max={80}
                   step={5}
-                  value={settings.danmakuMaxOnScreen ?? 0}
-                  onChange={(e) => {
-                    const n = Math.max(0, Math.min(200, Number(e.target.value) || 0))
-                    updateSettings({ danmakuMaxOnScreen: n })
-                  }}
+                  onChange={(n) => updateSettings({ danmakuMaxOnScreen: n })}
                 />
               </div>
               <DmxSlider
@@ -4648,8 +5163,15 @@ export function Player(): JSX.Element {
         ) : (
           <div className="drawer-body" ref={drawerBodyRef}>
             <div className="drawer-label source-probe-head">
-              <span>同一部片 · {1 + others.length} 个站点</span>
-              {others.length > 0 && typeof extraApi().probeSource === 'function' ? (
+              <span>
+                同一部片 · {1 + orderedOthers.length} 个站点
+                {orderedOthers.length > 0
+                  ? srcProbing
+                    ? ` · 测速中 ${srcProbedCount}/${orderedOthers.length}`
+                    : ` · 可播 ${srcOkCount} 个`
+                  : ''}
+              </span>
+              {orderedOthers.length > 0 && typeof extraApi().probeSource === 'function' ? (
                 <button type="button" className="source-probe-reset" onClick={resetSourceProbes}>
                   重新检测
                 </button>
@@ -4658,28 +5180,63 @@ export function Player(): JSX.Element {
             <div className="source-list">
               <div className="source-item active">
                 <div className="source-main">
-                  <div className="source-name">{detail?.siteName}</div>
+                  <div className="source-name">{detail?.siteName || siteId}</div>
                   <div className="source-sub">当前正在播</div>
                 </div>
                 <Icon name="check" size={15} />
               </div>
-              {orderedOthers.map(({ o }) => (
-                <button
-                  type="button"
-                  className="source-item"
-                  key={`${o.siteId}-${o.vodId}`}
-                  onClick={() => switchOtherSite(o)}
-                >
-                  <div className="source-main">
-                    <div className="source-name">{o.siteName}</div>
-                    <div className="source-sub">{o.remarks || '换这个站点播'}</div>
-                  </div>
-                  <div className="source-tail">
-                    {renderSourceProbe(o)}
-                    <Icon name="right" size={15} />
-                  </div>
-                </button>
-              ))}
+              {orderedOthers.map(({ o, key, info, status, seen }) => {
+                const healthText = healthStatText(siteHealth[o.siteId])
+                const resText = qualityLabel(info?.width, info?.height)
+                const reason = describeProbeReason(info?.error)
+                const msText = info?.status === 'ok' && typeof info.ms === 'number' && info.ms > 0 ? fmtProbeMs(info.ms) : ''
+                const okText = msText ? `可播 · ${msText}` : '可播'
+                const slow = status === 'ok' && typeof info?.ms === 'number' && info.ms > 2000
+                const sub =
+                  status === 'fail'
+                    ? [`不可播：${reason}`, healthText].filter(Boolean).join(' · ')
+                    : [resText, healthText, o.remarks || '换这个站点播'].filter(Boolean).join(' · ')
+                return (
+                  <button
+                    type="button"
+                    className="source-item"
+                    key={key}
+                    onClick={() => switchOtherSite(o)}
+                  >
+                    <div className="source-main">
+                      <div className="source-name source-name-row">
+                        <span className="source-site-name">{o.siteName}</span>
+                        {seen ? <span className="source-badge is-seen">已看过</span> : null}
+                      </div>
+                      <div className="source-sub">{sub}</div>
+                    </div>
+                    <div className="source-tail">
+                      {status === 'loading' ? (
+                        <span className="source-probe is-loading">
+                          <i className="sp-dot" />
+                          测速中…
+                        </span>
+                      ) : null}
+                      {status === 'ok' ? (
+                        <span
+                          className={`source-probe ${slow ? 'is-slow' : 'is-good'}`}
+                          title={slow ? '可以播放，但响应偏慢' : '可以播放'}
+                        >
+                          <i className="sp-dot" />
+                          {okText}
+                        </span>
+                      ) : null}
+                      {status === 'fail' ? (
+                        <span className="source-probe is-bad" title={`不可播：${reason}`}>
+                          <i className="sp-dot" />
+                          不可播
+                        </span>
+                      ) : null}
+                      <Icon name="right" size={15} />
+                    </div>
+                  </button>
+                )
+              })}
             </div>
             <p className="muted fs-12" style={{ marginTop: 14 }}>
               换源会停在同一集、同一播放进度；每个站点的进度分开记。

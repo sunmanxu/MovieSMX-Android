@@ -45,6 +45,9 @@ export interface HealthCheckInput {
   subId?: string
   kind?: string
   skipped?: boolean
+  runtime?: 'java' | 'node' | 'html' | 'native' | 'none'
+  runtimeOk?: boolean
+  runtimeError?: string
   apiOk?: boolean
   apiStatus?: number
   apiMs?: number
@@ -85,6 +88,9 @@ export function recordHealthCheck(input: HealthCheckInput): SiteHealth {
     ms: Math.max(0, Math.round(input.ms || 0)),
     error: skipped ? prev?.error : input.error,
     skipped,
+    runtime: input.runtime ?? (skipped ? prev?.runtime : undefined),
+    runtimeOk: input.runtimeOk ?? (skipped ? prev?.runtimeOk : undefined),
+    runtimeError: input.runtimeError ?? (skipped ? prev?.runtimeError : undefined),
     apiOk: skipped ? prev?.apiOk : input.apiOk,
     apiStatus: skipped ? prev?.apiStatus : input.apiStatus,
     apiMs: skipped ? prev?.apiMs : input.apiMs,

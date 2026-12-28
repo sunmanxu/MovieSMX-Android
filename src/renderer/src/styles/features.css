@@ -2884,6 +2884,30 @@ html[data-layout='tablet'] .today-dock > .today-minis .today-mini-score {
   color: var(--text-3);
 }
 
+.nas-cfg-grid .nas-addr-field {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  font-size: 12px;
+  color: var(--text-3);
+}
+
+.nas-addr-row {
+  display: flex;
+  align-items: flex-end;
+  gap: 8px;
+}
+
+.nas-addr-row > .input {
+  flex: 1;
+  min-width: 0;
+}
+
+.nas-port-field {
+  flex: 0 0 92px;
+  width: 92px;
+}
+
 .nas-cfg-grid .input {
   width: 100%;
 }
@@ -4429,6 +4453,28 @@ html[data-layout='tablet'] .topbar .look-btn {
 
   .theme-light .settings-nav {
     background: rgba(0, 0, 0, 0.03);
+  }
+}
+
+@media (max-width: 420px) {
+  .settings-page .kv-layout-row:has(.layout-choice) {
+    flex-direction: column;
+    align-items: stretch;
+    gap: 8px;
+  }
+
+  .settings-page .kv-layout-row:has(.layout-choice) > .kv-key {
+    flex: none;
+  }
+
+  .settings-page .layout-choice .seg.seg-sm {
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    width: 100%;
+  }
+
+  .settings-page .layout-choice .seg.seg-sm > button {
+    min-height: 34px;
   }
 }
 
@@ -6967,7 +7013,7 @@ html.lite-mode #mx-bg-layer {
   display: none !important;
 }
 
-html.lite-mode .app *:not(.today-hero-art):not(.detail-bg):not(.look-art-thumb):not(.look-cp-area):not(.look-cp-hue),
+html.lite-mode .app *:not(.today-hero-art):not(.detail-bg):not(.look-art-thumb):not(.look-cp-area):not(.look-cp-hue):not(.spin):not(.sl-spin):not(.dl-spin):not(.db-spin):not(.mx-refresh-ico),
 html.lite-mode .app *::before,
 html.lite-mode .app *::after {
   background-image: none !important;
@@ -7011,8 +7057,47 @@ html.lite-mode .today-hero-shade {
   background: rgba(0, 0, 0, 0.12) !important;
 }
 
-html.lite-mode .art-bottom {
+/*
+ * 精简模式把 .art-bottom 的渐变压掉了，但 .art-bottom 本身是铺满整屏的透明容器，
+ * 直接给它整块背景色会在点出控件时把整个画面压暗一层。
+ * 底色只铺在底部控件区，画面区域保持透明。
+ */
+html.lite-mode .art-video-player .art-bottom {
+  background-color: transparent !important;
+}
+
+html.lite-mode .art-video-player .art-bottom::before {
+  content: '';
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  height: calc(92px + max(var(--inset-bottom), var(--nav-inset-bottom, 0px)));
+  background-color: rgba(0, 0, 0, 0.58);
+  pointer-events: none;
+  z-index: 0;
+}
+
+/* 顶栏渐变同样被精简模式压掉，给一条只盖顶栏的底色兜底，避免白字落在亮画面上看不见 */
+html.lite-mode .player-top {
   background-color: rgba(0, 0, 0, 0.58) !important;
+}
+
+/* 手机横屏高度有限：精简模式的底栏底色跟着横屏紧凑底栏收窄，别铺掉四分之一画面 */
+@media (orientation: landscape) and (max-height: 560px) {
+  html.lite-mode .art-video-player .art-bottom::before {
+    /* 以进度条为界，精简模式底栏实色也只铺进度条及以下，去掉上方黑条 */
+    height: calc(58px + max(var(--inset-bottom), var(--nav-inset-bottom, 0px)));
+  }
+}
+
+/* 精简模式统一关闭动画，但加载与刷新反馈本身有功能含义，保留旋转提示 */
+html.lite-mode .app .sl-spin {
+  animation: db-rot 0.8s linear infinite !important;
+}
+
+html.lite-mode .app .player-refresh-btn.refreshing .mx-refresh-ico {
+  animation: spin 0.9s linear infinite !important;
 }
 
 html.lite-mode .art-video-player [class*='hint--']:after {
@@ -9660,6 +9745,23 @@ html[data-layout='tablet'] .bgm-grid {
 
 .bgm-card .db-poster {
   border-radius: 10px;
+}
+
+/* Bangumi 卡片内部复用通用 Poster 管线：铺满外层海报框，不重复描边/圆角 */
+.bgm-card .db-poster > .poster {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  aspect-ratio: auto;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  box-shadow: none;
+}
+
+.bgm-card .db-poster > .poster .poster-ph {
+  font-size: 28px;
 }
 
 .bgm-card .db-title {

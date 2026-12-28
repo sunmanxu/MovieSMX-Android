@@ -496,6 +496,7 @@ export function Settings(): JSX.Element {
   const syncing = useStore((s) => s.syncing)
   const [url, setUrl] = useState('')
   const [name, setName] = useState('')
+  const [skipOpen, setSkipOpen] = useState<Record<string, boolean>>({})
   const [busy, setBusy] = useState('')
   /* 全部版本：电脑端 + 安卓融合端，进页面就查，不写死版本号 */
   const [rel, setRel] = useState<Record<ReleaseRepo, ReleaseList | null>>({
@@ -985,7 +986,7 @@ export function Settings(): JSX.Element {
           <span className="section-more muted">TVBox / 苹果 CMS / M3U / 猫源 / JS 脚本 / 本地文件</span>
         </div>
         <div className="panel">
-          <div className="form-row">
+          <div className="form-row add-sub-form">
             <label className="field">
               <span className="field-label">名称（可选）</span>
               <input
@@ -1024,6 +1025,9 @@ export function Settings(): JSX.Element {
             >
               {busy === 'pick' ? <span className="spin" /> : <Icon name="folder" size={14} />} 本地文件
             </button>
+            <p className="add-sub-hint" role="note">
+              暂不支持：Python .py 规则源、需要解析接口的源、Wex/Guard 等专用 csp_* 爬虫。导入后会自动跳过不支持的站点并显示“跳过 N”。
+            </p>
           </div>
         </div>
       </section>
@@ -1051,7 +1055,14 @@ export function Settings(): JSX.Element {
 
         {subs.length ? (
           <div className="sub-list">
-            {subs.map((sub) => (
+            {subs.map((sub) => {
+              const usable = sub.sites.filter((s) => s.enabled && !s.disabledReason).length
+              const skipped = sub.sites.filter((s) => s.disabledReason)
+              const skippedTitle = skipped
+                .slice(0, 12)
+                .map((s) => `${s.name}：${s.disabledReason}`)
+                .join('\n')
+              return (
               <div className={`sub-item${sub.enabled ? '' : ' off'}`} key={sub.id}>
                 <button
                   type="button"
@@ -1075,21 +1086,50 @@ export function Settings(): JSX.Element {
                         sub.sourceType === 'js' ||
                         /\.js(?:\.md5)?(?:[?#]|$)/i.test(sub.url) ||
                         ['js', 'drpy', 'catvod', 'xbpq'].some((k) => kinds.has(k as never))
+                      const isJar = kinds.has('jar')
+                      const isHtml = kinds.has('html')
                       return (
                         <>
                           {isCat ? <span className="tag tag-kind">猫源</span> : null}
                           {isM3u ? <span className="tag tag-kind">M3U</span> : null}
                           {isJs ? <span className="tag tag-kind">JS</span> : null}
+                          {isJar ? <span className="tag tag-kind">Java</span> : null}
+                          {isHtml ? <span className="tag tag-kind">网页规则</span> : null}
                         </>
                       )
                     })()}
-                    <span className="tag">{sub.sites.length} 站点</span>
+                    <span
+                      className="tag"
+                      title={`可在搜索/播放中使用的站点 ${usable} 个，已跳过 ${skipped.length} 个`}
+                    >
+                      {usable === sub.sites.length ? `${sub.sites.length} 站点` : `可用 ${usable} / 共 ${sub.sites.length} 站点`}
+                    </span>
+                    {skipped.length ? (
+                      <button
+                        type="button"
+                        className="tag tag-skip"
+                        title={`${skippedTitle}\n（点开查看跳过原因）`}
+                        onClick={() => setSkipOpen((cur) => ({ ...cur, [sub.id]: !cur[sub.id] }))}
+                      >
+                        跳过 {skipped.length} {skipOpen[sub.id] ? '▴' : '▾'}
+                      </button>
+                    ) : null}
                     {sub.live.length ? <span className="tag">{sub.live.length} 直播</span> : null}
                     {sub.error ? <span className="tag tag-error">有错误</span> : null}
                   </div>
                   <div className="sub-url" title={sub.url || '（从旧版导入）'}>
                     {sub.url || '从旧版数据导入'}
                   </div>
+                  {skipOpen[sub.id] && skipped.length ? (
+                    <div className="sub-skip-list">
+                      {skipped.map((s) => (
+                        <div className="sub-skip-row" key={s.id}>
+                          <b>{s.name}</b>
+                          <span>{s.disabledReason}</span>
+                        </div>
+                      ))}
+                    </div>
+                  ) : null}
                 </div>
                 <div className="sub-actions">
                   {sub.sourceType === 'catpaw' ? (
@@ -1131,7 +1171,8 @@ export function Settings(): JSX.Element {
                   </button>
                 </div>
               </div>
-            ))}
+              )
+            })}
           </div>
         ) : (
           <div className="empty">
@@ -1356,20 +1397,6 @@ export function Settings(): JSX.Element {
         <div className="panel">
           <ReleaseGroup label="电脑端 · Windows" data={rel.pc} withQr={false} />
           <ReleaseGroup label="安卓融合端 · 兼容平板与手机" data={rel.phone} withQr />
-          <div className="kv">
-            <div className="kv-key">怎么装</div>
-            <div className="kv-value muted">
-              电脑端点「下载」拿安装包；安卓融合端平板、手机都能装，点「扫码」，相机扫一下直接下。
-              「复制链接」给的是镜像地址，国内不翻墙也能打开；安卓会提示「未知来源」，允许一次就行。
-            </div>
-          </div>
-          <div className="kv">
-            <div className="kv-key">下载次数</div>
-            <div className="kv-value muted">
-              「下载 N 次」来自 GitHub Releases 附件的累计计数，只能大致看出各版本的使用分布；
-              通过镜像、网盘转发或离线安装的不会计入，所以不等于独立用户数。
-            </div>
-          </div>
         </div>
       </section>
 

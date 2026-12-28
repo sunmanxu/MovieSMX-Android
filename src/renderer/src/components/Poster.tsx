@@ -50,7 +50,8 @@ export function Poster({ src, name, year, sub, siteId, vodId, className, noBadge
   const initialDirectLoaded =
     Boolean(src) && (!nativeDefault || !initialHttp) && isCoverLoaded(src)
   const [broken, setBroken] = useState(false)
-  const [near, setNear] = useState(false)
+  // 首屏 eager 卡片首轮渲染就直接参与下载，不等 layout effect 后再 setNear 触发二次渲染
+  const [near, setNear] = useState(Boolean(eager))
   // 本次会话已经显示过 / 内存里已经有 blob：挂载即出图，不闪灰色骨架
   const [loaded, setLoaded] = useState(Boolean(initialBlob) || initialDirectLoaded)
   /** 同片别站的海报，原图彻底废了才用 */
@@ -77,7 +78,8 @@ export function Poster({ src, name, year, sub, siteId, vodId, className, noBadge
     setGate(false)
   }, [])
   const key = year !== undefined ? metaKeyOf(name, year) : ''
-  const rating = useStore((s) => (key ? s.ratings[key] : undefined))
+  // noBadge 卡片不订阅评分状态，避免评分更新引起无关重渲染
+  const rating = useStore((s) => (noBadge || !key ? undefined : s.ratings[key]))
 
   /*
    * 首屏这几排不等 IntersectionObserver 回调（它在布局之后才派发，白白晚一两拍）：
@@ -85,10 +87,7 @@ export function Poster({ src, name, year, sub, siteId, vodId, className, noBadge
    */
   useLayoutEffect(() => {
     const el = box.current
-    if (eager) {
-      setNear(true)
-      return
-    }
+    if (eager) return
     if (!el || near) return
     const r = el.getBoundingClientRect()
     const hasBox = r.width > 0 || r.height > 0

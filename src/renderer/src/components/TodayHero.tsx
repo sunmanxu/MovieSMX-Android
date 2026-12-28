@@ -131,7 +131,6 @@ export function TodayHero({ list, cat = 'picks', eyebrow, resumeOnly = false }: 
   const introInflight = useRef<Set<string>>(new Set())
   const inflight = useRef<Set<string>>(new Set())
   const loadedKeys = useRef<Set<string>>(new Set())
-  const activePickKeys = useRef<Set<string>>(new Set())
   const mounted = useRef(true)
   const swipeRef = useRef<{ id: number; x: number; y: number; axis: '' | 'h' | 'v' } | null>(null)
   const suppressClick = useRef(false)
@@ -147,6 +146,19 @@ export function TodayHero({ list, cat = 'picks', eyebrow, resumeOnly = false }: 
   )
   const picksKey = picks.map((v) => `${v.siteId}:${v.vodId}`).join('|')
   const pickKeys = useMemo(() => new Set(picks.map((v) => `${v.siteId}-${v.vodId}`)), [picks])
+  /** 只保留当前 / 上一张 / 下一张的预取窗口，其余旧图引用及时释放 */
+  const keepKeys = useMemo(() => {
+    const out = new Set<string>()
+    const n = picks.length
+    if (!n) return out
+    for (const i of [safeActive, (safeActive + 1) % n, (safeActive - 1 + n) % n]) {
+      const p = picks[i]
+      if (p) out.add(`${p.siteId}-${p.vodId}`)
+    }
+    return out
+  }, [picks, safeActive])
+  const keepKeysRef = useRef<Set<string>>(new Set())
+  keepKeysRef.current = keepKeys
   const backdrop = vodKey ? backdrops[vodKey] ?? '' : ''
   const loaded = Boolean(backdrop)
   const inlineIntro = cleanSynopsis(vod?.content)
@@ -167,11 +179,12 @@ export function TodayHero({ list, cat = 'picks', eyebrow, resumeOnly = false }: 
         return new Promise<boolean>((resolve) => {
           const img = new Image()
           img.onload = () => {
-            if (activePickKeys.current.has(key)) loadedKeys.current.add(key)
-            if (mounted.current && activePickKeys.current.has(key)) {
+            const keep = keepKeysRef.current.has(key)
+            if (keep) loadedKeys.current.add(key)
+            if (mounted.current && keep) {
               setBackdrops((prev) => (prev[key] ? prev : { ...prev, [key]: r.url }))
             }
-            resolve(activePickKeys.current.has(key))
+            resolve(keep)
           }
           img.onerror = () => resolve(false)
           img.src = r.url
@@ -203,7 +216,6 @@ export function TodayHero({ list, cat = 'picks', eyebrow, resumeOnly = false }: 
 
   /* 切分类时清掉旧分类的横图/简介缓存，避免旧 blob 回收后又被拿来显示 */
   useEffect(() => {
-    activePickKeys.current = pickKeys
     for (const k of Array.from(loadedKeys.current)) {
       if (!pickKeys.has(k)) loadedKeys.current.delete(k)
     }
@@ -252,15 +264,30 @@ export function TodayHero({ list, cat = 'picks', eyebrow, resumeOnly = false }: 
     }
   }, [vodKey, stillAttempt, backdrop, loadOne, lite])
 
+  // 不再整批预取剧照：当前图由上面的 effect 负责，这里只补上一张/下一张，
+  // 并把滑出窗口的旧横图引用清掉，避免占内存也避免和首屏争带宽。
   useEffect(() => {
     if (lite || picks.length < 2) return
-    const timers = picks.slice(1).map((item, i) =>
-      window.setTimeout(() => {
-        if (mounted.current) void loadOne(item)
-      }, 500 + i * 450)
-    )
-    return () => timers.forEach((t) => window.clearTimeout(t))
-  }, [picksKey, loadOne, lite])
+    for (const k of Array.from(loadedKeys.current)) {
+      if (!keepKeys.has(k)) loadedKeys.current.delete(k)
+    }
+    setBackdrops((prev) => {
+      const keys = Object.keys(prev)
+      if (!keys.length || keys.every((k) => keepKeys.has(k))) return prev
+      const next: Record<string, string> = {}
+      for (const k of keys) if (keepKeys.has(k)) next[k] = prev[k]
+      return next
+    })
+    const n = picks.length
+    const nextPick = picks[(safeActive + 1) % n]
+    const prevPick = picks[(safeActive - 1 + n) % n]
+    const timer = window.setTimeout(() => {
+      if (!mounted.current) return
+      if (nextPick) void loadOne(nextPick)
+      if (prevPick && prevPick !== nextPick) void loadOne(prevPick)
+    }, 450)
+    return () => window.clearTimeout(timer)
+  }, [picks, safeActive, keepKeys, loadOne, lite])
 
   /* 采集站列表没给简介或只写「暂无简介」时，补一份豆瓣简介；只在当前候选上懒加载 */
   useEffect(() => {
@@ -496,6 +523,12 @@ export function TodayHero({ list, cat = 'picks', eyebrow, resumeOnly = false }: 
                 aria-label={`第 ${i + 1} 部：${item.name}`}
                 title={item.name}
                 className={`today-hero-dot${i === safeActive ? ' on' : ''}`}
+                onPointerEnter={() => {
+                  if (i !== safeActive) void loadOne(item)
+                }}
+                onPointerDown={(e) => {
+                  if ((e.pointerType !== 'mouse' || e.button === 0) && i !== safeActive) void loadOne(item)
+                }}
                 onClick={() => setActive(i)}
               />
             ))}

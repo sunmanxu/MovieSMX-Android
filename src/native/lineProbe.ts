@@ -13,6 +13,9 @@ import { activeSites, detail } from './service'
 export interface LineProbeResult {
   ok: boolean
   reason?: string
+  /** m3u8 里能解析到的最大真实分辨率（RESOLUTION=宽x高）；直链/未标注时不给 */ 
+  width?: number
+  height?: number
 }
 
 /** 整体探测上限 */
@@ -51,6 +54,64 @@ function firstUri(txt: string): string | undefined {
 
 function isPlaylist(txt: string): boolean {
   return /#EXTM3U|#EXTINF/i.test(txt)
+}
+
+type Resolution = { width: number; height: number }
+
+/** 从 m3u8 主列表的 RESOLUTION=宽x高 里取面积最大的一档 */
+function parseResolution(txt: string): Resolution | null {
+  let best: Resolution | null = null
+  const re = /RESOLUTION\s*=\s*(\d{2,5})\s*x\s*(\d{2,5})/gi
+  let m: RegExpExecArray | null
+  while ((m = re.exec(txt))) {
+    const width = Number(m[1])
+    const height = Number(m[2])
+    if (!Number.isFinite(width) || !Number.isFinite(height) || width <= 0 || height <= 0) continue
+    if (!best || width * height > best.width * best.height) best = { width, height }
+  }
+  return best
+}
+
+function pickLarger(a: Resolution | null, b: Resolution | null): Resolution | null {
+  if (!a) return b
+  if (!b) return a
+  return a.width * a.height >= b.width * b.height ? a : b
+}
+
+/** 递归探 m3u8：解析各层 RESOLUTION 取最大；master 跟第一个子列表，媒体列表探首个分片 */
+async function probeM3u8(
+  url: string,
+  referer: string | undefined,
+  depth: number,
+  inherited: Resolution | null
+): Promise<LineProbeResult> {
+  let txt: string
+  try {
+    txt = await httpText(url, { timeout: REQ_TIMEOUT, referer, retries: 0 })
+  } catch (e) {
+    return notPlayable(e)
+  }
+  if (!isPlaylist(txt)) return { ok: false, reason: '返回的不是播放列表' }
+  const best = pickLarger(inherited, parseResolution(txt))
+  const first = firstUri(txt)
+  if (!first) return { ok: false, reason: '播放列表为空' }
+  const child = absUrl(url, first)
+  if (/^#EXT-X-STREAM-INF/mi.test(txt)) {
+    if (depth >= 2) return best ? { ok: true, width: best.width, height: best.height } : { ok: true }
+    return probeM3u8(child, referer, depth + 1, best)
+  }
+  try {
+    const buf = await httpBuffer(child, {
+      timeout: REQ_TIMEOUT,
+      referer,
+      headers: { Range: SEG_RANGE },
+      retries: 0
+    })
+    if (!buf || buf.byteLength === 0) return { ok: false, reason: '分片没有返回数据' }
+  } catch (e) {
+    return notPlayable(e)
+  }
+  return best ? { ok: true, width: best.width, height: best.height } : { ok: true }
 }
 
 /** 把底层异常转成用户能看懂的一句短原因 */
@@ -110,40 +171,7 @@ async function probe(siteId: string, vodId: string, lineIndex: number): Promise<
 
   const looksM3u8 = /\.m3u8(?:$|[?#])/i.test(url)
   if (looksM3u8) {
-    let base = url
-    let txt: string
-    try {
-      txt = await httpText(base, { timeout: REQ_TIMEOUT, referer, retries: 0 })
-    } catch (e) {
-      return notPlayable(e)
-    }
-    if (!isPlaylist(txt)) return { ok: false, reason: '返回的不是播放列表' }
-    // master 列表：再拉第一个子列表
-    if (/^#EXT-X-STREAM-INF/mi.test(txt)) {
-      const sub = firstUri(txt)
-      if (!sub) return { ok: false, reason: '播放列表为空' }
-      base = absUrl(base, sub)
-      try {
-        txt = await httpText(base, { timeout: REQ_TIMEOUT, referer, retries: 0 })
-      } catch (e) {
-        return notPlayable(e)
-      }
-      if (!isPlaylist(txt)) return { ok: false, reason: '返回的不是播放列表' }
-    }
-    const seg = firstUri(txt)
-    if (!seg) return { ok: false, reason: '播放列表没有分片' }
-    try {
-      const buf = await httpBuffer(absUrl(base, seg), {
-        timeout: REQ_TIMEOUT,
-        referer,
-        headers: { Range: SEG_RANGE },
-        retries: 0
-      })
-      if (!buf || buf.byteLength === 0) return { ok: false, reason: '分片没有返回数据' }
-    } catch (e) {
-      return notPlayable(e)
-    }
-    return { ok: true }
+    return probeM3u8(url, referer, 0, null)
   }
 
   // mp4 / flv 等直链：带 Range 取前 2KB，200 / 206 且有数据即可

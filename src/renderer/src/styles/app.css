@@ -726,6 +726,139 @@ body.mx-idle .art-video-player .art-bottom .art-progress {
   font-size: 13px;
 }
 
+/* 聚合搜索结果筛选栏 */
+.search-head-main {
+  flex: 1;
+  min-width: 0;
+}
+
+.search-title-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+/* 手机端只在标题右侧保留「年份 新→旧 / 旧→新」两个排序按钮，完整筛选栏隐藏 */
+.search-phone-sorts {
+  display: none;
+  flex: none;
+  align-items: center;
+  gap: 6px;
+}
+
+html[data-layout='phone'] .search-phone-sorts {
+  display: flex;
+}
+
+html[data-layout='phone'] .search-filters {
+  display: none;
+}
+
+html[data-layout='phone'] .search-phone-sorts .search-filter-chip {
+  height: 30px;
+  padding: 0 10px;
+}
+
+.search-filters {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px 18px;
+  margin: 0 0 18px;
+  padding: 10px 14px;
+  border: 1px solid var(--line);
+  border-radius: 14px;
+  background: var(--bg-2);
+}
+
+.search-filter-group {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.search-filter-label {
+  flex: none;
+  font-size: 12px;
+  color: var(--text-4);
+  white-space: nowrap;
+}
+
+.search-filter-chips {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 5px;
+}
+
+.search-filter-chip {
+  height: 27px;
+  padding: 0 11px;
+  border-radius: 999px;
+  border: 1px solid var(--line-2);
+  background: rgba(255, 255, 255, 0.035);
+  color: var(--text-2);
+  font-size: 12px;
+  line-height: 1;
+  white-space: nowrap;
+  cursor: pointer;
+  transition:
+    background-color 160ms var(--ease),
+    border-color 160ms var(--ease),
+    color 160ms var(--ease);
+}
+
+.search-filter-chip:hover {
+  border-color: var(--accent-line);
+  color: var(--text);
+}
+
+.search-filter-chip.on {
+  border-color: var(--accent-line);
+  background: var(--accent-dim);
+  color: var(--text);
+  font-weight: 600;
+}
+
+.search-filter-reset {
+  height: 27px;
+  padding: 0 10px;
+  border-radius: 999px;
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--text-3);
+  font-size: 12px;
+  cursor: pointer;
+  transition: color 160ms var(--ease), border-color 160ms var(--ease);
+}
+
+.search-filter-reset:hover {
+  border-color: var(--line-2);
+  color: var(--text);
+}
+
+.search-filter-count {
+  color: var(--text-4);
+  font-size: 12px;
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}
+
+@media (max-width: 640px) {
+  .search-filters {
+    padding: 9px 10px;
+    gap: 8px 12px;
+  }
+
+  .search-filter-chip {
+    height: 30px;
+    padding: 0 10px;
+  }
+}
+
 /* 片库标签 */
 .seg {
   display: flex;
@@ -1278,11 +1411,49 @@ body.mx-idle .art-video-player .art-bottom .art-progress {
   flex: 0 0 auto;
 }
 
+.source-name-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
+.source-name-row .source-site-name {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.source-badge {
+  flex: 0 0 auto;
+  padding: 1px 6px;
+  border: 1px solid transparent;
+  border-radius: 999px;
+  font-size: 10px;
+  font-weight: 600;
+  line-height: 1.45;
+  white-space: nowrap;
+}
+
+.source-badge.is-seen {
+  color: #9fc7ff;
+  background: rgba(96, 165, 250, 0.12);
+  border-color: rgba(96, 165, 250, 0.2);
+}
+
 .source-probe-head {
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: 10px;
+}
+
+.source-probe-head > span {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .source-probe-reset {
@@ -1584,6 +1755,10 @@ body.mx-idle .art-video-player .art-bottom .art-progress {
   font-size: 12.5px;
 }
 
+.art-video-player .art-control .mx-ctl-text-only {
+  gap: 0;
+}
+
 /* 上一集 / 下一集：只有图标，没有文字 */
 .art-video-player .art-control .mx-ctl-ico {
   padding: 0 7px;
@@ -1687,6 +1862,95 @@ body.mx-idle .art-video-player .art-bottom .art-progress {
 /* 弹幕总开关关着：字还在，但是告诉自己"现在没在飘" */
 .art-video-player .art-control .mx-dm-info.off {
   opacity: 0.36;
+}
+
+/* 弹幕时间校准胶囊：− | 当前偏移（点中间归零） | + */
+.art-video-player .art-control.art-control-mxDmOffset {
+  padding: 0 2px;
+}
+
+.art-video-player .art-control-mxDmOffset .mx-ctl {
+  gap: 0;
+  padding: 0 1px;
+}
+
+.art-video-player .art-control .mx-dmo {
+  display: inline-flex;
+  align-items: stretch;
+  height: 30px;
+  overflow: hidden;
+  border: 1px solid rgba(255, 255, 255, 0.16);
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.08);
+  color: #e9edf5;
+  line-height: 1;
+  white-space: nowrap;
+  transition: border-color 160ms var(--ease), background 160ms var(--ease);
+}
+
+.art-video-player .art-control .mx-dmo.on {
+  border-color: rgba(96, 165, 250, 0.7);
+  background: rgba(59, 130, 246, 0.22);
+}
+
+.art-video-player .art-control .mx-dmo-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 0;
+  height: 100%;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  box-shadow: none;
+  color: inherit;
+  font-family: inherit;
+  line-height: 1;
+  cursor: pointer;
+  touch-action: manipulation;
+  -webkit-appearance: none;
+  appearance: none;
+}
+
+.art-video-player .art-control .mx-dmo-btn:active {
+  background: rgba(255, 255, 255, 0.16);
+}
+
+.art-video-player .art-control .mx-dmo-minus,
+.art-video-player .art-control .mx-dmo-plus {
+  width: 32px;
+  color: rgba(233, 237, 245, 0.88);
+  font-family: Arial, Helvetica, sans-serif;
+  font-size: 19px;
+  font-weight: 500;
+  letter-spacing: 0;
+}
+
+.art-video-player .art-control .mx-dmo-plus {
+  font-size: 20px;
+}
+
+.art-video-player .art-control .mx-dmo-minus.at-limit,
+.art-video-player .art-control .mx-dmo-plus.at-limit {
+  opacity: 0.32;
+}
+
+.art-video-player .art-control .mx-dmo-mid {
+  min-width: 56px;
+  padding: 0 7px;
+  border-left: 1px solid rgba(255, 255, 255, 0.14);
+  border-right: 1px solid rgba(255, 255, 255, 0.14);
+  color: rgba(233, 237, 245, 0.78);
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+  transition: color 160ms var(--ease);
+}
+
+.art-video-player .art-control .mx-dmo.on .mx-dmo-mid {
+  color: #60a5fa;
+  font-weight: 700;
 }
 
 /* 触屏没有真 hover，别让手指扫过一次就把这行字永久点亮 */
@@ -2248,8 +2512,20 @@ body.mx-idle .art-video-player .art-bottom .art-progress {
 
 .drawer-body {
   flex: 1;
+  min-height: 0;
   overflow-y: auto;
+  overscroll-behavior: contain;
   padding-right: 2px;
+}
+
+.drawer .source-sub {
+  margin-top: 2px;
+  line-height: 1.45;
+  overflow-wrap: anywhere;
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  overflow: hidden;
 }
 
 .drawer-label {
@@ -2280,22 +2556,7 @@ body.mx-idle .art-video-player .art-bottom .art-progress {
   transition: opacity 180ms var(--ease);
 }
 
-.dm-item {
-  position: absolute;
-  left: 0;
-  white-space: nowrap;
-  /* 字号由面板里的「字体大小」内联写入，这里只兜底 */
-  font-size: 22px;
-  font-weight: 600;
-  line-height: 1.16;
-  color: #fff;
-  letter-spacing: 0.2px;
-  text-shadow:
-    0 1px 2px rgba(0, 0, 0, 0.95),
-    0 0 5px rgba(0, 0, 0, 0.8);
-  /* 位置由 Danmaku.tsx 每帧写 transform，不走 CSS animation */
-  will-change: transform;
-}
+/* 弹幕改为单层 Canvas 绘制，原 .dm-item 的 DOM/合成层样式已移除；位置由 Danmaku.tsx 每帧写 canvas */
 
 /*
  * 播放器自带的大转圈一律不显示：中间已经有起播浮层那张卡片（左上角一圈在转），
@@ -2534,6 +2795,44 @@ body.mx-idle .art-video-player .art-bottom .art-progress {
   flex-wrap: wrap;
 }
 
+.tag.tag-skip {
+  border: 0;
+  cursor: pointer;
+  background: rgba(255, 190, 90, 0.14);
+  color: #ffcf8a;
+  font: inherit;
+  font-size: 11px;
+  padding: 1px 7px;
+}
+.sub-skip-list {
+  margin-top: 6px;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  padding: 7px 9px;
+  border-radius: 8px;
+  background: rgba(255, 255, 255, 0.04);
+  font-size: 11.5px;
+  color: var(--text-2);
+}
+.sub-skip-row {
+  display: flex;
+  gap: 8px;
+  line-height: 1.45;
+}
+.sub-skip-row b {
+  flex: 0 0 auto;
+  max-width: 40%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--text-1);
+  font-weight: 600;
+}
+.sub-skip-row span {
+  min-width: 0;
+  word-break: break-word;
+}
 .sub-url {
   margin-top: 2px;
   font-size: 11.5px;
@@ -2593,6 +2892,54 @@ body.mx-idle .art-video-player .art-bottom .art-progress {
   gap: 12px;
   padding: 16px;
   flex-wrap: wrap;
+}
+
+/* 添加订阅：输入框、按钮一行，说明文字单独一行并严格对齐订阅地址输入框左边缘 */
+.add-sub-form {
+  display: grid;
+  grid-template-columns: minmax(150px, 220px) minmax(0, 1fr) auto auto;
+  align-items: end;
+  column-gap: 12px;
+  row-gap: 8px;
+}
+
+.add-sub-form .field {
+  flex: initial;
+  width: 100%;
+}
+
+.add-sub-hint {
+  grid-column: 2;
+  grid-row: 2;
+  margin: 0;
+  padding: 0 2px;
+  color: var(--text-3);
+  font-size: 12px;
+  font-weight: 400;
+  line-height: 1.55;
+  letter-spacing: 0;
+  text-align: left;
+  white-space: normal;
+}
+
+@media (max-width: 760px) {
+  .add-sub-form {
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+  }
+
+  .add-sub-form .field {
+    grid-column: 1 / -1;
+  }
+
+  .add-sub-form .add-sub-hint {
+    grid-column: 1 / -1;
+    grid-row: 3;
+  }
+
+  .add-sub-form > .btn {
+    grid-row: 4;
+    width: 100%;
+  }
 }
 
 .field {
@@ -3270,6 +3617,13 @@ body.mx-idle .art-video-player .art-bottom .art-progress {
   margin-top: 5px;
   padding-top: 5px;
   border-top: 1px solid var(--line);
+}
+
+.dcm-extras-top {
+  margin: 4px 0 4px;
+  padding: 0 0 4px;
+  border-top: 0;
+  border-bottom: 1px solid var(--line);
 }
 
 .dcm-extras .ctx-item {
@@ -4269,6 +4623,94 @@ body.mx-idle .art-video-player .art-bottom .art-progress {
   height: 14px;
 }
 
+/* 外观列表下的弹幕时间校准：标题在左，胶囊在右 */
+.dmx-delay {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  min-height: 32px;
+  padding: 0 3px;
+}
+
+.dmx-delay-label {
+  font-size: 12px;
+  color: var(--text-2);
+  white-space: nowrap;
+}
+
+.dmx-dmo {
+  display: inline-flex;
+  align-items: stretch;
+  height: 30px;
+  overflow: hidden;
+  border: 1px solid rgba(255, 255, 255, 0.16);
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.08);
+  color: #e9edf5;
+  line-height: 1;
+  white-space: nowrap;
+  transition: border-color 160ms var(--ease), background 160ms var(--ease);
+}
+
+.dmx-dmo.on {
+  border-color: rgba(96, 165, 250, 0.7);
+  background: rgba(59, 130, 246, 0.22);
+}
+
+.dmx-dmo-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 0;
+  height: 100%;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  box-shadow: none;
+  color: inherit;
+  font: inherit;
+  line-height: 1;
+  cursor: pointer;
+  -webkit-tap-highlight-color: transparent;
+}
+
+.dmx-dmo-btn:active {
+  background: rgba(255, 255, 255, 0.16);
+}
+
+.dmx-dmo-minus,
+.dmx-dmo-plus {
+  width: 38px;
+  color: rgba(233, 237, 245, 0.88);
+  font-family: Arial, Helvetica, sans-serif;
+  font-size: 19px;
+  font-weight: 500;
+  letter-spacing: 0;
+}
+
+.dmx-dmo-plus {
+  font-size: 20px;
+}
+
+.dmx-dmo-mid {
+  min-width: 62px;
+  padding: 0 8px;
+  border-left: 1px solid rgba(255, 255, 255, 0.14);
+  border-right: 1px solid rgba(255, 255, 255, 0.14);
+  color: rgba(233, 237, 245, 0.78);
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+  transition: color 160ms var(--ease);
+}
+
+.dmx-dmo.on .dmx-dmo-mid {
+  color: #60a5fa;
+  font-weight: 700;
+}
+
 /* 刻度点：压在滑杆轨道下方一点，别被填充条盖住 */
 .dmx-ticks {
   position: absolute;
@@ -4358,6 +4800,7 @@ body.mx-idle .art-video-player .art-bottom .art-progress {
 
 .toggle {
   position: relative;
+  flex: 0 0 auto;
   width: 38px;
   height: 21px;
   border-radius: 999px;
@@ -4619,6 +5062,7 @@ body.mx-idle .art-video-player .art-bottom .art-progress {
 .sl-card {
   pointer-events: auto;
   width: min(430px, 88vw);
+  min-width: 0;
   padding: 16px 18px 13px;
   border-radius: 14px;
   background: rgba(18, 21, 26, 0.9);
@@ -4682,11 +5126,16 @@ body.mx-idle .art-video-player .art-bottom .art-progress {
 
 .sl-list {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  min-width: 0;
   gap: 6px;
 }
 
 .sl-item {
   display: flex;
+  width: 100%;
+  min-width: 0;
+  overflow: hidden;
   align-items: center;
   justify-content: space-between;
   gap: 10px;
@@ -4887,10 +5336,13 @@ body.mx-idle .art-video-player .art-bottom .art-progress {
 }
 
 .sl-item-sub {
+  flex: 0 1 auto;
+  min-width: 0;
   max-width: 62%;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+  text-align: right;
 }
 
 .sl-item.is-fail .sl-item-sub {
@@ -4959,7 +5411,8 @@ button.player-title:focus-visible {
   display: flex;
   flex-wrap: nowrap;
   align-items: center;
-  justify-content: center;
+  /* 超出可用宽度时从尾部裁切，避免居中把最前面的读数也裁掉。 */
+  justify-content: flex-start;
   width: max-content;
   max-width: min(50vw, calc(100% - 420px));
   padding: 2px 9px;
@@ -4980,6 +5433,10 @@ button.player-title:focus-visible {
   -webkit-user-select: none;
   backdrop-filter: blur(8px);
   -webkit-backdrop-filter: blur(8px);
+}
+/* 只开直播延迟但点播流还没读到 latency 时，空胶囊不占位也不参与遮罩布局 */
+.player-stats.is-empty {
+  display: none;
 }
 .pb-stats-row {
   display: inline-flex;

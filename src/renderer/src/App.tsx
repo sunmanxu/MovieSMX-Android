@@ -11,42 +11,54 @@ import { DoubanMarkProvider } from '@/components/DoubanMarkMenu'
 import { Categories, warmCategoryFeeds } from '@/pages/Categories'
 import { init, loadLibrary, loadSubs, refreshFollows, useStore } from '@/store'
 import { applyTheme } from '@/lib/theme'
+import { loadPage, prefetchPage } from '@/lib/pageChunks'
 import { App as CapApp } from '@capacitor/app'
 import { restoreDownloaded, restorePartial } from '@native/appUpdate'
 import { useLayout } from '@/lib/layout'
-import { setDirectPayload } from '@/pages/DirectPlayer'
+import { setDirectPayload } from '@/lib/directPayload'
 
-/* 非首屏页面按路由懒加载：主包不再背着播放器 / 详情 / 设置 / 弹幕这些大模块 */
-const Detail = lazy(() => import('@/pages/Detail').then((m) => ({ default: m.Detail })))
-const Douban = lazy(() => import('@/pages/Douban').then((m) => ({ default: m.Douban })))
-const Continue = lazy(() => import('@/pages/Continue').then((m) => ({ default: m.Continue })))
-const Bangumi = lazy(() => import('@/pages/Bangumi').then((m) => ({ default: m.Bangumi })))
-const Live = lazy(() => import('@/pages/Live').then((m) => ({ default: m.Live })))
-const Player = lazy(() => import('@/pages/Player').then((m) => ({ default: m.Player })))
-const Search = lazy(() => import('@/pages/Search').then((m) => ({ default: m.Search })))
-const Settings = lazy(() => import('@/pages/Settings').then((m) => ({ default: m.Settings })))
-const Local = lazy(() => import('@/pages/Local').then((m) => ({ default: m.Local })))
-const Downloads = lazy(() => import('@/pages/Downloads').then((m) => ({ default: m.Downloads })))
-const Nas = lazy(() => import('@/pages/Nas').then((m) => ({ default: m.Nas })))
-const Ai = lazy(() => import('@/pages/Ai').then((m) => ({ default: m.Ai })))
-const Privacy = lazy(() => import('@/pages/Privacy').then((m) => ({ default: m.Privacy })))
-const DirectPlayer = lazy(() => import('@/pages/DirectPlayer').then((m) => ({ default: m.DirectPlayer })))
-const LibraryHome = lazy(() => import('@/pages/LibraryHome').then((m) => ({ default: m.LibraryHome })))
+/* 首页和窗口框架直接渲染，其它页面按路由懒加载；点按/空闲预热共用同一份 loader */
+const Detail = lazy(loadPage('detail'))
+const Douban = lazy(loadPage('douban'))
+const Continue = lazy(loadPage('continue'))
+const Bangumi = lazy(loadPage('bangumi'))
+const Live = lazy(loadPage('live'))
+const Player = lazy(loadPage('player'))
+const Search = lazy(loadPage('search'))
+const Settings = lazy(loadPage('settings'))
+const Local = lazy(loadPage('local'))
+const Downloads = lazy(loadPage('downloads'))
+const Nas = lazy(loadPage('nas'))
+const Ai = lazy(loadPage('ai'))
+const Privacy = lazy(loadPage('privacy'))
+const DirectPlayer = lazy(loadPage('direct'))
+const LibraryHome = lazy(loadPage('libraryHome'))
+
+function PageLoading(): JSX.Element {
+  return (
+    <div className="route-loading" role="status" aria-label="正在加载页面">
+      <span className="spin" />
+    </div>
+  )
+}
 
 function HomeRoute(): JSX.Element {
-  const libraryMode = useStore((s) => s.settings.libraryMode === true)
-  return libraryMode ? <LibraryHome /> : <Categories />
+  const mode = useStore((s) => (s.ready ? s.settings.libraryMode === true : undefined))
+  if (mode === undefined) return <PageLoading />
+  return mode ? <LibraryHome /> : <Categories />
 }
 
 function LibraryRoute(): JSX.Element {
-  const libraryMode = useStore((s) => s.settings.libraryMode === true)
-  return libraryMode ? <LibraryHome /> : <Navigate to="/" replace />
+  const mode = useStore((s) => (s.ready ? s.settings.libraryMode === true : undefined))
+  if (mode === undefined) return <PageLoading />
+  return mode ? <LibraryHome /> : <Navigate to="/" replace />
 }
 
 /** 在线找片相关页面：空壳模式下统一回「我的片库」 */
 function OnlineOnly({ children }: { children: JSX.Element }): JSX.Element {
-  const libraryMode = useStore((s) => s.settings.libraryMode === true)
-  return libraryMode ? <Navigate to="/" replace /> : children
+  const mode = useStore((s) => (s.ready ? s.settings.libraryMode === true : undefined))
+  if (mode === undefined) return <PageLoading />
+  return mode ? <Navigate to="/" replace /> : children
 }
 
 /** 空壳模式下搜索走本地片库，否则走在线搜索 */
@@ -181,11 +193,18 @@ function Layout(): JSX.Element {
     }
   }, [])
 
-  // 开机就把分类首屏摸进内存，切过去不用等；精简模式只预热首页用到的电影/剧集，超级精简模式完全不预热
+  // 等设置读取完再预热，避免按初始默认值为随后进入空壳模式的窗口发请求；
+  // 并让首屏先渲染/取图，后台分类预热和常用页 chunk 预取晚一点再开始。
   useEffect(() => {
-    if (settings.ultraLite || settings.libraryMode) return
-    warmCategoryFeeds(settings.liteMode ? ['movie', 'tv'] : undefined)
-  }, [settings.ultraLite, settings.liteMode, settings.libraryMode])
+    if (!ready || settings.libraryMode) return
+    const timer = window.setTimeout(() => {
+      if (!settings.ultraLite) warmCategoryFeeds(settings.liteMode ? ['movie', 'tv'] : undefined)
+      prefetchPage('/settings')
+      prefetchPage('/continue')
+      prefetchPage('/local')
+    }, 1800)
+    return () => window.clearTimeout(timer)
+  }, [ready, settings.libraryMode, settings.ultraLite, settings.liteMode])
 
   // 上次下好的安装包还在的话，把底部那条「安装」挂回来
   useEffect(() => {

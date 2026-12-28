@@ -949,9 +949,147 @@ function readBody(req) {
   })
 }
 
+/* ------------------------------------------------------------ 网页规则站解析 */
+function htmlRuleParts(rule) {
+  if (!rule) return []
+  return String(rule)
+    .split('||')
+    .map((s) => s.trim())
+    .filter(Boolean)
+    .map((part) => {
+      const segs = part.split('&&').map((s) => s.trim()).filter(Boolean)
+      const selector = segs[0] || ''
+      const args = []
+      for (const seg of segs.slice(1)) {
+        for (const a of seg.split(',')) {
+          const t = a.trim()
+          if (t) args.push(t)
+        }
+      }
+      return { selector, args }
+    })
+}
+
+function htmlAbs(url, base) {
+  const v = String(url || '').trim()
+  if (!v) return ''
+  if (/^https?:\/\//i.test(v)) return v
+  if (/^data:/i.test(v)) return v
+  if (v.startsWith('//')) return 'https:' + v
+  try { return new URL(v, base || undefined).toString() } catch { return v }
+}
+
+function htmlReadArg(node, arg, base, src) {
+  const key = String(arg || '').trim()
+  const lower = key.toLowerCase()
+  if (lower === 'text' || lower === 'textnodes') return cleanText(textOf(node))
+  if (lower === 'html' || lower === 'innerhtml') return decodeEntities(innerHtmlOf(node, src)).trim()
+  if (lower === 'outerhtml') return outerHtmlOf(node, src).trim()
+  const raw = node.attrs ? (node.attrs[key] != null ? node.attrs[key] : node.attrs[lower]) : ''
+  let value = String(raw == null ? '' : raw).trim()
+  if (!value && node.attrs && (lower === 'data-src' || lower === 'data-original' || lower === 'data-echo')) {
+    value = String(node.attrs.src || '').trim()
+  }
+  if (!value) return ''
+  if (lower === 'href' || lower === 'src' || lower.endsWith('src') || lower.endsWith('-url')) return htmlAbs(value, base)
+  return value
+}
+
+function htmlExtract(root, node, rule, base, src, fallback) {
+  const parts = htmlRuleParts(rule)
+  const branches = parts.length ? parts : [{ selector: '', args: fallback || ['Text'] }]
+  for (const part of branches) {
+    const target = part.selector ? queryAll(node, part.selector, src).find((n) => n.type === 'tag') : node
+    if (!target) continue
+    const args = part.args.length ? part.args : fallback || ['Text']
+    for (const arg of args) {
+      const val = htmlReadArg(target, arg, base, src)
+      if (val) return val
+    }
+  }
+  return ''
+}
+
+function htmlParse(body) {
+  const mode = String(body.mode || 'list')
+  const html = String(body.html || '')
+  const rules = body.rules && typeof body.rules === 'object' ? body.rules : {}
+  const base = String(body.base || '')
+  const { root, src } = parseHtml(html)
+  const listSelector = String(rules.list || '').trim()
+  if (mode === 'probe') {
+    if (!listSelector) return { count: 1 }
+    const count = queryAll(root, listSelector, src).filter((n) => n.type === 'tag').length
+    return { count }
+  }
+  if (mode === 'detail') {
+    const scope = queryAll(root, 'body', src)[0] || root
+    const name =
+      htmlExtract(root, scope, rules.detailName, base, src, ['Text']) ||
+      cleanText(textOf(queryAll(scope, 'h1', src)[0] || {})) ||
+      cleanText(textOf(queryAll(scope, 'title', src)[0] || {}))
+    const content = htmlExtract(root, scope, rules.detailContent, base, src, ['Text']).replace(/\s+/g, ' ').trim()
+    const pic = htmlExtract(root, scope, rules.pic, base, src, ['data-src', 'data-original', 'src'])
+    const lines = []
+    const itemSel = (htmlRuleParts(rules.playItem)[0] || {}).selector || ''
+    const collect = (baseNode) => {
+      const eps = []
+      if (!itemSel) return eps
+      for (const a of queryAll(baseNode, itemSel, src)) {
+        if (a.type !== 'tag') continue
+        const href = String((a.attrs && a.attrs.href) || '').trim()
+        if (!href || /^javascript:/i.test(href)) continue
+        const url = htmlAbs(href, base)
+        const label = cleanText(textOf(a))
+        eps.push({ name: label || `第${eps.length + 1}集`, url })
+      }
+      return eps
+    }
+    const listSel = (htmlRuleParts(rules.playList)[0] || {}).selector || ''
+    const containers = listSel ? queryAll(scope, listSel, src).filter((n) => n.type === 'tag') : []
+    if (containers.length && itemSel) {
+      containers.forEach((node, i) => {
+        const episodes = collect(node)
+        if (!episodes.length) return
+        const nameAttr = String((node.attrs && node.attrs['data-name']) || '').trim()
+        const titleNode = queryAll(node, 'h3, h2, .title, .name', src).find((n) => n.type === 'tag')
+        const label = nameAttr || cleanText(textOf(titleNode || {})) || `线路${i + 1}`
+        lines.push({ name: label, episodes })
+      })
+    }
+    if (!lines.length && itemSel) {
+      const episodes = collect(scope)
+      if (episodes.length) lines.push({ name: '默认线路', episodes })
+    }
+    return { name: name || base, content, pic, lines }
+  }
+  // list
+  let nodes = []
+  if (listSelector) {
+    nodes = queryAll(root, listSelector, src).filter((n) => n.type === 'tag')
+    if (!nodes.length) throw new Error('列表选择器没有匹配到节点，规则可能已失效')
+  } else {
+    nodes = queryAll(root, 'a', src).filter((n) => n.type === 'tag')
+  }
+  const out = []
+  for (const node of nodes.slice(0, 30)) {
+    const link = htmlExtract(root, node, rules.link, base, src, ['href', 'Text'])
+    const name = htmlExtract(root, node, rules.name, base, src, ['Text'])
+    if (!name) continue
+    out.push({
+      vod_id: link || name,
+      vod_name: name,
+      vod_pic: htmlExtract(root, node, rules.pic, base, src, ['data-src', 'data-original', 'src']),
+      vod_remarks: htmlExtract(root, node, rules.remarks, base, src, ['Text'])
+    })
+  }
+  return { list: out }
+}
+
 async function handle(route, body) {
   const b = body && typeof body === 'object' ? body : {}
   if (route === 'ping') return { ok: true, pid: process.pid, dataDir: DATA_DIR }
+  if (route === 'html/parse') return htmlParse(b)
   if (route === 'catpaw/install') {
     const mainBuf = b.codeBase64 ? Buffer.from(String(b.codeBase64), 'base64') : null
     const cfgBuf = b.configBase64 ? Buffer.from(String(b.configBase64), 'base64') : null

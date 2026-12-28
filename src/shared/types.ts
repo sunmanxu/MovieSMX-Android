@@ -8,10 +8,24 @@ export interface Site {
   /** 接口地址，例：https://xx.com/api.php/provide/vod/ */
   api: string
   enabled: boolean
-  /** 站点类型：不填或 cms = 苹果 CMS JSON 接口；bili = B站适配；m3u = 点播 M3U；catvod/drpy/xbpq = JS 脚本源；catpaw = 猫源服务包 */
-  kind?: 'cms' | 'bili' | 'm3u' | 'catvod' | 'drpy' | 'xbpq' | 'catpaw'
+  /** 站点类型：不填或 cms = 苹果 CMS JSON/XML 接口；bili = B站适配；m3u = 点播 M3U；catvod/drpy/xbpq = JS 脚本源；catpaw = 猫源服务包；jar = Java Spider（csp_）；html = 网页规则站 */
+  kind?: 'cms' | 'bili' | 'm3u' | 'catvod' | 'drpy' | 'xbpq' | 'catpaw' | 'jar' | 'html'
   /** 第三方站点扩展参数（TVBox 的 ext 原样存成 JSON 字符串） */
   ext?: string
+  /** 网页规则站：JSON 字符串化的 HtmlRules */
+  rules?: string
+  /** 站点自定义请求头（JSON 字符串） */
+  header?: string
+  /** Java Spider：站点级 jar 地址（缺省使用订阅根 spider） */
+  jar?: string
+  /** Java Spider：订阅根 spider/jar 地址（可能带 ;md5; 后缀） */
+  spider?: string
+  /** 订阅配置所在地址（用于解析相对路径） */
+  configUrl?: string
+  /** Java Spider 在配置里的站点 key（csp_ 后面的运行时 key） */
+  runtimeKey?: string
+  /** 导入时被跳过/禁用的原因（如 Python 规则源） */
+  disabledReason?: string
   /** 上次同步时间 */
   syncedAt?: number
 }
@@ -324,6 +338,8 @@ export interface DanmakuResult {
   comments: DanmakuItem[]
   episodeTitle?: string
   animeTitle?: string
+  /** 通过 Bangumi 条目映射匹配时带上 subject ID，便于核对是否走了动漫优先链路 */
+  bangumiId?: number
   /** 这条弹幕来自哪个站（bilibili / tencent / dandan…），给控制条那行小字用 */
   source?: string
   /** 合并了多个站时列出来（弹幕太少会跨站补），只显示一个站时跟 source 一致 */
@@ -331,6 +347,19 @@ export interface DanmakuResult {
   /** 有值说明这条是用户自己手动指定的条目，可以在弹窗里撤销 */
   picked?: string
   error?: string
+  /** 网络/超时等临时错误为 true，界面可退避重试；明确没弹幕时不设 */
+  retryable?: boolean
+}
+
+/** 弹幕匹配附加信息：用于识别动漫并优先走 Bangumi → 弹弹play 映射 */
+export interface DanmakuFetchOptions {
+  year?: string
+  typeName?: string
+  classes?: string
+  /** 采集站里的别名/原名，Bangumi 搜索时兜底 */
+  alias?: string
+  /** 已知 Bangumi 条目 ID 时直接使用 */
+  bangumiId?: number
 }
 
 /** 手动搜弹幕时列出来的一个候选条目 */
@@ -503,6 +532,12 @@ export interface SiteHealth {
   autoHidden?: boolean
   /** 非 CMS 源，不参与 CMS 接口测活 */
   skipped?: boolean
+  /** 运行时类型：java = Java Spider；node = JS/猫源；html = 网页规则；native = 原生 HTTP；none = 无 */
+  runtime?: 'java' | 'node' | 'html' | 'native' | 'none'
+  /** 该站点对应运行时是否就绪 */
+  runtimeOk?: boolean
+  /** 运行时就绪/缺失说明（Java 版本、Node 端口、HTML 解析器等） */
+  runtimeError?: string
 }
 
 export interface ReleaseItem {
@@ -629,11 +664,11 @@ export interface AppSettings {
   danmaku: boolean
   /** 弹幕不透明度 0~1 */
   danmakuOpacity: number
-  /** 弹幕占画面高度比例 0.1~1（老存档可能是 'full'|'half'|'quarter'，读取时归一） */
+  /** 弹幕占画面高度比例 0.1~1（老存档可能是 'full'|'half'|'quarter'，读取时归一；默认 0.25） */
   danmakuArea: number
   /** 弹幕起始位置：弹幕层顶边距画面顶部的百分比（默认 8，横屏嫌靠下就调小） */
   danmakuTop: number
-  /** 弹幕字号 px（默认 25） */
+  /** 弹幕字号 px（默认 20） */
   danmakuFontSize: number
   /** 弹幕行间距倍数（默认 1.6） */
   danmakuLineGap: number
