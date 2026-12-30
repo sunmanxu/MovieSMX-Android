@@ -3,8 +3,6 @@ import { Icon } from '@/components/Icon'
 import type { ReleaseItem, ReleaseList, ReleaseRepo } from '@shared/types'
 import { copyToClipboard } from '@native/shell'
 
-const TV_REPO_URL = 'https://github.com/sunmanxu/MovieSMX-TV'
-
 /** 手机直连 GitHub 的 release 域名常常打不开，镜像线路国内能直接下 */
 function mirrorOf(url: string): string {
   return `https://gh-proxy.com/${url}`
@@ -77,9 +75,10 @@ export function VersionBrowser({
   onBack: () => void
   onRefresh: () => void
 }): JSX.Element {
-  /* 安卓端默认看安卓版，Windows 放旁边随时切换 */
+  /* 安卓端默认看安卓版，Windows / TV 版都在同一排切换 */
+  const PLATFORM_LABEL: Record<ReleaseRepo, string> = { pc: 'Windows', phone: '安卓版', tv: 'TV版' }
   const [platform, setPlatform] = useState<ReleaseRepo>('phone')
-  const [selected, setSelected] = useState<Record<ReleaseRepo, string>>({ pc: '', phone: '' })
+  const [selected, setSelected] = useState<Record<ReleaseRepo, string>>({ pc: '', phone: '', tv: '' })
   const [copiedTag, setCopiedTag] = useState('')
   const timer = useRef(0)
 
@@ -92,7 +91,7 @@ export function VersionBrowser({
     setSelected((prev) => {
       const next = { ...prev }
       let changed = false
-      for (const repo of ['pc', 'phone'] as ReleaseRepo[]) {
+      for (const repo of ['pc', 'phone', 'tv'] as ReleaseRepo[]) {
         const items = rel[repo]?.items ?? []
         const keep = items.some((it) => it.tag === prev[repo])
         const tag = keep ? prev[repo] : items[0]?.tag ?? ''
@@ -159,7 +158,8 @@ export function VersionBrowser({
           {(
             [
               { id: 'pc' as const, label: 'Windows' },
-              { id: 'phone' as const, label: '安卓版' }
+              { id: 'phone' as const, label: '安卓版' },
+              { id: 'tv' as const, label: 'TV版' }
             ]
           ).map((p) => {
             const count = versionCount(p.id)
@@ -173,23 +173,13 @@ export function VersionBrowser({
                 className={`vb-platform${on ? ' on' : ''}`}
                 onClick={() => setPlatform(p.id)}
               >
+                {p.id === 'tv' ? <Icon name="tv" size={14} /> : null}
                 <span className="vb-platform-name">{p.label}</span>
                 <span className="mono vb-platform-tag">{latestTag(p.id)}</span>
                 {count ? <span className="vb-platform-count">{count}</span> : null}
               </button>
             )
           })}
-          <button
-            type="button"
-            className="vb-platform vb-platform-tv"
-            title="打开 MovieSMX-TV 仓库"
-            aria-label="打开 TV 版 GitHub 仓库"
-            onClick={() => void window.api.openExternal(TV_REPO_URL)}
-          >
-            <Icon name="tv" size={14} />
-            <span className="vb-platform-name">TV版</span>
-            <Icon name="external" size={11} />
-          </button>
         </div>
         <button type="button" className="btn btn-sm vb-refresh" disabled={relBusy} onClick={onRefresh}>
           <Icon name="refresh" size={13} /> {relBusy ? '查询中…' : '刷新'}
@@ -203,7 +193,7 @@ export function VersionBrowser({
             <span>版本分类</span>
           </div>
           {items.length ? (
-            <div className="vb-versions" role="listbox" aria-label={`${platform === 'pc' ? 'Windows' : '安卓版'} 版本`}>
+            <div className="vb-versions" role="listbox" aria-label={`${PLATFORM_LABEL[platform]} 版本`}>
               {items.map((it, i) => {
                 const on = it.tag === active?.tag
                 return (

@@ -568,7 +568,7 @@ export interface ReleaseList {
   error?: string
 }
 
-export type ReleaseRepo = 'pc' | 'phone'
+export type ReleaseRepo = 'pc' | 'phone' | 'tv'
 
 export interface NasEntry {
   name: string

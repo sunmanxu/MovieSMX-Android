@@ -11314,14 +11314,20 @@ html[data-layout='tablet'] .page.versions-page {
   .vb-platforms {
     order: 5;
     flex: 1 0 100%;
-    gap: 6px;
+    gap: 4px;
     margin-bottom: 0;
   }
 
   .vb-platform {
+    gap: 4px;
     height: 34px;
-    padding: 0 10px;
+    padding: 0 7px;
     font-size: 12px;
+  }
+
+  /* 手机竖屏三个平台标签要一排放得下，数量徽标让位给平台名和最新版本号 */
+  .vb-platform-count {
+    display: none;
   }
 
   .vb-list {

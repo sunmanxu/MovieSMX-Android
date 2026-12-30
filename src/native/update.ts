@@ -75,10 +75,11 @@ interface GhTag {
   name?: string
 }
 
-/** 两个客户端仓库：电脑端与安卓融合端共用一套版本列表逻辑 */
+/** 三个客户端仓库：电脑端、安卓融合端、TV 端共用一套版本列表逻辑 */
 const RELEASE_REPOS: Record<ReleaseRepo, string> = {
   pc: 'sunmanxu/MovieSMX',
-  phone: REPO
+  phone: REPO,
+  tv: 'sunmanxu/MovieSMX-TV'
 }
 const RELEASE_LIMIT = 12
 const RELEASE_CACHE_MS = 10 * 60_000

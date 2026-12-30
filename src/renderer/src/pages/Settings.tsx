@@ -483,10 +483,11 @@ export function Settings(): JSX.Element {
   const [name, setName] = useState('')
   const [skipOpen, setSkipOpen] = useState<Record<string, boolean>>({})
   const [busy, setBusy] = useState('')
-  /* 全部版本：电脑端 + 安卓融合端，进页面就查，不写死版本号 */
+  /* 全部版本：电脑端 + 安卓融合端 + TV 端，进页面就查，不写死版本号 */
   const [rel, setRel] = useState<Record<ReleaseRepo, ReleaseList | null>>({
     pc: null,
-    phone: null
+    phone: null,
+    tv: null
   })
   const [relBusy, setRelBusy] = useState(false)
   /** 长说明折叠进开关弹窗：点开关先弹说明 + 确认，再真正切换 */
@@ -496,7 +497,7 @@ export function Settings(): JSX.Element {
   const loadReleases = useCallback(async (force = false): Promise<void> => {
     setRelBusy(true)
     await Promise.all(
-      (['pc', 'phone'] as ReleaseRepo[]).map(async (k) => {
+      (['pc', 'phone', 'tv'] as ReleaseRepo[]).map(async (k) => {
         try {
           const list = await window.api.update.releases(k, force)
           setRel((prev) => ({ ...prev, [k]: list }))
