@@ -67,6 +67,24 @@ export function Detail(): JSX.Element {
   const follows = useStore((s) => s.follows)
   const history = useStore((s) => s.history)
 
+  /* 安卓返回键/侧滑：先关演职员、下载弹层，再让 App 退页面 */
+  useEffect(() => {
+    if (!actorOpen && !dlOpen) return
+    const onBack = (e: Event): void => {
+      if (actorOpen) {
+        e.preventDefault()
+        setActorOpen(false)
+        return
+      }
+      if (dlOpen) {
+        e.preventDefault()
+        if (!dlBusy) setDlOpen(false)
+      }
+    }
+    window.addEventListener('mx:back', onBack)
+    return () => window.removeEventListener('mx:back', onBack)
+  }, [actorOpen, dlOpen, dlBusy])
+
   useEffect(() => {
     let alive = true
     setLoading(true)

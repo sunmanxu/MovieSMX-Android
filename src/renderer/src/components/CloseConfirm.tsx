@@ -24,8 +24,16 @@ export function CloseConfirm(): JSX.Element | null {
       if (e.key === 'Escape') setOpen(false)
       if (e.key === 'Enter') void answer('exit')
     }
+    const onBack = (e: Event): void => {
+      e.preventDefault()
+      setOpen(false)
+    }
     window.addEventListener('keydown', onKey)
-    return () => window.removeEventListener('keydown', onKey)
+    window.addEventListener('mx:back', onBack)
+    return () => {
+      window.removeEventListener('keydown', onKey)
+      window.removeEventListener('mx:back', onBack)
+    }
   })
 
   const answer = async (action: 'exit' | 'tray'): Promise<void> => {

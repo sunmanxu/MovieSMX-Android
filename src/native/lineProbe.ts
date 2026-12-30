@@ -83,11 +83,12 @@ async function probeM3u8(
   url: string,
   referer: string | undefined,
   depth: number,
-  inherited: Resolution | null
+  inherited: Resolution | null,
+  extraHeaders?: Record<string, string>
 ): Promise<LineProbeResult> {
   let txt: string
   try {
-    txt = await httpText(url, { timeout: REQ_TIMEOUT, referer, retries: 0 })
+    txt = await httpText(url, { timeout: REQ_TIMEOUT, referer, headers: extraHeaders, retries: 0 })
   } catch (e) {
     return notPlayable(e)
   }
@@ -98,13 +99,13 @@ async function probeM3u8(
   const child = absUrl(url, first)
   if (/^#EXT-X-STREAM-INF/mi.test(txt)) {
     if (depth >= 2) return best ? { ok: true, width: best.width, height: best.height } : { ok: true }
-    return probeM3u8(child, referer, depth + 1, best)
+    return probeM3u8(child, referer, depth + 1, best, extraHeaders)
   }
   try {
     const buf = await httpBuffer(child, {
       timeout: REQ_TIMEOUT,
       referer,
-      headers: { Range: SEG_RANGE },
+      headers: { ...(extraHeaders ?? {}), Range: SEG_RANGE },
       retries: 0
     })
     if (!buf || buf.byteLength === 0) return { ok: false, reason: '分片没有返回数据' }
@@ -171,7 +172,7 @@ async function probe(siteId: string, vodId: string, lineIndex: number): Promise<
 
   const looksM3u8 = /\.m3u8(?:$|[?#])/i.test(url)
   if (looksM3u8) {
-    return probeM3u8(url, referer, 0, null)
+    return probeM3u8(url, referer, 0, null, resolved.headers)
   }
 
   // mp4 / flv 等直链：带 Range 取前 2KB，200 / 206 且有数据即可
@@ -179,7 +180,7 @@ async function probe(siteId: string, vodId: string, lineIndex: number): Promise<
     const buf = await httpBuffer(url, {
       timeout: REQ_TIMEOUT,
       referer,
-      headers: { Range: FILE_RANGE },
+      headers: { ...(resolved.headers ?? {}), Range: FILE_RANGE },
       retries: 0
     })
     if (!buf || buf.byteLength === 0) return { ok: false, reason: '没有返回数据' }

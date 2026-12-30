@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
 import { createPortal } from 'react-dom'
 import { useNavigate } from 'react-router-dom'
 import { Icon } from './Icon'
@@ -65,6 +65,18 @@ export function LibraryModeDialogs({
   onNext: () => void
   onConfirm: () => void
 }): JSX.Element | null {
+  const onBackStep = onBack
+  useEffect(() => {
+    if (!stage) return
+    const onBack = (e: Event): void => {
+      e.preventDefault()
+      if (busy) return
+      if (stage === 2) onBackStep()
+      else onCancel()
+    }
+    window.addEventListener('mx:back', onBack)
+    return () => window.removeEventListener('mx:back', onBack)
+  }, [stage, busy, onCancel, onBackStep])
   if (!stage) return null
   return createPortal(
     <div

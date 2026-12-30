@@ -23,6 +23,8 @@ import {
   isFilterCat
 } from '@shared/catfilter'
 import type { CatFilter } from '@shared/catfilter'
+import { K4_SORT_OPTIONS } from '@shared/k4'
+import type { K4Sort } from '@shared/k4'
 import { curatedRank } from '@shared/curated'
 import { rankingDefsForCat } from '@shared/ranking'
 
@@ -195,6 +197,12 @@ export function Categories(): JSX.Element {
   const [filter, setFilter] = useState<CatFilter>(() => ({ ...EMPTY_CAT_FILTER }))
   const [filterOpen, setFilterOpen] = useState(false)
   const filterRef = useRef<CatFilter>({ ...EMPTY_CAT_FILTER })
+  // 4K 过滤开关：开启时当前分类只显示 4K 片源
+  const [only4k, setOnly4k] = useState(false)
+  const only4kRef = useRef(false)
+  // 分类时间排序：默认混合 / 最新（年份、更新时间从新到旧）
+  const [catSort, setCatSort] = useState<K4Sort>('default')
+  const catSortRef = useRef<K4Sort>('default')
   const filterWrapRef = useRef<HTMLDivElement>(null)
   const filterCount = filterCat ? catFilterCount(filter) : 0
   const filterOn = !!filterCat && catFilterActive(filter)
@@ -237,11 +245,17 @@ export function Categories(): JSX.Element {
     const onKey = (e: KeyboardEvent): void => {
       if (e.key === 'Escape') setCatMenuOpen(false)
     }
+    const onBack = (e: Event): void => {
+      e.preventDefault()
+      setCatMenuOpen(false)
+    }
     window.addEventListener('pointerdown', onDown, true)
     window.addEventListener('keydown', onKey)
+    window.addEventListener('mx:back', onBack)
     return () => {
       window.removeEventListener('pointerdown', onDown, true)
       window.removeEventListener('keydown', onKey)
+      window.removeEventListener('mx:back', onBack)
     }
   }, [catMenuOpen])
 
@@ -311,8 +325,19 @@ export function Categories(): JSX.Element {
     // 换分类时新请求直接顶掉旧的；同分类滚动时不允许并发
     if (!reset && busyRef.current) return
     if (!reset && !hasMoreRef.current) return
-    const activeFilter =
-      isFilterCat(target) && catFilterActive(filterRef.current) ? { ...filterRef.current } : undefined
+    const activeFilter: Partial<CatFilter> | undefined = (() => {
+      if (!isFilterCat(target)) return undefined
+      const hasCatFilter = catFilterActive(filterRef.current)
+      const k4 = only4kRef.current
+      const sort = catSortRef.current
+      if (!k4 && !hasCatFilter && sort === 'default') return undefined
+      const base: CatFilter = hasCatFilter
+        ? { ...EMPTY_CAT_FILTER, ...filterRef.current }
+        : { ...EMPTY_CAT_FILTER }
+      if (k4) base.only4k = true
+      if (sort !== 'default') base.k4sort = sort
+      return base
+    })()
     const filtered = !!activeFilter
     let hadShown = false
     // 首屏有内存/本地缓存：先把图铺上，再静默刷新第一页（筛选结果不进普通分类缓存）
@@ -398,13 +423,28 @@ export function Categories(): JSX.Element {
       setErr('')
       return
     }
-    const hit = FEED_CACHE.get(cat)
+    const optionFiltered =
+      isFilterCat(cat) && (only4kRef.current || catSortRef.current !== 'default')
+    const hit = optionFiltered ? undefined : FEED_CACHE.get(cat)
     const fresh = hit && Date.now() - hit.at < FEED_TTL && hit.items.length > 0
     setItems(fresh ? hit.items : [])
     setHasMore(fresh ? hit.hasMore : true)
     setErr('')
     void load(cat, 0, true)
   }, [cat, load, ultraLite])
+
+  /** 当前分类筛选/4K/排序变化后，清掉列表重新拉第一页并回到顶部 */
+  const reloadList = (): void => {
+    setErr('')
+    setItems([])
+    setHasMore(true)
+    setLoading(true)
+    pageRef.current = 0
+    hasMoreRef.current = true
+    const box = document.querySelector('.app-content')
+    if (box) box.scrollTop = 0
+    void load(cat as SiteCatKey, 0, true)
+  }
 
   const applyFilter = (patch: Partial<CatFilter>): void => {
     const next: CatFilter = { ...filterRef.current, ...patch }
@@ -418,19 +458,31 @@ export function Categories(): JSX.Element {
     filterRef.current = next
     setFilter(next)
     if (!isFilterCat(cat)) return
-    setErr('')
-    setItems([])
-    setHasMore(true)
-    setLoading(true)
-    pageRef.current = 0
-    hasMoreRef.current = true
-    const box = document.querySelector('.app-content')
-    if (box) box.scrollTop = 0
-    void load(cat, 0, true)
+    reloadList()
   }
 
   const resetFilter = (): void => {
     applyFilter({ ...EMPTY_CAT_FILTER })
+  }
+
+  const applySort = (sort: K4Sort): void => {
+    if (sort === catSortRef.current) return
+    catSortRef.current = sort
+    setCatSort(sort)
+    if (isFilterCat(cat)) reloadList()
+  }
+
+  const applyOnly4k = (next: boolean): void => {
+    if (next === only4kRef.current) return
+    only4kRef.current = next
+    setOnly4k(next)
+    if (isIp(cat)) return
+    if (cat === 'picks') {
+      setMix([])
+      setMixErr('')
+      return
+    }
+    if (isFilterCat(cat)) reloadList()
   }
 
   useEffect(() => {
@@ -442,11 +494,17 @@ export function Categories(): JSX.Element {
     const onKey = (e: KeyboardEvent): void => {
       if (e.key === 'Escape') setFilterOpen(false)
     }
+    const onBack = (e: Event): void => {
+      e.preventDefault()
+      setFilterOpen(false)
+    }
     document.addEventListener('pointerdown', onDown, true)
     window.addEventListener('keydown', onKey)
+    window.addEventListener('mx:back', onBack)
     return () => {
       document.removeEventListener('pointerdown', onDown, true)
       window.removeEventListener('keydown', onKey)
+      window.removeEventListener('mx:back', onBack)
     }
   }, [filterOpen])
 
@@ -476,7 +534,7 @@ export function Categories(): JSX.Element {
       }, 350)
     }
     void window.api
-      .curatedMix(ultraLite ? 6 : MIX_N, mixSalt, apply)
+      .curatedMix(ultraLite ? 6 : MIX_N, mixSalt, apply, only4k)
       .then((list) => {
         if (!live) return
         if (list.length) apply(list)
@@ -499,7 +557,7 @@ export function Categories(): JSX.Element {
       window.clearTimeout(bail)
       window.clearTimeout(primeTimer)
     }
-  }, [cat, mixSalt, ultraLite])
+  }, [cat, mixSalt, ultraLite, only4k])
 
   // 片单到手先把已缓存的豆瓣/番茄角标一次点亮（只读内存，秒回）
   useEffect(() => {
@@ -511,6 +569,8 @@ export function Categories(): JSX.Element {
 
   /* 固定推荐排序：前 72 条按口碑片单与评分分档，同档按评分/会话种子排；之后保持原序不跳动 */
   const shown = useMemo(() => {
+    // 「最新」排序结果就是最终顺序：不能再按评分/种子打散，否则刚排好的年份顺序会被搅乱
+    if (isFilterCat(cat) && catSort === 'newest') return items
     const HEAD = 72
     const head = items.slice(0, HEAD)
     const tail = items.slice(HEAD)
@@ -523,11 +583,11 @@ export function Categories(): JSX.Element {
     })
     arr.sort((a, b) => (a.tier !== b.tier ? a.tier - b.tier : b.s !== a.s ? b.s - a.s : a.k - b.k))
     return [...arr.map((x) => x.v), ...tail]
-  }, [items, ratings])
+  }, [items, ratings, cat, catSort])
 
   /* 各分类独立的每日精选片池：按名字去重后的前 36 部，Hero 内部再抽取 5 部 */
   const heroList = useMemo(() => {
-    if (isIp(cat) || cat === 'picks' || filterOn) return []
+    if (isIp(cat) || cat === 'picks' || filterOn || only4k || catSort === 'newest') return []
     const seen = new Set<string>()
     const out: Vod[] = []
     for (const v of items) {
@@ -538,7 +598,7 @@ export function Categories(): JSX.Element {
       if (out.length >= 36) break
     }
     return out
-  }, [cat, items, filterOn])
+  }, [cat, items, filterOn, only4k, catSort])
 
   // 触底再拉一页
   useEffect(() => {
@@ -661,7 +721,10 @@ export function Categories(): JSX.Element {
   }
 
   const catBar = (
-    <div className={`cat-bar${isIp(cat) ? ' is-ipbar' : ''}`} ref={barRef}>
+    <div
+      className={`cat-bar${isIp(cat) ? ' is-ipbar' : ''}${filterCat && isTabletLayout ? ' cat-bar-flow' : ''}`}
+      ref={barRef}
+    >
       <div className="chip-row cat-chip-row" role="tablist" aria-label="片源分类">
         {visibleChips.some((c) => c.key === 'picks') ? (
           <button
@@ -730,10 +793,44 @@ export function Categories(): JSX.Element {
                 </button>
               )
             })}
+          {filterCat && isTabletLayout ? (
+            <div className="chip-sort" role="group" aria-label="排序">
+              {K4_SORT_OPTIONS.filter((opt) => opt.key === 'newest').map((opt) => {
+                const on = catSort === opt.key
+                return (
+                  <button
+                    key={opt.key}
+                    type="button"
+                    className={`chip-sort-btn${on ? ' on' : ''}`}
+                    aria-pressed={on}
+                    title={on ? '已按最新排序，再点一下恢复默认混合排序' : opt.title}
+                    onClick={() => applySort(on ? 'default' : opt.key)}
+                  >
+                    {opt.label}
+                  </button>
+                )
+              })}
+            </div>
+          ) : null}
         </div>
         {cat === 'picks' ? (
           <span className="chip-extra" role="group" aria-label="精选好片操作">
-            {mix.length ? <span className="cat-count">{mix.length} 部</span> : null}
+            {mix.length ? <span className="cat-count">{only4k ? `4K · ${mix.length} 部` : `${mix.length} 部`}</span> : null}
+            {isTabletLayout ? (
+              <button
+                type="button"
+                className={`btn btn-sm cf-btn cf-4k${only4k ? ' has-on' : ''}`}
+                aria-pressed={only4k}
+                title={
+                  only4k
+                    ? '4K 过滤已开启：当前分类只显示 4K 片源，再点一下关闭恢复全部片源'
+                    : '4K 过滤：打开后当前分类只从 4K 片源挑片'
+                }
+                onClick={() => applyOnly4k(!only4k)}
+              >
+                4K
+              </button>
+            ) : null}
             <button
               type="button"
               className="btn btn-sm cat-shuffle"
@@ -798,7 +895,11 @@ export function Categories(): JSX.Element {
           <>
             {items.length ? (
               <span className="cat-count">
-                {filterOn ? `已筛选 · ${items.length}${hasMore ? '+' : ''} 部` : `${items.length} 部`}
+                {filterCat && catSort === 'newest'
+                  ? `最新 · ${items.length}${hasMore ? '+' : ''} 部`
+                  : filterOn || only4k
+                    ? `已筛选 · ${items.length}${hasMore ? '+' : ''} 部`
+                    : `${items.length} 部`}
               </span>
             ) : null}
             {filterCat ? (
@@ -858,6 +959,21 @@ export function Categories(): JSX.Element {
                 ) : null}
               </div>
             ) : null}
+            {isTabletLayout ? (
+              <button
+                type="button"
+                className={`btn btn-sm cf-btn cf-4k${only4k ? ' has-on' : ''}`}
+                aria-pressed={only4k}
+                title={
+                  only4k
+                    ? '4K 过滤已开启：当前分类只显示 4K 片源，再点一下关闭恢复全部片源'
+                    : '4K 过滤：打开后当前分类只从 4K 片源挑片'
+                }
+                onClick={() => applyOnly4k(!only4k)}
+              >
+                4K
+              </button>
+            ) : null}
           </>
         ) : null}
       </div>
@@ -890,7 +1006,8 @@ export function Categories(): JSX.Element {
 
   const catGridClass = `home-grid cat-grid${homeCols ? ` cols-${homeCols}` : ''}`
   const hasCatRankings = !isIp(cat) && cat !== 'picks' && rankingDefsForCat(cat).length > 0
-  const rankMosaic = hasCatRankings && isTabletLayout && !filterOn
+  const showRankings = !filterOn && !only4k && !(filterCat && catSort === 'newest')
+  const rankMosaic = hasCatRankings && isTabletLayout && showRankings
   const catVodNodes = shown.length ? (
     shown.map((vod, i) => (
       <VodCard key={`${vod.siteId}-${vod.vodId}`} vod={vod} eager={i < Math.max(9, homeCols * 2)} />
@@ -951,7 +1068,7 @@ export function Categories(): JSX.Element {
         </section>
       ) : null}
 
-      {!isIp(cat) && cat !== 'picks' && !filterOn && showHero && HERO_TABS.has(cat) && heroList.length ? (
+      {!isIp(cat) && cat !== 'picks' && !filterOn && !only4k && catSort === 'default' && showHero && HERO_TABS.has(cat) && heroList.length ? (
         <TodayHero
           key={`hero-${cat}`}
           list={heroList}
@@ -960,7 +1077,7 @@ export function Categories(): JSX.Element {
         />
       ) : null}
 
-      {!isIp(cat) && cat !== 'picks' && !filterOn ? (
+      {!isIp(cat) && cat !== 'picks' && showRankings ? (
         <CategoryRankings cat={cat} items={items} mosaic={rankMosaic}>
           {rankMosaic ? catVodNodes : null}
         </CategoryRankings>
@@ -978,9 +1095,22 @@ export function Categories(): JSX.Element {
         <div className="cat-empty">
           <Icon name="folder" size={24} />
           <p>{err}</p>
-          {filterOn ? (
-            <button type="button" className="btn btn-sm" onClick={resetFilter}>
-              <Icon name="close" size={13} /> 清空筛选
+          {filterOn || only4k || (filterCat && catSort === 'newest') ? (
+            <button
+              type="button"
+              className="btn btn-sm"
+              onClick={() => {
+                if (only4kRef.current) applyOnly4k(false)
+                else if (catSortRef.current === 'newest' && !filterOn) applySort('default')
+                else resetFilter()
+              }}
+            >
+              <Icon name="close" size={13} />
+              {only4k
+                ? '关闭 4K 过滤'
+                : catSort === 'newest' && !filterOn
+                  ? '恢复默认排序'
+                  : '清空筛选'}
             </button>
           ) : (
             <button

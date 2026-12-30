@@ -3,6 +3,7 @@ import { JsonFile } from './store'
 import { subsStore, libStore } from './stores'
 import { saf } from './saf'
 import { exportDanmakuPicks, mergeDanmakuPicks } from './danmaku'
+import { normalizeBlockedCatPawSubs } from './catPawPolicy'
 
 export interface SyncConfig {
   folderUri: string
@@ -113,7 +114,7 @@ function mergeSubs(local: Subscription[], remote: Subscription[]): Subscription[
       enabled: l.enabled
     }
   }
-  return out
+  return normalizeBlockedCatPawSubs(out)
 }
 
 let syncing = false
@@ -148,7 +149,7 @@ export async function syncNow(): Promise<{ ok: boolean; message: string; at?: nu
     if (!wLib.ok) throw new Error(wLib.error || '写入 library.json 失败')
 
     // 2) subs.json
-    let subs = subsStore.get()
+    let subs = normalizeBlockedCatPawSubs(subsStore.get())
     const rSubs = await saf.readTreeText({ uri: cfg.folderUri, name: 'subs.json' })
     if (rSubs.ok && rSubs.content) {
       try {
@@ -158,6 +159,7 @@ export async function syncNow(): Promise<{ ok: boolean; message: string; at?: nu
         /* 忽略损坏的远端订阅 */
       }
     }
+    subs = normalizeBlockedCatPawSubs(subs)
     const wSubs = await saf.writeTreeText({ uri: cfg.folderUri, name: 'subs.json', content: JSON.stringify(subs, null, 2) })
     if (!wSubs.ok) throw new Error(wSubs.error || '写入 subs.json 失败')
 

@@ -48,7 +48,7 @@ async function probeOne(vod: Vod, lineIndex: number, epIndex: number): Promise<P
     const referer = p.siteApi ? origin(p.siteApi) : undefined
     const r = await resolvePlayUrl(ep.url, referer)
     if (!r.ok || !r.url) return null
-    const c = await checkMedia(r.url, referer)
+    const c = await checkMedia(r.url, referer, r.headers)
     if (!c.ok) return null
     return {
       siteId: vod.siteId,
@@ -88,7 +88,7 @@ export async function probeSource(
       if (!r.ok || !r.url) {
         return { ok: false, ms: Date.now() - t0, error: r.error || '解析播放地址失败' }
       }
-      const c = await checkMedia(r.url, referer)
+      const c = await checkMedia(r.url, referer, r.headers)
       const ms = c.ms ?? Date.now() - t0
       if (!c.ok) return { ok: false, ms, error: c.error || '不能播放', blocked: c.blocked }
       return { ok: true, ms }

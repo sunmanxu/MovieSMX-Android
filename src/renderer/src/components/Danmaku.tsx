@@ -38,10 +38,8 @@ interface Live {
   lane: number
 }
 
-/** 视频实际画面区域（去掉竖屏上下黑边、超宽屏左右黑边），坐标为相对弹幕父容器 */
-interface VideoBox {
-  left: number
-  top: number
+/** 弹幕层所在的播放区域（整个播放器容器，含上下/左右黑边），坐标为相对父容器 */
+interface StageBox {
   width: number
   height: number
   /** 实时信息条底边（相对父容器），0 表示当前没有信息条要避让 */
@@ -88,7 +86,7 @@ export function Danmaku({
   const ptrRef = useRef(0)
   const liveRef = useRef<Live[]>([])
   const pendingRef = useRef<{ item: DanmakuItem; at: number }[]>([])
-  const [videoBox, setVideoBox] = useState<VideoBox | null>(null)
+  const [stageBox, setStageBox] = useState<StageBox | null>(null)
 
   // 换集/换片：从头开始
   useEffect(() => {
@@ -98,64 +96,43 @@ export function Danmaku({
   }, [items])
 
   /**
-   * 弹幕层只覆盖视频真正出画的区域：
-   * 手机竖屏 16:9 片源上下有大黑边、超宽屏横屏左右有黑边，
-   * 如果仍按整个 player-page 算百分比，弹幕会飘到黑边上甚至完全离开画面。
-   * 这里按 videoWidth/videoHeight 与 object-fit: contain 算出实际画面矩形，旋转/换源时重算。
+   * 弹幕层覆盖整个播放器容器，而不是只盖在视频实际出画的矩形里：
+   * 竖屏/平板上下有黑边、超宽屏左右有黑边时，弹幕同样可以从黑边上飞过，
+   * 起始位置和显示区域仍按整个容器高度的百分比计算；只有实时信息条显示时才向下避让。
    */
   useEffect(() => {
     const layer = layerRef.current
     const parent = layer?.parentElement
-    const video = art?.video as HTMLVideoElement | undefined
-    if (!layer || !parent || !video) {
-      setVideoBox(null)
+    if (!layer || !parent) {
+      setStageBox(null)
       return
     }
     let alive = true
     const measure = (): void => {
       if (!alive) return
       const pr = parent.getBoundingClientRect()
-      const vr = video.getBoundingClientRect()
-      const vw = video.videoWidth
-      const vh = video.videoHeight
-      if (!vw || !vh || vr.width <= 0 || vr.height <= 0) return
-      const scale = Math.min(vr.width / vw, vr.height / vh)
-      const width = Math.max(1, Math.round(vw * scale))
-      const height = Math.max(1, Math.round(vh * scale))
-      const left = Math.max(0, Math.round(vr.left + (vr.width - width) / 2 - pr.left))
-      const top = Math.max(0, Math.round(vr.top + (vr.height - height) / 2 - pr.top))
+      const width = Math.max(1, Math.round(pr.width))
+      const height = Math.max(1, Math.round(pr.height))
       let statsBottom = 0
       if (avoidStats) {
         const st = document.querySelector('.player-stats')?.getBoundingClientRect()
         if (st && st.height > 0 && st.width > 0) statsBottom = Math.max(0, Math.round(st.bottom - pr.top))
       }
-      setVideoBox((prev) => {
-        if (
-          prev &&
-          prev.left === left &&
-          prev.top === top &&
-          prev.width === width &&
-          prev.height === height &&
-          prev.statsBottom === statsBottom
-        ) {
+      setStageBox((prev) => {
+        if (prev && prev.width === width && prev.height === height && prev.statsBottom === statsBottom) {
           return prev
         }
-        return { left, top, width, height, statsBottom }
+        return { width, height, statsBottom }
       })
     }
     measure()
     const ro = typeof ResizeObserver !== 'undefined' ? new ResizeObserver(measure) : null
     ro?.observe(parent)
-    ro?.observe(video)
-    video.addEventListener('loadedmetadata', measure)
-    video.addEventListener('resize', measure)
     window.addEventListener('resize', measure)
     window.addEventListener('orientationchange', measure)
     return () => {
       alive = false
       ro?.disconnect()
-      video.removeEventListener('loadedmetadata', measure)
-      video.removeEventListener('resize', measure)
       window.removeEventListener('resize', measure)
       window.removeEventListener('orientationchange', measure)
     }
@@ -429,24 +406,21 @@ export function Danmaku({
   const topPct = dmTopPct(top)
   const areaRatio = dmArea(area) * 0.74
   let layerStyle: CSSProperties
-  if (videoBox) {
-    // 起始位置和显示区域都按“视频真实画面”高度算，而不是整个播放器容器；
-    // 竖屏上下黑边、超宽屏左右黑边不会再出现弹幕。
-    const wantedTop = videoBox.top + (videoBox.height * topPct) / 100
-    const avoidTop = videoBox.statsBottom > 0 ? videoBox.statsBottom + 6 : 0
-    const startAbs = Math.round(
-      Math.min(videoBox.top + videoBox.height - 1, Math.max(videoBox.top, wantedTop, avoidTop))
-    )
-    const offset = Math.max(0, startAbs - videoBox.top)
-    const avail = Math.max(1, videoBox.height - offset)
-    const wantedH = Math.max(videoBox.height * areaRatio, fontSize + 8)
+  if (stageBox) {
+    // 起始位置和显示区域按整个播放器容器高度算，弹幕可以覆盖上下/左右黑边；
+    // 实时信息条可见时再向下避让，避免弹幕从信息条里穿过。
+    const wantedTop = (stageBox.height * topPct) / 100
+    const avoidTop = stageBox.statsBottom > 0 ? stageBox.statsBottom + 6 : 0
+    const startAbs = Math.round(Math.min(stageBox.height - 1, Math.max(0, wantedTop, avoidTop)))
+    const avail = Math.max(1, stageBox.height - startAbs)
+    const wantedH = Math.max(stageBox.height * areaRatio, fontSize + 8)
     layerStyle = {
       opacity,
       '--dm-top': `${topPct}%`,
-      left: videoBox.left,
+      left: 0,
       right: 'auto',
       top: startAbs,
-      width: videoBox.width,
+      width: stageBox.width,
       height: Math.max(1, Math.min(wantedH, avail))
     } as CSSProperties
   } else {
@@ -455,7 +429,7 @@ export function Danmaku({
       '--dm-top': `${topPct}%`,
       top: `${topPct}%`,
       // 1) 大字号遇到矮区域时至少留一行字的高度，避免上下被裁掉
-      // 2) 起始位置 + 显示区域不能顶出画面底部（例如 40% + 100%）
+      // 2) 起始位置 + 显示区域不能顶出容器底部（例如 40% + 100%）
       height: `min(max(${areaRatio * 100}%, ${fontSize + 8}px), calc(100% - ${topPct}%))`
     } as CSSProperties
   }

@@ -76,10 +76,14 @@ function coverCandidates(url: string): string[] {
   }
   const host = u.hostname.toLowerCase()
   if (!BGM_IMAGE_HOST_SET.has(host)) return [url]
+  // Bangumi 官方地址带 /r/<尺寸>/ 缩略图前缀（如 /r/800/pic/cover/...）；
+  // 国内镜像只提供原始资源路径，带前缀会直接回 400，需要去掉后再切镜像域名。
+  const cleanPath = u.pathname.replace(/^\/r\/\d+\//, '/')
   const out: string[] = []
   for (const h of BGM_IMAGE_HOSTS) {
     const next = new URL(url)
     next.hostname = h
+    next.pathname = cleanPath
     const s = next.toString()
     if (!out.includes(s)) out.push(s)
   }

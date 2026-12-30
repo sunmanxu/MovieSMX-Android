@@ -1,3 +1,4 @@
+import { useEffect } from 'react'
 import { createPortal } from 'react-dom'
 import { useSyncExternalStore } from 'react'
 import {
@@ -23,7 +24,17 @@ function mb(bytes: number): string {
  */
 export function InstallSheet(props: { open: boolean; onClose: () => void }): JSX.Element | null {
   const st = useSyncExternalStore(subscribeDl, dlState, dlState)
-  if (!props.open || st.phase !== 'done') return null
+  const { open, onClose } = props
+  useEffect(() => {
+    if (!open || st.phase !== 'done') return
+    const onBack = (e: Event): void => {
+      e.preventDefault()
+      onClose()
+    }
+    window.addEventListener('mx:back', onBack)
+    return () => window.removeEventListener('mx:back', onBack)
+  }, [open, onClose, st.phase])
+  if (!open || st.phase !== 'done') return null
 
   async function onInstall(): Promise<void> {
     const err = await installDownloaded()

@@ -50,7 +50,8 @@ export const DEFAULT_SETTINGS: AppSettings = {
   danmakuTop: 8,
   danmakuFontSize: 20,
   danmakuLineGap: 2,
-  danmakuSpeed: 150,
+  danmakuSpeed: 100,
+  danmakuSpeedDefault100: true,
   danmakuNoOverlap: true,
   followNotify: true,
   followInterval: 30,
@@ -117,6 +118,7 @@ export async function bootStores(): Promise<void> {
   // 老存档没有后来新增的字段：补上默认值，避免 undefined 把开关/间隔带歪
   const loaded = settingsStore.get() as AppSettings & { blankShell?: boolean }
   const legacyLibrary = loaded.blankShell === true
+  const legacySpeed = loaded.danmakuSpeedDefault100 !== true && loaded.danmakuSpeed === 150
   const merged: AppSettings = {
     ...DEFAULT_SETTINGS,
     ...loaded,
@@ -124,6 +126,7 @@ export async function bootStores(): Promise<void> {
     brightness: DEFAULT_SETTINGS.brightness,
     contrast: DEFAULT_SETTINGS.contrast,
     textBrightness: DEFAULT_SETTINGS.textBrightness,
+    ...(legacySpeed ? { danmakuSpeed: 100, danmakuSpeedDefault100: true } : {}),
     ...(loaded.libraryMode === undefined && legacyLibrary ? { libraryMode: true } : {})
   }
   delete merged.blankShell

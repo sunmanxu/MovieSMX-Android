@@ -39,7 +39,11 @@ function extractFromHtml(html: string): string | null {
  * 把「站点给的播放地址」变成能直接喂给 video 的地址。
  * 直链直接用；网页就抓一次 HTML 找直链。
  */
-export async function resolvePlayUrl(raw: string, referer?: string): Promise<ResolveResult> {
+export async function resolvePlayUrl(
+  raw: string,
+  referer?: string,
+  extraHeaders?: Record<string, string>
+): Promise<ResolveResult> {
   if (!raw) return { ok: false, error: '播放地址为空' }
   // 脚本 / 猫源选集里存的是线路 flag + 集 id，调内置运行时换成真实地址
   if (raw.startsWith('mxplay://')) {
@@ -50,22 +54,35 @@ export async function resolvePlayUrl(raw: string, referer?: string): Promise<Res
       const id = u.searchParams.get('id') || ''
       if (!site || !id) return { ok: false, error: '片源播放参数不完整' }
       const { resolveRuntimePlay } = await import('./service')
-      const url = await resolveRuntimePlay(site, flag, id)
+      const info = await resolveRuntimePlay(site, flag, id)
+      const url = info?.url || ''
+      const headers = info?.headers
       if (!url) return { ok: false, error: '片源没有返回播放地址' }
-      if (isDirectMedia(url)) return { ok: true, url, direct: true }
-      if (/^https?:\/\//i.test(url)) return await resolvePlayUrl(url, referer)
-      return { ok: true, url, direct: false }
+      // 脚本自带的 127.0.0.1 本机代理地址直接交给播放器（代理会补上游请求头）
+      if (/^https?:\/\/(?:127\.0\.0\.1|localhost|\[::1\])(?::\d+)?\//i.test(url)) {
+        return { ok: true, url, direct: true, headers }
+      }
+      // playerContent parse=0：即使没有 .m3u8/.mp4 后缀也按直链直接播
+      if (info.kind === 'python' && info.parse === 0 && /^https?:\/\//i.test(url)) {
+        return { ok: true, url, direct: true, headers }
+      }
+      if (isDirectMedia(url)) return { ok: true, url, direct: true, headers }
+      if (/^https?:\/\//i.test(url)) {
+        const nested = await resolvePlayUrl(url, referer, headers)
+        return nested.ok ? { ...nested, headers: nested.headers ?? headers } : nested
+      }
+      return { ok: true, url, direct: false, headers }
     } catch (err) {
       return { ok: false, error: (err as Error).message || '片源解析失败' }
     }
   }
-  if (isDirectMedia(raw)) return { ok: true, url: raw, direct: true }
+  if (isDirectMedia(raw)) return { ok: true, url: raw, direct: true, headers: extraHeaders }
   try {
-    const html = await fetchText(raw, referer, 15000)
+    const html = await fetchText(raw, referer, 15000, 1, extraHeaders)
     const found = extractFromHtml(html)
     if (!found) return { ok: false, error: '页面里没找到 m3u8/mp4 地址' }
     // 有些播放页给的是 /2024/x/index.m3u8 这种相对地址，按播放页的域名补全
-    return { ok: true, url: absoluteUrl(found, raw), direct: false }
+    return { ok: true, url: absoluteUrl(found, raw), direct: false, headers: extraHeaders }
   } catch (err) {
     return { ok: false, error: (err as Error).message }
   }

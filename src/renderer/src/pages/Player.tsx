@@ -1,5 +1,5 @@
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import type { CSSProperties } from 'react'
+import type { CSSProperties, PointerEvent as ReactPointerEvent } from 'react'
 import { useLocation, useNavigate, useParams } from 'react-router-dom'
 import Artplayer from 'artplayer'
 import Hls from 'hls.js'
@@ -15,6 +15,7 @@ import { fmtTime, lineLabel } from '@/lib/format'
 import { inSystemGestureZone } from '@/lib/gestures'
 import { dmAreaPct, dmTopPct } from '@/lib/danmaku'
 import { makeNativeLoader } from '@/lib/hlsLoader'
+import { lightHaptic } from '@native/haptic'
 import { applySkipPoint, fwdGlyphHtml, getTitleMem, patchTitleMem, seriesKey, skipBySeconds } from '@/lib/playerMem'
 import type { TitleMem } from '@/lib/playerMem'
 import { useSwipeDismiss } from '@/lib/swipe'
@@ -26,7 +27,7 @@ import { recordHistory, toast, updateSettings, useStore } from '@/store'
  * 用可选调用，桌面端跑也不会炸。
  */
 interface ExtraApi {
-  check?: (url: string, referer?: string) => Promise<{ ok: boolean; error?: string; blocked?: boolean }>
+  check?: (url: string, referer?: string, headers?: Record<string, string>) => Promise<{ ok: boolean; error?: string; blocked?: boolean }>
   pick?: (
     cands: Vod[],
     lineIndex: number,
@@ -208,14 +209,13 @@ const BRIGHT_KEY = 'smx.brightness'
 const PLAYER_CTRL_KEY = 'smx.playerControls.v1'
 
 type PlayerCtrlItem = { name: string; label: string; desc?: string; selector?: string }
-/** 播放控制条里可自由开关的按钮（播放 / 上一集 / 下一集固定显示） */
+/** 播放控制条里可自由开关的按钮（播放 / 上一集 / 下一集 / 弹幕设置固定显示） */
 const PLAYER_CTRL_ITEMS: PlayerCtrlItem[] = [
   { name: 'mxFwd80', label: '快进 80 秒', desc: '长按打开片头/片尾跳过点' },
   { name: 'mxFwd17', label: '快进 17 秒' },
   { name: 'mxDmInfo', label: '弹幕数量' },
   { name: 'mxDmOffset', label: '弹幕时间校准', desc: '− 提前 2 秒 / 点中间归零 / + 延后 2 秒' },
   { name: 'mxDm', label: '弹幕开关' },
-  { name: 'mxDmSet', label: '弹幕设置' },
   { name: 'mxDl', label: '下载', desc: '离线缓存当前剧集' },
   { name: 'mxSpeed', label: '倍速' },
   { name: 'mxEp', label: '选集/片源' },
@@ -614,7 +614,8 @@ function readStoredBrightness(): number {
 function hlsLoader(
   referer?: string,
   onFatal?: (reason: string) => void,
-  opts?: { bufferSec?: number; local?: boolean; decodeMode?: 'hw' | 'sw' }
+  opts?: { bufferSec?: number; local?: boolean; decodeMode?: 'hw' | 'sw' },
+  extraHeaders?: Record<string, string>
 ) {
   return function play(video: HTMLVideoElement, url: string, art: Artplayer): void {
     const host = art as Artplayer & { __hls?: Hls }
@@ -649,11 +650,16 @@ function hlsLoader(
       maxStarvationDelay: soft ? 2 : 4,
       maxLoadingDelay: soft ? 2 : 4,
       // 安卓端走原生 HTTP，绕开 WebView 的 CORS / 防盗链；本地缓存地址直接用默认加载器
-      loader: local ? undefined : makeNativeLoader(referer),
-      xhrSetup: referer && !local
+      loader: local ? undefined : makeNativeLoader(referer, extraHeaders),
+      xhrSetup: (referer || extraHeaders) && !local
         ? (xhr): void => {
             try {
-              xhr.setRequestHeader('Referer', referer)
+              if (extraHeaders) {
+                for (const [k, v] of Object.entries(extraHeaders)) xhr.setRequestHeader(k, v)
+              }
+              if (referer && !Object.keys(extraHeaders ?? {}).some((k) => k.toLowerCase() === 'referer')) {
+                xhr.setRequestHeader('Referer', referer)
+              }
             } catch {
               /* 某些环境禁止设置，忽略 */
             }
@@ -997,19 +1003,42 @@ function ctlHtml(icon: keyof typeof ICON_PATH, label: string): string {
   return `<span class="mx-ctl">${svg}<span class="mx-ctl-txt">${label}</span></span>`
 }
 
-/** 纯文字控制项（选集/片源）：没有左侧图标，窄屏也只缩字号不隐藏文字 */
+/** 选集/片源：纯文字两行叠加显示，选集在上、片源在下 */
 function ctlTextHtml(label: string): string {
-  return `<span class="mx-ctl mx-ctl-text-only"><span class="mx-ctl-txt">${label}</span></span>`
+  const parts = label.split('/').map((s) => `<span>${s}</span>`).join('')
+  return `<span class="mx-ctl mx-ctl-text-only"><span class="mx-ctl-txt mx-ctl-stack">${parts}</span></span>`
 }
 
-/** 倍速档位与临时长按手势 */
-const PLAY_RATES = [0.1, 0.5, 1, 3, 5] as const
+/** 倍速滑杆：0.1x ~ 5x 横向对数刻度，1x 附近磁吸归正并轻振一次；左右加减按钮每次 0.1x */
+const RATE_MIN = 0.1
+const RATE_MAX = 5
+const RATE_STEP = 0.1
+/** 手柄热键 / 长按调速用的离散档位 */
+const PLAY_RATES = [0.1, 0.5, 1, 2, 3, 5] as const
 const RATE_KEY = 'smx.playbackRate'
 /** 长按调速档位：1x 以上整数档，1x 以下 0.7/0.5/0.3/0.1 */
 const HOLD_SPEED_LEVELS = [0.1, 0.3, 0.5, 0.7, 1, 2, 3, 4, 5] as const
 const BG_KEY = 'smx.backgroundPlay'
 function rateLabel(r: number): string {
-  return `${r}x`
+  return `${Math.round(r * 10) / 10}x`
+}
+function clampPlaybackRate(v: number): number {
+  if (!Number.isFinite(v) || v <= 0) return 1
+  return Math.max(RATE_MIN, Math.min(RATE_MAX, Math.round(v * 10) / 10))
+}
+function speedRatioFromRate(v: number): number {
+  const n = Math.max(RATE_MIN, Math.min(RATE_MAX, v))
+  return Math.log(n / RATE_MIN) / Math.log(RATE_MAX / RATE_MIN)
+}
+function rateFromSpeedRatio(ratio: number): number {
+  const p = Math.max(0, Math.min(1, ratio))
+  // 两端留一点吸附区间，拖到最左/最右必达 0.1x / 5x
+  if (p <= 0.015) return RATE_MIN
+  if (p >= 0.985) return RATE_MAX
+  const raw = RATE_MIN * Math.pow(RATE_MAX / RATE_MIN, p)
+  // 1x 附近做小范围磁吸，拖回 1x 时更容易归正
+  if (raw >= 0.94 && raw <= 1.06) return 1
+  return clampPlaybackRate(raw)
 }
 function ctlRateHtml(r: number): string {
   return `<span class="mx-ctl mx-rate"><b class="mx-rate-txt">${rateLabel(r)}</b></span>`
@@ -1214,7 +1243,7 @@ function DmxSlider(props: {
   unit?: string
   onChange: (v: number) => void
 }): JSX.Element {
-  const pct = ((props.value - props.min) / Math.max(1, props.max - props.min)) * 100
+  const pct = Math.max(0, Math.min(100, ((props.value - props.min) / Math.max(1, props.max - props.min)) * 100))
   return (
     <div className="dmx-card">
       <div className="dmx-card-head">
@@ -1224,15 +1253,17 @@ function DmxSlider(props: {
           {props.unit ?? ''}
         </b>
       </div>
-      <div className="dmx-slider">
+      <div className="dmx-slider" style={{ '--pct': `${pct}%` } as CSSProperties}>
         <div className="dmx-ticks" />
+        <div className="dmx-track" aria-hidden="true">
+          <i />
+        </div>
         <input
           type="range"
           min={props.min}
           max={props.max}
           step={props.step ?? 1}
           value={props.value}
-          style={{ '--pct': `${pct}%` } as CSSProperties}
           onChange={(e) => props.onChange(Number(e.target.value))}
         />
       </div>
@@ -1399,11 +1430,11 @@ export function Player(): JSX.Element {
   const [subCues, setSubCues] = useState<SubtitleCue[]>([])
   const [subName, setSubName] = useState('')
   const [subPanel, setSubPanel] = useState(false)
-  /** 当前播放倍速（按钮循环档位） */
+  /** 当前播放倍速（点击倍速按钮弹出横向滑杆调整） */
   const [rate, setRate] = useState<number>(() => {
     try {
       const n = Number(localStorage.getItem(RATE_KEY))
-      if (PLAY_RATES.includes(n as (typeof PLAY_RATES)[number])) return n
+      if (Number.isFinite(n) && n > 0) return clampPlaybackRate(n)
     } catch {
       /* ignore */
     }
@@ -1411,6 +1442,35 @@ export function Player(): JSX.Element {
   })
   const rateRef = useRef(rate)
   rateRef.current = rate
+  const [speedOpen, setSpeedOpen] = useState(false)
+  const [speedPanelX, setSpeedPanelX] = useState(0)
+  const speedTrackRef = useRef<HTMLDivElement>(null)
+  const speedDragCleanupRef = useRef<(() => void) | null>(null)
+  useEffect(() => {
+    return () => {
+      speedDragCleanupRef.current?.()
+      speedDragCleanupRef.current = null
+    }
+  }, [])
+  const measureSpeedPanelX = useCallback((): void => {
+    const page = stageRef.current?.closest<HTMLElement>('.player-page')
+    const btn = ctlEl('mxSpeed')
+    if (!page || !btn) return
+    const pr = page.getBoundingClientRect()
+    const br = btn.getBoundingClientRect()
+    if (pr.width <= 0 || br.width <= 0) return
+    setSpeedPanelX(Math.round(br.left + br.width / 2 - pr.left))
+  }, [])
+  useEffect(() => {
+    if (!speedOpen) return
+    measureSpeedPanelX()
+    window.addEventListener('resize', measureSpeedPanelX)
+    window.addEventListener('orientationchange', measureSpeedPanelX)
+    return () => {
+      window.removeEventListener('resize', measureSpeedPanelX)
+      window.removeEventListener('orientationchange', measureSpeedPanelX)
+    }
+  }, [speedOpen, measureSpeedPanelX])
 
   /* 缓冲档位改动同步到当前正在播的 Hls 实例，立即生效 */
   useEffect(() => {
@@ -1611,11 +1671,26 @@ export function Player(): JSX.Element {
       if (drawer) {
         e.preventDefault()
         setDrawer(false)
+        return
+      }
+      if (subPanel) {
+        e.preventDefault()
+        setSubPanel(false)
+        return
+      }
+      if (gearOpen) {
+        e.preventDefault()
+        setGearOpen(false)
+        return
+      }
+      if (speedOpen) {
+        e.preventDefault()
+        setSpeedOpen(false)
       }
     }
     window.addEventListener('mx:back', onBack)
     return () => window.removeEventListener('mx:back', onBack)
-  }, [dlBusy, dlOpen, dmFind, dmPanel, drawer, skipMenu])
+  }, [dlBusy, dlOpen, dmFind, dmPanel, drawer, gearOpen, skipMenu, speedOpen, subPanel])
 
   /**
    * 播放页 = 沉浸全屏：进来收起系统栏（状态栏 + 任务栏 / 手势条），
@@ -1733,11 +1808,65 @@ export function Player(): JSX.Element {
     setMiniOn(on)
   }
 
-  const cycleRate = (): void => {
-    const i = PLAY_RATES.indexOf(rateRef.current as (typeof PLAY_RATES)[number])
-    const next = PLAY_RATES[(i + 1) % PLAY_RATES.length] ?? 1
+  const changeRate = (v: number): void => {
+    const prev = rateRef.current
+    const next = clampPlaybackRate(v)
+    if (next === prev) return
     rateRef.current = next
     setRate(next)
+    // 从其他倍速滑回 / 越过 1x 时轻微震一下，给归正手感
+    const backToOne = prev !== 1 && (prev > 1 ? next <= 1 : next >= 1)
+    if (backToOne) lightHaptic(10)
+  }
+
+  const stepRate = (delta: number): void => {
+    changeRate(rateRef.current + delta)
+  }
+
+  /** 手柄 / 键盘热键 3 仍按离散档位循环，不弹出滑杆 */
+  const cycleRate = (): void => {
+    const cur = rateRef.current
+    const next = PLAY_RATES.find((r) => r > cur + 0.001) ?? PLAY_RATES[0]
+    changeRate(next)
+  }
+
+  const onSpeedTrackPointerDown = (e: ReactPointerEvent<HTMLDivElement>): void => {
+    e.preventDefault()
+    e.stopPropagation()
+    const track = e.currentTarget
+    speedDragCleanupRef.current?.()
+    try {
+      track.setPointerCapture(e.pointerId)
+    } catch {
+      /* ignore */
+    }
+    const applyX = (clientX: number): void => {
+      const rail = track.querySelector<HTMLElement>('.psp-rail') ?? track
+      const r = rail.getBoundingClientRect()
+      if (r.width <= 0) return
+      const ratio = (clientX - r.left) / r.width
+      changeRate(rateFromSpeedRatio(ratio))
+    }
+    applyX(e.clientX)
+    const onMove = (ev: PointerEvent): void => {
+      ev.preventDefault()
+      applyX(ev.clientX)
+    }
+    const cleanup = (): void => {
+      track.removeEventListener('pointermove', onMove)
+      track.removeEventListener('pointerup', cleanup)
+      track.removeEventListener('pointercancel', cleanup)
+      try {
+        track.releasePointerCapture(e.pointerId)
+      } catch {
+        /* ignore */
+      }
+      if (speedDragCleanupRef.current === cleanup) speedDragCleanupRef.current = null
+    }
+    speedDragCleanupRef.current = cleanup
+    track.addEventListener('pointermove', onMove)
+    track.addEventListener('pointerup', cleanup)
+    track.addEventListener('pointercancel', cleanup)
   }
 
   const openDl = (): void => {
@@ -3378,7 +3507,7 @@ export function Player(): JSX.Element {
       })
     }
 
-    const mount = (url: string): void => {
+    const mount = (url: string, extraHeaders?: Record<string, string>): void => {
       setPlayUrl(url)
       const isHls = /\.m3u8(\?|$)/i.test(url)
       const localNode = /^https?:\/\/localhost\/_capacitor_(file|content)_\//i.test(url)
@@ -3398,7 +3527,8 @@ export function Player(): JSX.Element {
                       if (!swapped && alive) setError(info.message)
                     })
                   },
-                  { bufferSec: settingsRef.current.bufferSec, local: localNode, decodeMode: settingsRef.current.decodeMode ?? 'hw' }
+                  { bufferSec: settingsRef.current.bufferSec, local: localNode, decodeMode: settingsRef.current.decodeMode ?? 'hw' },
+                  extraHeaders
                 )
               }
             }
@@ -3492,6 +3622,7 @@ export function Player(): JSX.Element {
       // 手机屏幕上选集抽屉几乎铺满，跟弹幕设置面板会互相盖住，开一个就收另一个
       mountCtl('mxEp', 40, 'right', ctlTextHtml('选集/片源'), '选集/片源', () => {
         setDmPanel(false)
+        setSpeedOpen(false)
         setDrawer((v) => !v)
       })
       // 横屏按钮放最最右下角：index 50 比选集(40) 更靠右；横屏时切回竖屏
@@ -3530,11 +3661,17 @@ export function Player(): JSX.Element {
       })
       mountCtl('mxDmSet', 11, 'right', dmCtlHtml('gear', false), '弹幕设置', () => {
         setDrawer(false)
+        setSpeedOpen(false)
         setDmPanel((v) => !v)
       })
-      // 倍速按钮：点击在 0.1 / 0.5 / 1 / 3 / 5 之间循环
+      // 倍速按钮：点击弹出横向滑杆（0.1x ~ 5x，1x 磁吸归正并轻振）
       mountCtl('mxSpeed', 30, 'right', ctlRateHtml(rateRef.current), '播放速度', () => {
-        cycleRate()
+        setDrawer(false)
+        setDmPanel(false)
+        setGearOpen(false)
+        setSubPanel(false)
+        measureSpeedPanelX()
+        setSpeedOpen((v) => !v)
       })
       // 下载：和详情页共用同一套下载队列与弹窗
       mountCtl('mxDl', 25, 'right', ctlIcon('download'), '下载', () => {
@@ -3803,7 +3940,7 @@ export function Player(): JSX.Element {
         // 平板端：先拉一次播放列表，确认这条线路没被 CDN 按区域拒掉，再交给播放器
         const check = extraApi().check
         if (check && settingsRef.current.preflight !== false) {
-          const c = await check(r.url, referer)
+          const c = await check(r.url, referer, r.headers)
           if (!alive) return
           if (!c.ok) {
             const raw = c.blocked
@@ -3817,7 +3954,7 @@ export function Player(): JSX.Element {
             return
           }
         }
-        mount(r.url)
+        mount(r.url, r.headers)
       })
       .catch((err: Error) => {
         if (!alive) return
@@ -4074,6 +4211,8 @@ export function Player(): JSX.Element {
     }
   }, [dmFind, skipMenu, gearOpen, lineIndex, navigate, cycleRate])
 
+  const rateRatio = speedRatioFromRate(rate)
+
   return (
     <div className="player-page">
       <div className="player-stage" ref={stageRef} />
@@ -4173,7 +4312,7 @@ export function Player(): JSX.Element {
         top={settings.danmakuTop ?? 8}
         fontSize={settings.danmakuFontSize ?? 20}
         lineGap={settings.danmakuLineGap ?? 1.6}
-        speed={settings.danmakuSpeed ?? 150}
+        speed={settings.danmakuSpeed ?? 100}
         noOverlap={settings.danmakuNoOverlap ?? true}
         maxOnScreen={settings.danmakuMaxOnScreen ?? 80}
         avoidStats={anyStat}
@@ -4441,6 +4580,14 @@ export function Player(): JSX.Element {
                 step={0.1}
                 onChange={(v) => updateSettings({ danmakuLineGap: v })}
               />
+              <DmxSlider
+                label="滚动速度"
+                value={settings.danmakuSpeed ?? 100}
+                min={60}
+                max={300}
+                step={10}
+                onChange={(v) => updateSettings({ danmakuSpeed: v })}
+              />
               <div className="dmx-delay">
                 <span className="dmx-delay-label">弹幕时间校准</span>
                 <span
@@ -4561,14 +4708,6 @@ export function Player(): JSX.Element {
                   onChange={(n) => updateSettings({ danmakuMaxOnScreen: n })}
                 />
               </div>
-              <DmxSlider
-                label="滚动速度"
-                value={settings.danmakuSpeed ?? 150}
-                min={60}
-                max={300}
-                step={10}
-                onChange={(v) => updateSettings({ danmakuSpeed: v })}
-              />
               <div className="dmx-note">
                 {dm ? (dm.ok ? `本集共 ${dm.count} 条弹幕` : dm.error || '这一集没找到弹幕') : '弹幕加载中…'}
               </div>
@@ -4735,6 +4874,7 @@ export function Player(): JSX.Element {
           setGearOpen((v) => !v)
           setDrawer(false)
           setDmPanel(false)
+          setSpeedOpen(false)
         }}
       >
         <Icon name="settings" size={21} strokeWidth={2.5} />
@@ -4752,7 +4892,7 @@ export function Player(): JSX.Element {
               <Icon name="close" size={13} />
             </button>
           </div>
-          <div className="pgp-sub">底栏按钮与实时信息可勾选/取消，缓冲时间点选即生效；播放、上一集、下一集固定保留。</div>
+          <div className="pgp-sub">底栏按钮与实时信息可勾选/取消，缓冲时间点选即生效；播放、上一集、下一集、弹幕设置固定保留。</div>
           <div className="pgp-scroll">
             <div className="pgp-section-title">底栏按钮</div>
             <div className="pgp-list pgp-grid">
@@ -4867,6 +5007,73 @@ export function Player(): JSX.Element {
             </button>
           </div>
         </div>
+      ) : null}
+
+      {speedOpen ? (
+        <>
+          <div
+            className="player-speed-mask"
+            aria-hidden="true"
+            onPointerDown={(e) => e.stopPropagation()}
+            onClick={(e) => {
+              e.preventDefault()
+              e.stopPropagation()
+              setSpeedOpen(false)
+            }}
+          />
+          <div
+            className="player-speed-panel"
+            style={{ '--speed-x': `${speedPanelX}px` } as CSSProperties}
+            role="dialog"
+            aria-label="播放速度"
+            onPointerDown={(e) => e.stopPropagation()}
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="psp-rate" aria-live="polite">
+              {rateLabel(rate)}
+            </div>
+            <div className="psp-bar">
+              <button
+                type="button"
+                className="psp-step psp-minus"
+                aria-label="减速 0.1 倍"
+                title="减速 0.1x"
+                disabled={rate <= RATE_MIN + 0.001}
+                onClick={() => stepRate(-RATE_STEP)}
+              >
+                −
+              </button>
+              <div
+                ref={speedTrackRef}
+                className="psp-track"
+                role="slider"
+                aria-label="播放速度"
+                aria-orientation="horizontal"
+                aria-valuemin={RATE_MIN}
+                aria-valuemax={RATE_MAX}
+                aria-valuenow={rate}
+                aria-valuetext={rateLabel(rate)}
+                onPointerDown={onSpeedTrackPointerDown}
+              >
+                <div className="psp-rail" aria-hidden="true">
+                  <div className="psp-fill" style={{ width: `${rateRatio * 100}%` }} />
+                  <div className="psp-one" style={{ left: `${speedRatioFromRate(1) * 100}%` }} />
+                  <div className="psp-knob" style={{ left: `${rateRatio * 100}%` }} />
+                </div>
+              </div>
+              <button
+                type="button"
+                className="psp-step psp-plus"
+                aria-label="加速 0.1 倍"
+                title="加速 0.1x"
+                disabled={rate >= RATE_MAX - 0.001}
+                onClick={() => stepRate(RATE_STEP)}
+              >
+                +
+              </button>
+            </div>
+          </div>
+        </>
       ) : null}
 
       {subPanel ? (

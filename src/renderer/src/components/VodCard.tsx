@@ -4,6 +4,8 @@ import type { Vod, VodBundle } from '@shared/types'
 import { toast } from '@/store'
 import { Poster } from './Poster'
 import { useLongPress } from './DoubanMarkMenu'
+import { is4kSourceText } from '@shared/quality'
+import { specOf } from '@/lib/spec'
 
 const norm = (s: string): string => s.replace(/[\s·・:：\-—()（）.]/g, '').toLowerCase()
 
@@ -12,6 +14,23 @@ function CardBody({ vod }: { vod: Vod }): JSX.Element {
     <div className="vod-card-body">
       <div className="vod-card-name">{vod.name}</div>
       <div className="vod-card-sub">{[vod.remarks, vod.year].filter(Boolean).join(' · ') || vod.siteName}</div>
+    </div>
+  )
+}
+
+/** 卡片规格角标：和 PC 端一致，来自 4K 片源或片名/备注里的明确规格标注 */
+function SpecBadges({ vod }: { vod: Vod }): JSX.Element | null {
+  const qualityText = `${vod.name} ${vod.remarks ?? ''} ${vod.sub ?? ''}`
+  const k4Source = is4kSourceText(vod.siteName) && !/1080|720|标清/i.test(qualityText)
+  const specs = specOf(vod.name, vod.remarks, vod.sub, k4Source ? '4K' : '')
+  if (!specs.length) return null
+  return (
+    <div className="spec-badges" aria-hidden>
+      {specs.map((s) => (
+        <span key={s.key} className={`spec-badge is-${s.key}`}>
+          {s.label}
+        </span>
+      ))}
     </div>
   )
 }
@@ -84,6 +103,7 @@ function StaticCard({ vod }: { vod: Vod }): JSX.Element {
         siteId={vod.siteId}
         vodId={vod.vodId}
       />
+      <SpecBadges vod={vod} />
       <CardBody vod={vod} />
     </a>
   )
@@ -105,6 +125,7 @@ export function VodCard({ vod, eager }: { vod: Vod; eager?: boolean }): JSX.Elem
         vodId={vod.vodId}
         eager={eager}
       />
+      <SpecBadges vod={vod} />
       <CardBody vod={vod} />
     </Link>
   )

@@ -36,7 +36,7 @@ const initial: State = {
     danmakuTop: 8,
     danmakuFontSize: 20,
     danmakuLineGap: 2,
-    danmakuSpeed: 150,
+    danmakuSpeed: 100,
     danmakuNoOverlap: true,
     followNotify: true,
     followInterval: 30
@@ -143,6 +143,11 @@ export async function loadSubs(): Promise<void> {
 }
 
 export async function addSub(url: string, name?: string): Promise<void> {
+  const clean = url.trim()
+  if (state.subs.some((s) => s.url === clean)) {
+    toast('这个订阅已经添加过了')
+    return
+  }
   await window.api.subs.add(url, name)
   await loadSubs()
   toast('订阅已添加，正在同步…')

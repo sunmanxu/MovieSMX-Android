@@ -137,6 +137,8 @@ public class MainActivity extends BridgeActivity {
         registerPlugin(LanPlugin.class);
         registerPlugin(NativeHttpPlugin.class);
         registerPlugin(SpiderHostPlugin.class);
+        registerPlugin(PythonSpiderPlugin.class);
+        registerPlugin(HapticPlugin.class);
         super.onCreate(savedInstanceState);
         handleFollowIntent(getIntent());
         ShellPlugin.captureFromIntent(this, getIntent());

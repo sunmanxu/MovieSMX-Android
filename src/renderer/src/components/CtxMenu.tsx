@@ -20,8 +20,13 @@ export function CtxMenu({ x, y, items, onClose }: Props): JSX.Element {
     const onKey = (e: KeyboardEvent): void => {
       if (e.key === 'Escape') onClose()
     }
+    const onBack = (e: Event): void => {
+      e.preventDefault()
+      onClose()
+    }
     window.addEventListener('pointerdown', close)
     window.addEventListener('keydown', onKey)
+    window.addEventListener('mx:back', onBack)
     window.addEventListener('resize', close)
     window.addEventListener('blur', close)
     const scroller = document.querySelector('.app-content')
@@ -29,6 +34,7 @@ export function CtxMenu({ x, y, items, onClose }: Props): JSX.Element {
     return () => {
       window.removeEventListener('pointerdown', close)
       window.removeEventListener('keydown', onKey)
+      window.removeEventListener('mx:back', onBack)
       window.removeEventListener('resize', close)
       window.removeEventListener('blur', close)
       scroller?.removeEventListener('scroll', close)

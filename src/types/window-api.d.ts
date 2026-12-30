@@ -132,7 +132,12 @@ declare global {
         filter?: Partial<import('@shared/catfilter').CatFilter>
       ) => Promise<CatFeed>
       /** 精选好片：跨榜单抽一屏名作；每搜完一批回调一次，先出的先铺 */
-      curatedMix: (n: number, salt: number, onPartial?: (list: Vod[]) => void) => Promise<Vod[]>
+      curatedMix: (
+        n: number,
+        salt: number,
+        onPartial?: (list: Vod[]) => void,
+        only4k?: boolean
+      ) => Promise<Vod[]>
       /** 分类页外部榜单：豆瓣 / Bangumi / AniList */
       ranking: (id: string, force?: boolean) => Promise<import('@shared/ranking').RankingChart>
       /** 外部榜单片名快搜本地片源（只用于大卡迷你海报补齐） */
@@ -176,7 +181,7 @@ declare global {
       resolve: (
         url: string,
         referer?: string
-      ) => Promise<{ ok: boolean; url?: string; direct?: boolean; error?: string; parseName?: string }>
+      ) => Promise<{ ok: boolean; url?: string; direct?: boolean; headers?: Record<string, string>; error?: string; parseName?: string }>
       /** 安卓端：探测某条线路当前是否可播（详情页其它片源 / 起播浮层排序用） */
       probeLine?: (
         siteId: string,

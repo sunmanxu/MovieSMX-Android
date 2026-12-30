@@ -157,8 +157,12 @@ function buildApi(): Window['api'] {
       onPartial?: (feed: { items: Vod[]; hasMore: boolean }) => void,
       filter?: Partial<CatFilter>
     ) => svc.categoryFeed(bucket, page, onPartial, filter),
-    curatedMix: async (n: number, salt: number, onPartial?: (list: Vod[]) => void) =>
-      svc.curatedMixPicks(n, salt, onPartial),
+    curatedMix: async (
+      n: number,
+      salt: number,
+      onPartial?: (list: Vod[]) => void,
+      only4k?: boolean
+    ) => svc.curatedMixPicks(n, salt, onPartial, Boolean(only4k)),
     /** 分类页外部榜单（豆瓣 / Bangumi / AniList），失败回退旧缓存 */
     ranking: async (id: string, force?: boolean) => getRanking(id, Boolean(force)),
     /** 外部榜单前几条片名快速匹配本地可播片源 */
@@ -207,11 +211,11 @@ function buildApi(): Window['api'] {
     danmakuProbe: (v: string) => probeDanmakuBase(v),
     resolve: async (url: string, referer?: string) => {
       const r = await resolvePlayUrl(url, referer)
-      return { ok: r.ok, url: r.url, direct: r.direct, error: r.error }
+      return { ok: r.ok, url: r.url, direct: r.direct, headers: r.headers, error: r.error }
     },
 
     /* 安卓端新增（桌面版没有）：播放前实测线路是否真的能播 */
-    check: async (url: string, referer?: string) => checkMedia(url, referer),
+    check: async (url: string, referer?: string, headers?: Record<string, string>) => checkMedia(url, referer, headers),
     pick: async (cands: Vod[], lineIndex: number, epIndex: number) =>
       pickPlayable(cands, lineIndex, epIndex),
     probeSource: async (vod: Vod, lineIndex: number, epIndex: number) =>

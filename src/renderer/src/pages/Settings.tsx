@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { Icon, type IconName } from '@/components/Icon'
+import { VersionBrowser } from '@/components/VersionBrowser'
 import { ProgressSyncSection, SettingsExtras, type SettingsExtraSectionId } from '@/components/SettingsExtras'
 import { SourceHealthPanel } from '@/components/SourceHealthPanel'
 import { LibraryModePanel } from '@/components/LibraryModePanel'
@@ -31,7 +32,6 @@ type SettingsSectionId =
   | 'play'
   | 'follow'
   | 'danmaku-service'
-  | 'others'
   | 'about'
   | SettingsExtraSectionId
 
@@ -114,30 +114,6 @@ const SETTINGS_SECTIONS: SettingsSectionMeta[] = [
       '仅使用',
       '融合',
       'danmaku'
-    ]
-  },
-  {
-    id: 'others',
-    group: 'versions',
-    title: '全部版本',
-    desc: '电脑端、安卓融合端下载、更新内容与过往版本',
-    keywords: [
-      '版本',
-      '全部版本',
-      '下载',
-      '下载次数',
-      '更新',
-      '更新内容',
-      '历史版本',
-      '过往版本',
-      '其他端',
-      'pc',
-      '平板',
-      '融合',
-      'github',
-      '二维码',
-      '扫码',
-      '安装包'
     ]
   },
   {
@@ -281,6 +257,15 @@ function QrSheet({
   useEffect(() => {
     return () => window.clearTimeout(timer.current)
   }, [])
+
+  useEffect(() => {
+    const onBack = (e: Event): void => {
+      e.preventDefault()
+      onClose()
+    }
+    window.addEventListener('mx:back', onBack)
+    return () => window.removeEventListener('mx:back', onBack)
+  }, [onClose])
 
   async function copy(): Promise<void> {
     const ok = await copyToClipboard(url)
@@ -548,6 +533,7 @@ export function Settings(): JSX.Element {
     try {
       const saved = localStorage.getItem(SETTINGS_GROUP_KEY)
       if (saved === 'mode') return 'play'
+      if (saved === 'versions') return 'source'
       if (SETTINGS_GROUPS.some((g) => g.id === saved)) return saved as SettingsGroupId
     } catch {
       /* ignore */
@@ -557,6 +543,9 @@ export function Settings(): JSX.Element {
   const [settingsQuery, setSettingsQuery] = useState('')
   /** 手机端（≤560px）安卓设置式二级页：false = 分组列表页，true = 分组详情页 */
   const [phoneGroupOpen, setPhoneGroupOpen] = useState(false)
+  /** 全部版本独立子页：进入后不再显示设置分类导航，只留返回 + 平台/版本浏览 */
+  const [versionsOpen, setVersionsOpen] = useState(false)
+  const prevGroupRef = useRef<SettingsGroupId>('source')
   const normalizedQuery = settingsQuery.trim().toLowerCase()
   const matchedSections = useMemo(() => {
     if (!normalizedQuery) return SETTINGS_SECTIONS
@@ -570,7 +559,36 @@ export function Settings(): JSX.Element {
       document.querySelector('.app-content')?.scrollTo({ top: 0, behavior: 'smooth' })
     })
   }
+  const openVersions = (): void => {
+    if (settingsGroup !== 'versions') prevGroupRef.current = settingsGroup
+    setSettingsQuery('')
+    setSettingsGroup('versions')
+    setPhoneGroupOpen(true)
+    setVersionsOpen(true)
+    try {
+      localStorage.setItem(SETTINGS_GROUP_KEY, 'versions')
+    } catch {
+      /* ignore */
+    }
+    scrollSettingsTop()
+  }
+  const closeVersions = (): void => {
+    const back: SettingsGroupId = prevGroupRef.current === 'versions' ? 'source' : prevGroupRef.current
+    setVersionsOpen(false)
+    setSettingsGroup(back)
+    setPhoneGroupOpen(false)
+    try {
+      localStorage.setItem(SETTINGS_GROUP_KEY, back)
+    } catch {
+      /* ignore */
+    }
+    scrollSettingsTop()
+  }
   const chooseGroup = (id: SettingsGroupId): void => {
+    if (id === 'versions') {
+      openVersions()
+      return
+    }
     setSettingsGroup(id)
     setPhoneGroupOpen(true)
     try {
@@ -584,10 +602,17 @@ export function Settings(): JSX.Element {
     setPhoneGroupOpen(false)
     scrollSettingsTop()
   }
-  /** 手机端：安卓返回键优先清空搜索 / 退出分组详情，而不是直接离开设置页 */
+  /** 安卓返回键：全部版本子页 → 清空搜索 → 退出手机分组详情，而不是直接离开设置页 */
   useEffect(() => {
     const onBack = (e: Event): void => {
-      if (!window.matchMedia('(max-width: 560px)').matches) return
+      if (versionsOpen) {
+        e.preventDefault()
+        closeVersions()
+        return
+      }
+      // 手机横屏 CSS 宽度会超过 560px，但仍属于手机布局；用 data-layout 一起判断，避免清搜索时直接退出设置页。
+      const phoneLayout = document.documentElement.getAttribute('data-layout') === 'phone' || window.matchMedia('(max-width: 560px)').matches
+      if (!phoneLayout) return
       if (normalizedQuery) {
         e.preventDefault()
         setSettingsQuery('')
@@ -601,7 +626,7 @@ export function Settings(): JSX.Element {
     }
     window.addEventListener('mx:back', onBack)
     return () => window.removeEventListener('mx:back', onBack)
-  }, [phoneGroupOpen, normalizedQuery])
+  }, [versionsOpen, phoneGroupOpen, normalizedQuery])
   const secClass = (id: SettingsSectionId): string => {
     const visible = normalizedQuery
       ? matchedIds.has(id)
@@ -694,6 +719,18 @@ export function Settings(): JSX.Element {
     } finally {
       setBusy('')
     }
+  }
+
+  if (versionsOpen) {
+    return (
+      <VersionBrowser
+        rel={rel}
+        relBusy={relBusy}
+        currentVersion={info?.version}
+        onBack={closeVersions}
+        onRefresh={() => void loadReleases(true)}
+      />
+    )
   }
 
   return (
@@ -983,7 +1020,7 @@ export function Settings(): JSX.Element {
       <section className={secClass('add-sub')}>
         <div className="section-head">
           <h3 className="section-title">添加订阅</h3>
-          <span className="section-more muted">TVBox / 苹果 CMS / M3U / 猫源 / JS 脚本 / 本地文件</span>
+          <span className="section-more muted">TVBox / 苹果 CMS / M3U / 猫源 / JS / Python .py / 本地文件</span>
         </div>
         <div className="panel">
           <div className="form-row add-sub-form">
@@ -996,17 +1033,22 @@ export function Settings(): JSX.Element {
               />
             </label>
             <label className="field grow">
-              <span className="field-label">订阅地址 / 苹果 CMS 单接口 / M3U / 猫源 / JS 脚本</span>
+              <span className="field-label">订阅地址 / 苹果 CMS 单接口 / M3U / 猫源 / JS / Python .py</span>
               <input
                 value={url}
-                placeholder="TVBox 整包 JSON、CMS 单接口、M3U、猫源 .js.md5 或 JS 脚本地址"
+                placeholder="TVBox 整包 JSON、CMS 单接口、M3U、猫源 .js.md5、JS 或 Python .py 脚本地址"
                 onChange={(e) => setUrl(e.target.value)}
                 onKeyDown={(e) => {
                   if (e.key === 'Enter') void submit()
                 }}
               />
             </label>
-            <button type="button" className="btn btn-primary" disabled={busy === 'add'} onClick={() => void submit()}>
+            <button
+              type="button"
+              className="btn btn-primary"
+              disabled={busy === 'add' || !url.trim()}
+              onClick={() => void submit()}
+            >
               {busy === 'add' ? <span className="spin" /> : <Icon name="plus" size={14} />} 添加
             </button>
             <button
@@ -1019,14 +1061,18 @@ export function Settings(): JSX.Element {
                 void window.api.subs
                   .pickFile()
                   .then(() => loadSubs())
-                  .catch((err) => window.alert(`添加失败：${(err as Error).message}`))
+                  .catch((err) => {
+                    const msg = (err as Error).message || ''
+                    if (msg === '已取消' || msg === '没有选择文件') return
+                    window.alert(`添加失败：${msg}`)
+                  })
                   .finally(() => setBusy(''))
               }}
             >
               {busy === 'pick' ? <span className="spin" /> : <Icon name="folder" size={14} />} 本地文件
             </button>
             <p className="add-sub-hint" role="note">
-              暂不支持：Python .py 规则源、需要解析接口的源、Wex/Guard 等专用 csp_* 爬虫。导入后会自动跳过不支持的站点并显示“跳过 N”。
+              支持 TVBox Python .py 片源（需远程脚本地址）。暂不支持：需要解析接口的源、Wex/Guard 等专用 csp_* 爬虫。导入后会自动跳过不支持的站点并显示“跳过 N”。
             </p>
           </div>
         </div>
@@ -1087,12 +1133,14 @@ export function Settings(): JSX.Element {
                         /\.js(?:\.md5)?(?:[?#]|$)/i.test(sub.url) ||
                         ['js', 'drpy', 'catvod', 'xbpq'].some((k) => kinds.has(k as never))
                       const isJar = kinds.has('jar')
+                      const isPy = sub.sourceType === 'python' || kinds.has('python') || /\.py(?:[?#]|$)/i.test(sub.url)
                       const isHtml = kinds.has('html')
                       return (
                         <>
                           {isCat ? <span className="tag tag-kind">猫源</span> : null}
                           {isM3u ? <span className="tag tag-kind">M3U</span> : null}
                           {isJs ? <span className="tag tag-kind">JS</span> : null}
+                          {isPy ? <span className="tag tag-kind">Python</span> : null}
                           {isJar ? <span className="tag tag-kind">Java</span> : null}
                           {isHtml ? <span className="tag tag-kind">网页规则</span> : null}
                         </>
@@ -1379,27 +1427,7 @@ export function Settings(): JSX.Element {
 
       <SettingsExtras sectionClass={secClass} />
 
-      <section className={secClass('others')}>
-        <div className="section-head">
-          <h3 className="section-title">全部版本</h3>
-          <span className="section-more muted">
-            电脑端、安卓融合端都在这儿，平板与手机通用，复制链接直接能下
-          </span>
-          <button
-            type="button"
-            className="btn btn-sm rel-refresh"
-            disabled={relBusy}
-            onClick={() => void loadReleases(true)}
-          >
-            <Icon name="refresh" size={13} /> {relBusy ? '查询中…' : '刷新'}
-          </button>
-        </div>
-        <div className="panel">
-          <ReleaseGroup label="电脑端 · Windows" data={rel.pc} withQr={false} />
-          <ReleaseGroup label="安卓融合端 · 兼容平板与手机" data={rel.phone} withQr />
-        </div>
-      </section>
-
+      
       <section className={secClass('about')}>
         <div className="section-head">
           <h3 className="section-title">关于</h3>

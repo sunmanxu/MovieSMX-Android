@@ -10,6 +10,7 @@ import type {
 } from '@shared/types'
 import { httpRequestText } from './http'
 import { hiddenSubIds } from './privacy'
+import { normalizeBlockedCatPawSubs } from './catPawPolicy'
 import {
   followTombStore,
   followsStore,
@@ -461,7 +462,7 @@ export function mergeSubs(
     if (tombAt >= (s.syncedAt || 0)) map.delete(k)
     else if (tombAt) delete tombs[k]
   }
-  return { subs: [...untouched, ...map.values()], tombs }
+  return { subs: normalizeBlockedCatPawSubs([...untouched, ...map.values()]), tombs }
 }
 
 export function progressSyncStatus(): FollowSyncStatus {
@@ -571,7 +572,7 @@ export function progressSyncNow(manual = true): Promise<FollowSyncResult> {
       }
       const startedAtMs = Date.now()
       const hidden = hiddenSubSet()
-      const localSubs = subsStore.get()
+      const localSubs = normalizeBlockedCatPawSubs(subsStore.get())
       const localSubTombs = subTombStore.get()
       // 只上传 http(s) 订阅源；内置空 URL 源、本地 file/SAF 订阅、隐私空间隐藏订阅一律不上传
       const uploadSubs = (localSubs || [])
@@ -662,7 +663,7 @@ export function progressSyncNow(manual = true): Promise<FollowSyncResult> {
       const beforeHistKeys = new Set((curLib.history ?? []).map(histKey))
       const pulledHistory = mergedHistory.history.filter((x) => !beforeHistKeys.has(histKey(x))).length
 
-      const curSubs = subsStore.get()
+      const curSubs = normalizeBlockedCatPawSubs(subsStore.get())
       const curSubTombs = subTombStore.get()
       const mergedSubs = mergeSubs(
         curSubs,

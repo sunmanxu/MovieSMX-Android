@@ -26,8 +26,16 @@ export function DcTimelineDialog({ open, onClose }: Props): JSX.Element | null {
         onClose()
       }
     }
+    const onBack = (e: Event): void => {
+      e.preventDefault()
+      onClose()
+    }
     window.addEventListener('keydown', onKey, true)
-    return () => window.removeEventListener('keydown', onKey, true)
+    window.addEventListener('mx:back', onBack)
+    return () => {
+      window.removeEventListener('keydown', onKey, true)
+      window.removeEventListener('mx:back', onBack)
+    }
   }, [open, onClose])
 
   if (!open) return null

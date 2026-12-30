@@ -409,8 +409,8 @@ export function HomeShowcase({ children }: { children?: ReactNode }): JSX.Elemen
       .then(async (chart) => {
         if (!alive) return
         const entries = (chart?.items ?? []).slice(0, 30)
-        // 先不挂 Bangumi 外链封面：lain.bgm.tv 连不上时会占住图片队列，等站内匹配结果回来直接上本地封面
-        const base = entries.map((e) => itemFromRank({ ...e, cover: '' }))
+        // 榜单封面走国内镜像兜底：站内匹配成功时优先用可播片源封面，匹配不到则保留 Bangumi 榜单封面，避免缺图只剩首字
+        const base = entries.map((e) => itemFromRank(e))
         setRankItems(base)
         setRankLoading(false)
         const todo = entries.slice(0, 12)

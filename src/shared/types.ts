@@ -8,8 +8,8 @@ export interface Site {
   /** 接口地址，例：https://xx.com/api.php/provide/vod/ */
   api: string
   enabled: boolean
-  /** 站点类型：不填或 cms = 苹果 CMS JSON/XML 接口；bili = B站适配；m3u = 点播 M3U；catvod/drpy/xbpq = JS 脚本源；catpaw = 猫源服务包；jar = Java Spider（csp_）；html = 网页规则站 */
-  kind?: 'cms' | 'bili' | 'm3u' | 'catvod' | 'drpy' | 'xbpq' | 'catpaw' | 'jar' | 'html'
+  /** 站点类型：不填或 cms = 苹果 CMS JSON/XML 接口；bili = B站适配；m3u = 点播 M3U；catvod/drpy/xbpq = JS 脚本源；catpaw = 猫源服务包；jar = Java Spider（csp_）；python = Python Spider（.py）；html = 网页规则站 */
+  kind?: 'cms' | 'bili' | 'm3u' | 'catvod' | 'drpy' | 'xbpq' | 'catpaw' | 'jar' | 'python' | 'html'
   /** 第三方站点扩展参数（TVBox 的 ext 原样存成 JSON 字符串） */
   ext?: string
   /** 网页规则站：JSON 字符串化的 HtmlRules */
@@ -532,8 +532,8 @@ export interface SiteHealth {
   autoHidden?: boolean
   /** 非 CMS 源，不参与 CMS 接口测活 */
   skipped?: boolean
-  /** 运行时类型：java = Java Spider；node = JS/猫源；html = 网页规则；native = 原生 HTTP；none = 无 */
-  runtime?: 'java' | 'node' | 'html' | 'native' | 'none'
+  /** 运行时类型：java = Java Spider；python = Python Spider；node = JS/猫源；html = 网页规则；native = 原生 HTTP；none = 无 */
+  runtime?: 'java' | 'python' | 'node' | 'html' | 'native' | 'none'
   /** 该站点对应运行时是否就绪 */
   runtimeOk?: boolean
   /** 运行时就绪/缺失说明（Java 版本、Node 端口、HTML 解析器等） */
@@ -672,8 +672,10 @@ export interface AppSettings {
   danmakuFontSize: number
   /** 弹幕行间距倍数（默认 1.6） */
   danmakuLineGap: number
-  /** 弹幕滚动速度 px/s（默认 150，越大越快） */
+  /** 弹幕滚动速度 px/s（默认 100，越大越快） */
   danmakuSpeed: number
+  /** 旧默认滚动速度 150 → 100 的一次性迁移标记 */
+  danmakuSpeedDefault100?: boolean
   /** 防止弹幕重叠：没空轨道就等一等，默认开 */
   danmakuNoOverlap: boolean
   /** 豆瓣登录 Cookie（可选）：豆瓣对未登录 IP 一律 403 error 004，填了才抓得到评分 */
@@ -820,6 +822,8 @@ export interface ResolveResult {
   url?: string
   /** true 表示原地址本身就是直链 */
   direct?: boolean
+  /** 解析接口 / Python 片源返回的播放请求头 */
+  headers?: Record<string, string>
   error?: string
 }
 

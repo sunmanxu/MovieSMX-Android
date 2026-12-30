@@ -43,6 +43,17 @@ export function Local(): JSX.Element {
     return () => document.removeEventListener('visibilitychange', onVis)
   }, [reload])
 
+  useEffect(() => {
+    if (!menuId && !editId) return
+    const onBack = (e: Event): void => {
+      e.preventDefault()
+      if (menuId) setMenuId('')
+      else setEditId('')
+    }
+    window.addEventListener('mx:back', onBack)
+    return () => window.removeEventListener('mx:back', onBack)
+  }, [menuId, editId])
+
   /* 本地视频刮削：按文件名识别剧名/年份/季集，再拉豆瓣海报、简介、评分写回条目 */
   useEffect(() => {
     if (!ready || scrapeBusy) return

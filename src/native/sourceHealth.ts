@@ -45,7 +45,7 @@ export interface HealthCheckInput {
   subId?: string
   kind?: string
   skipped?: boolean
-  runtime?: 'java' | 'node' | 'html' | 'native' | 'none'
+  runtime?: 'java' | 'python' | 'node' | 'html' | 'native' | 'none'
   runtimeOk?: boolean
   runtimeError?: string
   apiOk?: boolean

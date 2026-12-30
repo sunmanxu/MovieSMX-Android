@@ -18,9 +18,10 @@ import { decodeConfigPayload } from './configDecode'
 import { htmlDetail, htmlSearch, normalizeHtmlRules } from './htmlRules'
 import { httpPostJson } from './http'
 import { clearM3uCache, looksLikeM3u, m3uClasses, m3uDetail, m3uList, m3uSearch, validateM3uText } from './m3u'
-import { catPawSites, catPawWebsiteUrl, clearJsCache, prepareCatPawBundle, runtimeClasses, runtimeDetail, runtimeList, runtimePlay, runtimeSearch } from './runtime'
+import { catPawSites, catPawWebsiteUrl, clearJsCache, prepareCatPawBundle, runtimeClasses, runtimeDetail, runtimeList, runtimePlay, runtimeSearch, type RuntimePlayInfo } from './runtime'
+import { warmPythonScriptCache } from './pythonRuntime'
 import { loadSubText } from './subtext'
-import { catFilterActive, FILTER_CATS, genreTextMatches, matchCatFilter, normalizeCatFilter, type CatFilter, type FilterCat } from '@shared/catfilter'
+import { catFilterActive, genreTextMatches, isFilterCat, matchCatFilter, normalizeCatFilter, type CatFilter, type FilterCat } from '@shared/catfilter'
 import { loadLive } from './live'
 import { PRESET_CCTV, PRESET_LIVE, PRESET_SITES } from './preset'
 import { byRank, rankOf } from './siteRank'
@@ -28,6 +29,9 @@ import { followsStore, getSettings, libStore, newId, subsStore, subTombStore } f
 import { addPrivateFavorite, filterHiddenSubs, isPrivateModeActive, recordPrivateHistory } from './privacy'
 import { healthRank, isAutoHidden } from './sourceHealth'
 import { histKeyOf, isSyncedSubUrl, notifyLocalProgressChange, subUrlKey } from './progressSync'
+import { blockedCatPawSiteIds, isBlockedCatPawSite, normalizeBlockedCatPawSub, normalizeBlockedCatPawSubs } from './catPawPolicy'
+import { is4kVod, is4kSourceText } from '@shared/quality'
+import { k4RecencyOf } from '@shared/k4'
 
 /* -------------------------------------------------------------- 订阅管理 */
 
@@ -196,6 +200,7 @@ function siteKindOf(s: TvBoxSite, api: string): Site['kind'] {
   if (raw.includes('bili')) return 'bili'
   if (/bilibili\.com/i.test(api)) return 'bili'
   if (/\.m3u8?(?:[?#]|$)/i.test(api)) return 'm3u'
+  if (/\.py(?:[?#]|$)/i.test(api)) return 'python'
   if (/\.m?js(?:[?#]|$)/i.test(api)) return 'drpy'
   return undefined
 }
@@ -276,14 +281,23 @@ function toSites(raw: TvBoxSite[] | undefined, stamp: number, baseUrl?: string, 
       continue
     }
 
-    // 1. Python 规则源：Android 端不内置 Python 运行时，识别后自动禁用并计入“跳过 N”
+    // 1. Python 规则源：远程 .py 脚本交给内置 Chaquopy Python 运行时，脚本首次使用时下载并按哈希缓存
     if (
       /\.py(?:[?#]|$)/i.test(apiRaw) ||
       /\.py(?:[?#]|$)/i.test(apiResolved) ||
       /^py_/i.test(key) ||
       /^py_/i.test(apiRaw)
     ) {
-      unsupported('Python 规则源（当前端没有内置 Python 运行时，已自动跳过）')
+      if (/^https?:\/\//i.test(apiResolved)) {
+        out.push({
+          ...siteBase,
+          api: apiResolved,
+          kind: 'python',
+          ...(baseUrl ? { configUrl: baseUrl } : {})
+        })
+      } else {
+        unsupported('Python 规则源（缺少可访问的 .py 脚本地址）')
+      }
       continue
     }
 
@@ -562,7 +576,7 @@ async function parseConfigBody(
       const pyCount = apis.filter((a) => /\.py(?:[?#]|$)/i.test(a)).length
       const sample = [...new Set(apis.filter((a) => /^(?:csp_|jar|cat:|py:|drpy)/i.test(a)))].slice(0, 3).join('、')
       if (pyCount) {
-        throw new Error(`这个配置里的 ${pyCount} 个站点是 Python 规则源${sample ? `（${sample}）` : ''}，当前端没有内置 Python 运行环境，暂时导入不了。`)
+        throw new Error(`这个配置里的 ${pyCount} 个 Python 站点缺少可访问的 .py 脚本地址${sample ? `（${sample}）` : ''}，暂时导入不了。`)
       }
       if (cspCount || sample) {
         throw new Error(
@@ -583,10 +597,35 @@ interface LoadedSub {
   sites: Site[]
   live: { name: string; url: string }[]
   singleApi: boolean
-  sourceType: 'config' | 'single' | 'm3u' | 'catpaw' | 'js'
+  sourceType: 'config' | 'single' | 'm3u' | 'catpaw' | 'js' | 'python'
 }
 
 async function loadSubscription(clean: string, customName: string | undefined, stamp: number): Promise<LoadedSub> {
+  // 独立 .py 脚本订阅：直接识别为 Python 片源并缓存脚本
+  if (/\.py(?:[?#]|$)/i.test(clean)) {
+    const code = await loadSubText(clean, 20000)
+    if (!code.trim()) throw new Error('这个 Python 脚本是空的')
+    if (/^\s*<(?:!doctype|html)\b/i.test(code)) {
+      throw new Error('这个地址返回的是网页，不是 Python 脚本；可能地址失效了')
+    }
+    await warmPythonScriptCache(clean, code, stamp)
+    const name = customName?.trim() || clean.split(/[\\/]/).pop()?.replace(/\.py(?:[?#].*)?$/i, '') || 'Python 片源'
+    return {
+      sites: [
+        {
+          id: `py_${shortHash(clean)}`,
+          name,
+          api: clean,
+          kind: 'python',
+          enabled: true,
+          syncedAt: stamp
+        }
+      ],
+      live: [],
+      singleApi: false,
+      sourceType: 'python'
+    }
+  }
   // 猫源标准入口 .js.md5，或者直接填打包好的猫源 index.js
   if (/\.js\.md5(?:[?#]|$)/i.test(clean)) {
     const installed = await prepareCatPawBundle(clean)
@@ -644,7 +683,7 @@ function subDefaultName(clean: string, customName: string | undefined, loaded: L
       return '猫源'
     }
   }
-  return clean.split(/[\\/]/).pop()?.replace(/\.(?:json|m3u8?|txt|m?js|js\.md5)$/i, '') || '订阅'
+  return clean.split(/[\\/]/).pop()?.replace(/\.(?:json|m3u8?|txt|m?js|js\.md5|py)$/i, '') || '订阅'
 }
 
 export function listSubs(): Subscription[] {
@@ -659,7 +698,7 @@ export async function addSub(url: string, name?: string): Promise<Subscription> 
     if (/^[a-z0-9\u4e00-\u9fa5.-]+\.[a-z]{2,}(:\d+)?(\/|$)/i.test(clean)) {
       throw new Error('网址需要以 http:// 或 https:// 开头，填完整地址再试')
     }
-    throw new Error('本地订阅文件请点「选择本地文件」用系统文件选择器选取')
+    throw new Error('本地订阅文件请点「本地文件」按钮，用系统文件选择器选取')
   }
   const existing = subsStore.get().find((s) => s.url === clean)
   if (existing) return existing
@@ -683,7 +722,10 @@ export async function addSub(url: string, name?: string): Promise<Subscription> 
 /** 用 SAF 选中的本地文件直接导入订阅（content:// URI） */
 export function addSubFromUri(uri: string, fileName: string, name?: string): Promise<Subscription> {
   if (!/^content:\/\//i.test(uri)) return Promise.reject(new Error('本地文件地址无效'))
-  const displayName = name?.trim() || fileName.replace(/\.(?:json|m3u8?|txt|m?js|js\.md5)$/i, '') || '本地订阅'
+  if (/\.py$/i.test(fileName)) {
+    return Promise.reject(new Error('Python 片源暂不支持本地文件导入，请填写远程 .py 脚本地址'))
+  }
+  const displayName = name?.trim() || fileName.replace(/\.(?:json|m3u8?|txt|m?js|js\.md5|py)$/i, '') || '本地订阅'
   return addSub(uri, displayName)
 }
 
@@ -728,14 +770,14 @@ export async function syncSub(id: string): Promise<Subscription> {
     }
     const old = new Map(sub.sites.map((s) => [s.api, s]))
     const sites = loaded.sites.map((s) => ({ ...s, id: old.get(s.api)?.id ?? s.id }))
-    const next: Subscription = {
+    const next = normalizeBlockedCatPawSub({
       ...sub,
       sites,
       live: loaded.live,
       syncedAt: stamp,
       error: undefined,
       sourceType: loaded.sourceType
-    }
+    })
     subsStore.update((list) => list.map((s) => (s.id === id ? next : s)))
     clearM3uCache()
     clearJsCache()
@@ -763,13 +805,13 @@ export async function subConfigUrl(id: string): Promise<string> {
 }
 
 /** 把 mxplay:// 选集参数换成脚本源的最终播放地址 */
-export async function resolveRuntimePlay(siteId: string, flag: string, id: string): Promise<string> {
+export async function resolveRuntimePlay(siteId: string, flag: string, id: string): Promise<RuntimePlayInfo> {
   const site = subsStore.get().flatMap((s) => s.sites).find((x) => x.id === siteId) ?? activeSites().find((x) => x.id === siteId)
   if (!site) throw new Error('找不到对应的片源站点，可能订阅已被删除')
   if (site.kind === 'm3u') {
     const d = await m3uDetail(site, id)
     const ep = d?.lines.flatMap((l) => l.episodes).find((e) => e.name === flag) ?? d?.lines.flatMap((l) => l.episodes).find((e) => e.url === id)
-    if (ep?.url) return ep.url
+    if (ep?.url) return { url: ep.url, parse: 0, kind: 'm3u' }
     throw new Error('M3U 片源里找不到这一集')
   }
   if (isScriptSite(site)) return runtimePlay(site, flag, id)
@@ -780,7 +822,7 @@ export function activeSites(): Site[] {
   const raw = filterHiddenSubs(subsStore.get())
     .filter((s) => s.enabled)
     .flatMap((s) => s.sites)
-    .filter((s) => s.enabled)
+    .filter((s) => s.enabled && !isBlockedCatPawSite(s))
   // 自动隐藏长期不可用的源；如果隐藏后一个都不剩，则退回完整列表避免功能空白
   const autoHide = getSettings().sourceHealthAutoHide !== false
   let list = raw
@@ -802,7 +844,7 @@ function isCms(site: Site): boolean {
 }
 
 function isScriptSite(site: Site): boolean {
-  return site.kind === 'drpy' || site.kind === 'catvod' || site.kind === 'xbpq' || site.kind === 'catpaw' || site.kind === 'jar'
+  return site.kind === 'drpy' || site.kind === 'catvod' || site.kind === 'xbpq' || site.kind === 'catpaw' || site.kind === 'jar' || site.kind === 'python'
 }
 
 async function listClassesAny(site: Site): Promise<{ id: string; pid: string; name: string }[]> {
@@ -971,10 +1013,16 @@ export function homeCached(): HomeSection[] {
     const data = JSON.parse(raw) as { at?: number; sections?: HomeSection[] }
     if (!data.at || Date.now() - data.at > 3 * 86400_000) return []
     if (Array.isArray(data.sections)) {
+      const blockedIds = blockedCatPawSiteIds(subsStore.get())
       return data.sections
         .map((s) => {
           if (isBlockedType(s.title)) return { ...s, items: [] }
-          return { ...s, items: (s.items ?? []).filter((v) => !isBlockedType(v.typeName)) }
+          return {
+            ...s,
+            items: (s.items ?? []).filter(
+              (v) => !isBlockedType(v.typeName) && !blockedIds.has(v.siteId)
+            )
+          }
         })
         .filter((s) => s.items?.length)
     }
@@ -1100,78 +1148,160 @@ function pickFilterTypes(bucket: FilterCat, types: SiteClass[], filter: CatFilte
   return base.map((t) => t.id).slice(0, 6)
 }
 
-/** 筛选时把各站该分类的完整片单拉回来再过滤（不是只过滤当前已加载的一页） */
-async function buildFilteredPool(bucket: FilterCat, filter: CatFilter): Promise<Vod[]> {
-  const sites = activeSites().slice(0, 6)
-  if (!sites.length) return []
-  const infos = await Promise.all(
+/** 可作为分类片池的站点：排除 M3U / B 站这类不适合按分类流筛片的源 */
+function poolSites(only4k: boolean): Site[] {
+  const all = activeSites().filter((s) => s.kind !== 'bili' && s.kind !== 'm3u')
+  if (!only4k) return all.slice(0, 6)
+  const k4Sites = all.filter((s) => is4kSourceText(s.name, s.api))
+  // 有明确 4K 源就先从 4K 源取片；没有 4K 源时退回多扫几个普通源，再按片名/备注里的 4K 标记过滤
+  return (k4Sites.length ? k4Sites : all).slice(0, 8)
+}
+
+/** 筛选 / 4K / 最新排序时把各站该分类的片单拉回来再过滤（先到先用，慢站不拖死首屏） */
+async function buildCategoryPool(
+  bucket: FilterCat,
+  filter: CatFilter,
+  only4k: boolean
+): Promise<{ items: Vod[]; complete: boolean }> {
+  const sites = poolSites(only4k)
+  if (!sites.length) return { items: [], complete: true }
+  const activeFilter = catFilterActive(filter)
+  // 只排序/只开 4K 时每站取一个主分类就够铺满好几页；只有按年份/地区/类型筛选才需要展开多分类
+  const perSiteCap = activeFilter ? 6 : 1
+  const infoList: { site: Site; typeIds: string[] }[] = []
+  const classAll = Promise.all(
     sites.map(async (site) => {
+      let typeIds: string[] = []
       try {
         const types = await siteClasses(site)
-        return { site, typeIds: pickFilterTypes(bucket, types, filter) }
+        typeIds = pickFilterTypes(bucket, types, filter).slice(0, perSiteCap)
       } catch {
-        return { site, typeIds: [] as string[] }
+        typeIds = []
       }
+      infoList.push({ site, typeIds })
     })
-  )
-  const combos: { site: Site; typeId: string }[] = []
-  for (const info of infos) {
-    if (info.typeIds.length) for (const typeId of info.typeIds) combos.push({ site: info.site, typeId })
-    else combos.push({ site: info.site, typeId: '' })
+  ).then(() => true)
+  // 分类表最多等 4s（筛选时 5s）：一个慢站不该把所有片单请求都堵在后面
+  let complete = await Promise.race([
+    classAll,
+    new Promise<boolean>((r) => setTimeout(() => r(false), activeFilter ? 5000 : 4000))
+  ])
+  if (!infoList.length) {
+    await classAll
+    complete = true
   }
-  if (!combos.length) return []
+
+  // 跨站轮流取细分类，别让前几个站的多个分类把并发名额占满
+  const combos: { site: Site; typeId: string }[] = []
+  const snapshot = infoList.slice()
+  const maxTypes = Math.max(0, ...snapshot.map((x) => x.typeIds.length))
+  for (let r = 0; r < maxTypes; r++) {
+    for (const info of snapshot) {
+      const typeId = info.typeIds[r]
+      if (typeId !== undefined) combos.push({ site: info.site, typeId })
+    }
+  }
+  for (const info of snapshot) {
+    if (!info.typeIds.length && !only4k) combos.push({ site: info.site, typeId: '' })
+  }
+  if (!combos.length) return { items: [], complete }
 
   const seenItem = new Set<string>()
   const byName = new Map<string, Vod>()
   const collected: Vod[] = []
-  const absorb = (vod: Vod): void => {
+  const absorb = (vod: Vod, site: Site): void => {
     if (!vod.pic) return
     if (isBlockedType(vod.typeName)) return
-    const ik = `${vod.siteId}-${vod.vodId}`
+    if (activeFilter && !matchCatFilter(vod, filter)) return
+    const withSite = vod.siteName ? vod : { ...vod, siteName: site.name }
+    if (only4k && !is4kVod(withSite)) return
+    const ik = `${withSite.siteId}-${withSite.vodId}`
     if (seenItem.has(ik)) return
-    let nk = nameKey(vod.name)
-    if (vod.year) nk += `#${vod.year}`
+    let nk = nameKey(withSite.name)
+    if (withSite.year) nk += `#${withSite.year}`
     if (!nk) return
     const kept = byName.get(nk)
     if (kept) {
-      if (!kept.score && vod.score) kept.score = vod.score
-      if (!kept.year && vod.year) kept.year = vod.year
-      if (!kept.area && vod.area) kept.area = vod.area
-      if (!kept.classes && vod.classes) kept.classes = vod.classes
-      if (!kept.typeName && vod.typeName) kept.typeName = vod.typeName
-      if (!kept.remarks && vod.remarks) kept.remarks = vod.remarks
+      if (!kept.score && withSite.score) kept.score = withSite.score
+      if (!kept.year && withSite.year) kept.year = withSite.year
+      if (!kept.area && withSite.area) kept.area = withSite.area
+      if (!kept.classes && withSite.classes) kept.classes = withSite.classes
+      if (!kept.typeName && withSite.typeName) kept.typeName = withSite.typeName
+      if (!kept.remarks && withSite.remarks) kept.remarks = withSite.remarks
       seenItem.add(ik)
       return
     }
     seenItem.add(ik)
-    byName.set(nk, vod)
-    collected.push(vod)
+    byName.set(nk, withSite)
+    collected.push(withSite)
   }
 
-  const maxPages = bucket === 'doc' ? 3 : 4
+  const comboLimit = activeFilter ? 24 : 8
+  const maxPages = bucket === 'doc' ? 3 : 2
+  const enough = activeFilter ? 60 : 30
+  const deadline = Date.now() + (activeFilter ? 8000 : 6500)
   for (let pg = 1; pg <= maxPages; pg++) {
-    const wave = await Promise.all(
-      combos.slice(0, 24).map((c) =>
-        cached(`catf:${c.site.id}:${c.typeId}:${pg}`, 5 * 60_000, () =>
-          listAny(c.site, pg, c.typeId || undefined, 6500)
-        ).catch(() => [] as Vod[])
-      )
-    )
-    for (const list of wave) for (const vod of list) absorb(vod)
-    const matched = collected.filter((v) => matchCatFilter(v, filter)).length
-    if (matched >= 120) break
+    const wave = Promise.all(
+      combos.slice(0, comboLimit).map(async (c) => {
+        try {
+          const list = await cached(`catf:${c.site.id}:${c.typeId}:${pg}`, 5 * 60_000, () =>
+            listAny(c.site, pg, c.typeId || undefined, 6500)
+          )
+          for (const vod of list) absorb(vod, c.site)
+        } catch {
+          /* 单站失败不影响其他站 */
+        }
+      })
+    ).then(() => true)
+    const remaining = Math.max(800, deadline - Date.now())
+    const finished = await Promise.race([
+      wave,
+      new Promise<boolean>((r) => setTimeout(() => r(false), remaining))
+    ])
+    if (!finished) {
+      complete = false
+      break
+    }
+    // 首波通常已经够铺满一页并留出排序余量；不够再补一页，避免等多轮导致首屏拖太久
+    if (collected.length >= enough) break
   }
-  return collected.filter((v) => matchCatFilter(v, filter))
+  return { items: collected, complete }
 }
 
-async function categoryFilteredFeed(bucket: FilterCat, page: number, filter: CatFilter): Promise<{ items: Vod[]; hasMore: boolean }> {
-  const sig = `${filter.year}|${filter.region}|${filter.genre}`
-  const pool = await cached(`catfilter:${bucket}:${sig}`, 10 * 60_000, () => buildFilteredPool(bucket, filter))
-  const ordered = shuffled(pool, feedSeed)
-  const start = Math.max(0, page) * 30
+const CAT_NEWEST_PAGE_SIZE = 30
+
+async function categoryOptionFeed(
+  bucket: FilterCat,
+  page: number,
+  filter: CatFilter,
+  sort: 'default' | 'newest'
+): Promise<{ items: Vod[]; hasMore: boolean }> {
+  const only4k = filter.only4k === true
+  const sig = `${only4k ? '4k' : 'all'}:${filter.year}|${filter.region}|${filter.genre}`
+  const poolKey = `catpool:${bucket}:${sig}`
+  const poolHit = cache.get(poolKey)
+  let pool: Vod[]
+  if (poolHit && Date.now() - poolHit.at < 10 * 60_000) {
+    pool = poolHit.data as Vod[]
+  } else {
+    const built = await buildCategoryPool(bucket, filter, only4k)
+    pool = built.items
+    // 超时拿到的半份片池不缓存，下次点进来可以继续吃已缓存回来的站点补全
+    if (built.complete && pool.length) cache.set(poolKey, { at: Date.now(), data: pool })
+  }
+  let ordered: Vod[]
+  if (sort === 'newest') {
+    ordered = pool
+      .map((vod, idx) => ({ vod, rec: k4RecencyOf(vod), idx }))
+      .sort((a, b) => b.rec.year - a.rec.year || b.rec.date - a.rec.date || a.idx - b.idx)
+      .map((x) => x.vod)
+  } else {
+    ordered = shuffled(pool, feedSeed)
+  }
+  const start = Math.max(0, page) * CAT_NEWEST_PAGE_SIZE
   return {
-    items: ordered.slice(start, start + 30),
-    hasMore: ordered.length > start + 30
+    items: ordered.slice(start, start + CAT_NEWEST_PAGE_SIZE),
+    hasMore: ordered.length > start + CAT_NEWEST_PAGE_SIZE
   }
 }
 
@@ -1182,8 +1312,11 @@ export async function categoryFeed(
   rawFilter?: Partial<CatFilter>
 ): Promise<{ items: Vod[]; hasMore: boolean }> {
   const filter = normalizeCatFilter(rawFilter)
-  if ((FILTER_CATS as readonly string[]).includes(bucket) && catFilterActive(filter)) {
-    return categoryFilteredFeed(bucket as FilterCat, Math.max(0, Math.floor(page)), filter)
+  const sort: 'default' | 'newest' = filter.k4sort === 'newest' ? 'newest' : 'default'
+  if (isFilterCat(bucket)) {
+    if (filter.only4k || catFilterActive(filter) || sort === 'newest') {
+      return categoryOptionFeed(bucket, Math.max(0, Math.floor(page)), filter, sort)
+    }
   }
   const sites = activeSites().slice(0, 6)
   if (!sites.length) return { items: [], hasMore: false }
@@ -1363,9 +1496,12 @@ async function buildMix(
   salt: number,
   seed: number,
   key: string,
-  onPartial?: (list: Vod[]) => void
+  onPartial?: (list: Vod[]) => void,
+  only4k = false
 ): Promise<Vod[]> {
-  const sites = activeSites().slice(0, 6)
+  const all = activeSites().filter((s) => s.kind !== 'bili' && s.kind !== 'm3u')
+  const k4Sites = all.filter((s) => is4kSourceText(s.name, s.api))
+  const sites = (only4k && k4Sites.length ? k4Sites : all).slice(0, only4k ? 8 : 6)
   if (!sites.length || !MIX_POOL.length) return []
 
   // 候选池按名气排好；多留余量，但搜够 cap 个就停，避免把站点请求量打满
@@ -1404,11 +1540,16 @@ async function buildMix(
         pending -= 1
         if (pending <= 0) resolve()
       }
+      if (!pending) return resolve()
       for (const site of useSites) {
         searchAnyFast(site, name, 4500)
           .then((list) => {
             if (settled) return
-            const ok = list.filter((v) => v.pic && v.name && v.vodId)
+            const ok = list.filter((v) => {
+              if (!v.pic || !v.name || !v.vodId) return false
+              if (!only4k) return true
+              return is4kVod(v.siteName ? v : { ...v, siteName: site.name })
+            })
             const got =
               ok.find((v) => nameKey(v.name) === nameKey(name)) ?? ok.find((v) => nameHit(v.name, name))
             if (!got) return finish()
@@ -1449,7 +1590,7 @@ async function buildMix(
   const result = out.slice(0, cap)
   if (result.length) {
     mixMem.set(key, { at: Date.now(), data: result })
-    if (salt === 0) writeMixDisk(result)
+    if (salt === 0 && !only4k) writeMixDisk(result)
   }
   if (onPartial && result.length) onPartial(result)
   return result
@@ -1458,18 +1599,19 @@ async function buildMix(
 export async function curatedMixPicks(
   n = 30,
   salt = 0,
-  onPartial?: (list: Vod[]) => void
+  onPartial?: (list: Vod[]) => void,
+  only4k = false
 ): Promise<Vod[]> {
   const cap = Math.max(1, Math.min(60, n))
   const slot = Math.floor(Date.now() / (10 * 60_000))
   const seed = slot * 37 + salt * 911
-  const key = `mix:${cap}:${seed}`
+  const key = `mix:${cap}:${seed}${only4k ? ':4k' : ''}`
 
   const mem = mixMem.get(key)
   if (mem && Date.now() - mem.at < MIX_TTL) return mem.data.slice(0, cap)
 
-  // 上次算好的缓存无条件先秒开（哪怕只有几条也比空等强），不够满/过期再后台补
-  if (salt === 0) {
+  // 普通精选才用落盘缓存；4K 过滤的结果单独拉取，避免把上次的全量片单当 4K 片单铺出来
+  if (!only4k && salt === 0) {
     const disk = readMixDisk()
     if (disk && disk.data.length) {
       const age = Date.now() - disk.at
@@ -1516,7 +1658,7 @@ export async function curatedMixPicks(
     }
   }
 
-  return buildMix(cap, salt, seed, key, onPartial)
+  return buildMix(cap, salt, seed, key, onPartial, only4k)
 }
 
 /* ------------------------------------------------------------------ 搜索 */
@@ -1840,7 +1982,7 @@ async function bangumiChineseName(names: string[]): Promise<string> {
           timeout: 2200,
           retries: 0,
           headers: {
-            'User-Agent': 'MovieSMX/1.3.5 (https://sunmanxu.cn)',
+            'User-Agent': 'MovieSMX/1.3.7 (https://sunmanxu.cn)',
             'Content-Type': 'application/json'
           }
         }
@@ -2402,7 +2544,15 @@ export function seedPreset(): void {
  * 工程版专属内置猫源：只有构建期通过 .internal-sources.json 注入了地址才生效。
  * 公共发布构建里 __INTERNAL_CATPAW_URL__ 恒为空字符串，不会创建这个订阅。
  */
+/** 启动时把已保存订阅里被关闭的猫源 B 站短视频/课堂子源归位为关闭 */
+export function enforceBlockedCatPawSites(): void {
+  const current = subsStore.get()
+  const next = normalizeBlockedCatPawSubs(current)
+  if (next !== current) subsStore.set(next)
+}
+
 export async function ensureInternalCatPaw(): Promise<void> {
+  enforceBlockedCatPawSites()
   const url = __INTERNAL_CATPAW_URL__
   if (!url) return
   const existing = subsStore.get().find((s) => s.url === url)

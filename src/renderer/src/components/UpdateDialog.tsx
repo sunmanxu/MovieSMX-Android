@@ -126,6 +126,15 @@ export function UpdateDialog({ onClose }: { onClose: () => void }): JSX.Element 
   }, [])
 
   useEffect(() => {
+    const onBack = (e: Event): void => {
+      e.preventDefault()
+      onClose()
+    }
+    window.addEventListener('mx:back', onBack)
+    return () => window.removeEventListener('mx:back', onBack)
+  }, [onClose])
+
+  useEffect(() => {
     if (dl.phase === 'running') wasRunning.current = true
     if (dl.phase === 'done' && wasRunning.current) {
       wasRunning.current = false

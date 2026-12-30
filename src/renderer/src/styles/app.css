@@ -4711,10 +4711,14 @@ html[data-layout='phone'] .search-phone-sorts .search-filter-chip {
   font-weight: 700;
 }
 
-/* 刻度点：压在滑杆轨道下方一点，别被填充条盖住 */
+/* 刻度点：压在滑杆轨道下方一点，别被填充条盖住。
+   轨道和填充条左右各缩半个拖头直径，跟原生 range 拖头的实际可移动范围对齐 */
 .dmx-ticks {
   position: absolute;
-  inset: 0;
+  left: 6.5px;
+  right: 6.5px;
+  top: 0;
+  bottom: 0;
   background-image: radial-gradient(circle, rgba(255, 255, 255, 0.42) 1.1px, transparent 1.3px);
   background-size: 13px 6px;
   background-position: 0 calc(50% + 5px);
@@ -4722,29 +4726,80 @@ html[data-layout='phone'] .search-phone-sorts .search-filter-chip {
   pointer-events: none;
 }
 
+.dmx-track {
+  position: absolute;
+  left: 6.5px;
+  right: 6.5px;
+  top: 50%;
+  height: 4px;
+  transform: translateY(-50%);
+  overflow: hidden;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.15);
+  pointer-events: none;
+}
+
+.dmx-track > i {
+  display: block;
+  width: var(--pct, 50%);
+  height: 100%;
+  border-radius: inherit;
+  background: var(--accent);
+}
+
 .dmx-slider input[type='range'] {
   position: relative;
+  z-index: 1;
   width: 100%;
-  height: 4px;
+  height: 100%;
+  margin: 0;
+  padding: 0;
   appearance: none;
+  -webkit-appearance: none;
+  border: 0;
   border-radius: 999px;
-  background: linear-gradient(
-    90deg,
-    var(--accent) 0 var(--pct, 50%),
-    rgba(255, 255, 255, 0.15) var(--pct, 50%) 100%
-  );
+  background: transparent;
   outline: none;
+  cursor: pointer;
+  touch-action: pan-y;
+}
+
+.dmx-slider input[type='range']::-webkit-slider-runnable-track {
+  height: 4px;
+  border: 0;
+  border-radius: 999px;
+  background: transparent;
 }
 
 .dmx-slider input[type='range']::-webkit-slider-thumb {
   appearance: none;
+  -webkit-appearance: none;
+  width: 13px;
+  height: 13px;
+  margin-top: -4.5px;
+  border-radius: 50%;
+  background: #fff;
+  border: 2px solid var(--accent);
+  box-shadow: 0 1px 6px rgba(0, 0, 0, 0.55);
+  cursor: pointer;
+  box-sizing: border-box;
+}
+
+.dmx-slider input[type='range']::-moz-range-track {
+  height: 4px;
+  border: 0;
+  border-radius: 999px;
+  background: transparent;
+}
+
+.dmx-slider input[type='range']::-moz-range-thumb {
   width: 13px;
   height: 13px;
   border-radius: 50%;
   background: #fff;
   border: 2px solid var(--accent);
   box-shadow: 0 1px 6px rgba(0, 0, 0, 0.55);
-  cursor: pointer;
+  box-sizing: border-box;
 }
 
 .dmx-card.dmx-row {

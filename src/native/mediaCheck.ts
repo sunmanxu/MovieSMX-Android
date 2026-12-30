@@ -93,21 +93,47 @@ export interface CheckResult {
   ms?: number
 }
 
-export async function checkMedia(url: string, referer?: string): Promise<CheckResult> {
+export async function checkMedia(
+  url: string,
+  referer?: string,
+  headers?: Record<string, string>
+): Promise<CheckResult> {
   if (!/^https?:\/\//i.test(url)) return { ok: true, ms: 0 }
   if (isBadCdn(url)) return { ok: false, error: '这个域名在本机被封了', blocked: true, ms: 0 }
   const t0 = Date.now()
   try {
     let base = url
-    let txt = await httpText(base, { timeout: 7000, referer, retries: 0 })
-    if (!/#EXTM3U/i.test(txt)) return { ok: false, error: '返回的不是播放列表', ms: Date.now() - t0 }
+    let txt = ''
+    if (/\.m3u8?(?:$|[?#])/i.test(url)) {
+      txt = await httpText(base, { timeout: 7000, referer, headers, retries: 0 })
+      if (!/#EXTM3U/i.test(txt)) return { ok: false, error: '返回的不是播放列表', ms: Date.now() - t0 }
+    } else {
+      // 直链 mp4 等大文件（常见于 TVBox python 源 parse=0 直出，地址往往没有扩展名）：
+      // 只 Range 试拉前 64KB 判断，避免把整部视频当文本下载。
+      const buf = await httpBuffer(url, {
+        timeout: 9000,
+        referer,
+        headers: { ...(headers ?? {}), Range: 'bytes=0-65535' }
+      })
+      if (!buf || buf.byteLength === 0) return { ok: false, error: '直链没有返回数据', ms: Date.now() - t0 }
+      const head = new TextDecoder('utf-8')
+        .decode(buf.slice(0, Math.min(buf.byteLength, 4096)))
+        .trimStart()
+      if (!head.startsWith('#EXTM3U')) {
+        if (/^<(?:!doctype|html)/i.test(head)) {
+          return { ok: false, error: '返回的是网页，不是播放地址', ms: Date.now() - t0 }
+        }
+        return { ok: true, ms: Date.now() - t0 }
+      }
+      txt = new TextDecoder('utf-8').decode(buf)
+    }
 
     // master 列表：先把第一个子列表也拉下来
     if (txt.includes('#EXT-X-STREAM-INF')) {
       const sub = firstUri(txt)
       if (sub) {
         base = absUrl(base, sub)
-        txt = await httpText(base, { timeout: 7000, referer, retries: 0 })
+        txt = await httpText(base, { timeout: 7000, referer, headers, retries: 0 })
       }
     }
 
@@ -117,7 +143,7 @@ export async function checkMedia(url: string, referer?: string): Promise<CheckRe
     await httpBuffer(absUrl(base, seg), {
       timeout: 9000,
       referer,
-      headers: { Range: 'bytes=0-16383' }
+      headers: { ...(headers ?? {}), Range: 'bytes=0-16383' }
     })
     return { ok: true, ms: Date.now() - t0 }
   } catch (e) {

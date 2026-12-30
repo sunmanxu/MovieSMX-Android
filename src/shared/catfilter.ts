@@ -3,6 +3,8 @@
  * 主进程和渲染进程都从这里取，避免两边对「地区 / 类型 / 年份」的理解不一致。
  */
 import type { Vod } from './types'
+import { isK4Sort } from './k4'
+import type { K4Sort } from './k4'
 
 export const FILTER_CATS = ['movie', 'tv', 'show', 'anime', 'doc'] as const
 export type FilterCat = (typeof FILTER_CATS)[number]
@@ -16,6 +18,10 @@ export interface CatFilter {
   year: string
   region: string
   genre: string
+  /** 4K 开关：开着时当前分类只显示 4K 片源 */
+  only4k?: boolean
+  /** 分类排序：default 默认混合，newest 按年份/更新时间从新到旧 */
+  k4sort?: K4Sort
 }
 
 export interface CatFilterOption {
@@ -28,11 +34,14 @@ export const EMPTY_CAT_FILTER: CatFilter = { year: 'all', region: 'all', genre: 
 export function normalizeCatFilter(raw?: Partial<CatFilter> | null): CatFilter {
   const pick = (v: unknown): string =>
     typeof v === 'string' && v.trim() ? v.trim().slice(0, 30) : 'all'
-  return {
+  const out: CatFilter = {
     year: pick(raw?.year),
     region: pick(raw?.region),
     genre: pick(raw?.genre)
   }
+  if (raw?.only4k === true) out.only4k = true
+  if (isK4Sort(raw?.k4sort)) out.k4sort = raw.k4sort
+  return out
 }
 
 export function catFilterActive(filter?: Partial<CatFilter> | null): boolean {

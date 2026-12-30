@@ -6,6 +6,7 @@ import { exportPrivacyData, importPrivacyData } from './privacy'
 import { exportLocalVideos, importLocalVideos } from './localMedia'
 import { exportDownloads, importDownloads } from './downloads'
 import { saf } from './saf'
+import { normalizeBlockedCatPawSubs } from './catPawPolicy'
 
 export function buildBackup(): BackupPayload {
   const lib = libStore.get()
@@ -72,9 +73,10 @@ export async function importBackup(): Promise<{ ok: boolean; message: string }> 
       setDanmakuOnlyDandan(p.settings.danmakuOnlyDandan === true)
     }
     if (Array.isArray(p.subs)) {
-      subsStore.set(p.subs as Subscription[])
+      const imported = normalizeBlockedCatPawSubs(p.subs as Subscription[])
+      subsStore.set(imported)
       await subsStore.flush()
-      subsCount = p.subs.length
+      subsCount = imported.length
     }
     if (p.library && typeof p.library === 'object') {
       const history = Array.isArray(p.library.history) ? (p.library.history as HistoryItem[]) : []

@@ -20,6 +20,8 @@ type LoaderContextLike = {
   headers?: Record<string, string>
   /** hls.js 用它区分 playlist（文本）和切片（二进制） */
   responseType?: string
+  rangeStart?: number
+  rangeEnd?: number
 }
 
 type LoadStatsLike = {
@@ -158,6 +160,17 @@ function createLoader(referer?: string, extraHeaders?: Record<string, string>): 
       if (referer) headers.Referer = referer
       if (extraHeaders) {
         for (const [k, v] of Object.entries(extraHeaders)) headers[k] = v
+      }
+      // fMP4 / 分段 HLS 会用 EXT-X-BYTERANGE 只取需要的字节；
+      // 原生桥必须补上 Range，否则会整段下载 main.mp4（几十 MB），起播直接超时。
+      const hasRange = Object.keys(headers).some((k) => k.toLowerCase() === 'range')
+      if (
+        !hasRange &&
+        typeof context.rangeStart === 'number' &&
+        typeof context.rangeEnd === 'number' &&
+        context.rangeEnd > context.rangeStart
+      ) {
+        headers.Range = `bytes=${context.rangeStart}-${context.rangeEnd - 1}`
       }
       const timeout = (config as { timeout?: number })?.timeout ?? 30000
       const started = performance.now()

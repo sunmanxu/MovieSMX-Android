@@ -173,6 +173,20 @@ export function TopBar({ onMenu }: { onMenu: () => void }): JSX.Element {
     }
   }, [lookOpen])
 
+  // 搜索联想展开时，返回键/侧滑先收起联想，不要直接退出或退回上一页
+  useEffect(() => {
+    if (!sugOpen) return
+    const onBack = (e: Event): void => {
+      e.preventDefault()
+      setSugOpen(false)
+      setSugActive(-1)
+      setFocused(false)
+      inputRef.current?.blur()
+    }
+    window.addEventListener('mx:back', onBack)
+    return () => window.removeEventListener('mx:back', onBack)
+  }, [sugOpen])
+
   // 输入联想：先用本地片单秒出，再等 260ms 去各站点补全
   useEffect(() => {
     const q = wd.trim()

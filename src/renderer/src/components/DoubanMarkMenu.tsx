@@ -144,6 +144,8 @@ export function useLongPress(card: DoubanMarkCard | null, extras: DoubanMarkExtr
 
   const onPointerDown = useCallback(
     (e: ReactPointerEvent<HTMLElement>): void => {
+      // 新一次按下说明上一轮长按已经结束，清掉吞点击标记，避免长按菜单关闭后第一次点击被吞。
+      firedRef.current = false
       pointerTypeRef.current = e.pointerType || ''
       if (e.pointerType === 'mouse') return
       if (e.isPrimary === false) return

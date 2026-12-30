@@ -4,7 +4,8 @@ import { JsonFile } from './store'
 import { subsStore } from './stores'
 import { detailSite, listSite } from './cms'
 import { probeHtmlSite } from './htmlRules'
-import { javaSpiderStatus, spiderRequest } from './runtime'
+import { javaSpiderStatus, runtimeClasses, spiderRequest } from './runtime'
+import { pythonSpiderStatus } from './pythonRuntime'
 import { resolvePlayUrl } from './resolve'
 import { checkMedia } from './mediaCheck'
 import {
@@ -137,6 +138,54 @@ export async function siteHealth(
         ms: r.ms,
         error: r.ok ? undefined : r.error
       })
+    }
+    if (site.kind === 'python') {
+      const st = await pythonSpiderStatus()
+      if (!st.ok) {
+        const msg = st.error || 'Python 运行时未就绪'
+        return recordHealthCheck({
+          ...base,
+          runtime: 'python',
+          runtimeOk: false,
+          runtimeError: msg,
+          apiOk: false,
+          apiMs: 0,
+          apiError: msg,
+          ok: false,
+          ms: 0,
+          error: msg
+        })
+      }
+      const t0 = Date.now()
+      try {
+        await runtimeClasses(site)
+        const ms = Date.now() - t0
+        return recordHealthCheck({
+          ...base,
+          runtime: 'python',
+          runtimeOk: true,
+          runtimeError: `Python ${st.python || ''} 运行时已就绪`.trim(),
+          apiOk: true,
+          apiMs: ms,
+          ok: true,
+          ms
+        })
+      } catch (e) {
+        const ms = Date.now() - t0
+        const msg = String((e as Error)?.message ?? e ?? 'Python 片源初始化失败')
+        return recordHealthCheck({
+          ...base,
+          runtime: 'python',
+          runtimeOk: true,
+          runtimeError: `Python ${st.python || ''} 运行时已就绪`.trim(),
+          apiOk: false,
+          apiMs: ms,
+          apiError: msg,
+          ok: false,
+          ms,
+          error: msg
+        })
+      }
     }
     if (site.kind === 'jar') {
       const st = await javaSpiderStatus()

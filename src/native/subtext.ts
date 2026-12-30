@@ -34,7 +34,7 @@ export function friendlySubFetchError(err: unknown, isFile: boolean): string {
     return isFile ? '找不到这个本地文件，请检查路径是否正确' : '地址无法访问，请检查网址是否正确'
   }
   if (/EACCES|permission denied|EPERM/i.test(raw)) return '没有权限读取这个文件，请检查文件权限'
-  if (/fetch failed|ECONN|ENOTFOUND|EAI_AGAIN|ECONNRESET|ETIMEDOUT|socket|network|net::ERR|failed to fetch|unable to resolve|unknownhost/i.test(raw)) {
+  if (/fetch failed|failed to fetch|failed to connect|connectexception|econnrefused|connection refused|no route to host|ECONN|ENOTFOUND|EAI_AGAIN|ECONNRESET|ETIMEDOUT|socket|network|net::ERR|unable to resolve|unknownhost/i.test(raw)) {
     return isFile ? '读取本地文件失败，请检查路径和权限' : '连接不上这个地址，请检查网址是否正确、网络或代理是否正常'
   }
   // 去掉 Capacitor / WebView 的英文前后缀
